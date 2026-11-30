@@ -41,6 +41,8 @@ export interface ChromeBridge {
   }
   readonly search: {
     getEngine(): Promise<SearchEngineInfo>
+    /** The engine changed in settings. Returns an unsubscribe function. */
+    onEngineChanged(listener: (engine: SearchEngineInfo) => void): () => void
   }
   readonly browser: {
     /** The main process asks the UI to focus the address bar. Returns an unsubscribe function. */

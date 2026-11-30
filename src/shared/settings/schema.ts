@@ -59,7 +59,15 @@ export type Settings = {
   readonly [K in SettingKey]: (typeof SETTINGS)[K]['default']
 }
 
-export const SETTING_KEYS = Object.keys(SETTINGS) as readonly SettingKey[]
+export const SETTING_KEYS = Object.keys(SETTINGS) as unknown as readonly [
+  SettingKey,
+  ...SettingKey[],
+]
+
+/** Every setting as one object, each key validated by its own schema (IPC snapshots). */
+export const settingsSchema = z.strictObject(
+  Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].schema])),
+) as unknown as z.ZodType<Settings>
 
 export function isSettingKey(key: string): key is SettingKey {
   return Object.hasOwn(SETTINGS, key)

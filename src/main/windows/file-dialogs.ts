@@ -1,0 +1,53 @@
+import { BrowserWindow, dialog } from 'electron'
+import { WALLPAPER_EXTENSIONS } from '../services/wallpaper'
+import { createDialogGuard } from './dialog-guard'
+
+/**
+ * Native file dialogs for internal pages. The path always comes from the OS dialog, never
+ * from a renderer, so a page can only ever use a file or folder the user picked. Each dialog
+ * is attached to the window whose browser UI is `uiContentsId`, and resolves to the chosen
+ * path, null if the user cancelled, or undefined if there is no such window. A window shows
+ * one dialog at a time (throws DialogAlreadyOpenError otherwise), whichever page asked.
+ */
+const dialogs = createDialogGuard()
+
+function windowOf(uiContentsId: number) {
+  return BrowserWindow.getAllWindows().find(
+    (candidate) => !candidate.isDestroyed() && candidate.webContents.id === uiContentsId,
+  )
+}
+
+/** An image for the new-tab wallpaper. */
+export async function chooseImageFile(uiContentsId: number): Promise<string | null | undefined> {
+  const parent = windowOf(uiContentsId)
+  if (parent === undefined) return undefined
+  const result = await dialogs.run(parent.id, () =>
+    dialog.showOpenDialog(parent, {
+      title: 'Choose a wallpaper',
+      buttonLabel: 'Choose',
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: [...WALLPAPER_EXTENSIONS] }],
+    }),
+  )
+  if (result.canceled) return null
+  return result.filePaths[0] ?? null
+}
+
+/** A folder for downloads. */
+export async function chooseDirectory(
+  uiContentsId: number,
+  defaultPath: string | undefined,
+): Promise<string | null | undefined> {
+  const parent = windowOf(uiContentsId)
+  if (parent === undefined) return undefined
+  const result = await dialogs.run(parent.id, () =>
+    dialog.showOpenDialog(parent, {
+      title: 'Choose a downloads folder',
+      buttonLabel: 'Choose',
+      properties: ['openDirectory', 'createDirectory'],
+      ...(defaultPath !== undefined && { defaultPath }),
+    }),
+  )
+  if (result.canceled) return null
+  return result.filePaths[0] ?? null
+}

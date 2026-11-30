@@ -10,6 +10,11 @@ export interface BrowserCommandDeps {
   /** Tab managers by browser UI webContents id. */
   readonly tabManagers: ReadonlyMap<number, TabManager>
   readonly log: Logger
+  /**
+   * Opens a browser window whose first tab shows `url` (macOS keeps the app running with no
+   * window; a menu command then opens one).
+   */
+  readonly openWindow: (url: string) => void
 }
 
 /**
@@ -20,6 +25,7 @@ export function createBrowserCommands({
   router,
   tabManagers,
   log,
+  openWindow,
 }: BrowserCommandDeps): MenuCommands {
   /** The browser UI and tab manager of the window a command applies to. */
   const targetOf = (windowId: number | undefined) => {
@@ -37,7 +43,8 @@ export function createBrowserCommands({
   const openPage = (windowId: number | undefined, host: InternalHost) => {
     const target = targetOf(windowId)
     if (target === undefined) {
-      log.info('no browser window to open an internal page in', { host })
+      log.info('no browser window: opening one for an internal page', { host })
+      openWindow(internalUrl(host))
       return
     }
     target.manager.create({ url: internalUrl(host) })
@@ -57,6 +64,11 @@ export function createBrowserCommands({
     },
     showBookmarks: (windowId) => {
       openPage(windowId, 'bookmarks')
+    },
+    showSettings: (windowId) => {
+      // Like other browsers: back to the open settings page rather than another copy.
+      if (targetOf(windowId)?.manager.activateInternalPage('settings') === true) return
+      openPage(windowId, 'settings')
     },
   }
 }

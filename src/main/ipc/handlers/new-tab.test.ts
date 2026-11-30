@@ -3,6 +3,7 @@ import type { SettingKey, Settings } from '@shared/settings/schema'
 import { defaultSettings } from '@shared/settings/schema'
 import { WallpaperRejectedError } from '../../services/wallpaper'
 import { NavigationRefused } from '../../tabs/errors'
+import { DialogAlreadyOpenError } from '../../windows/dialog-guard'
 import { registerNewTabHandlers, type NewTabHandlerDeps } from './new-tab'
 import { createTestRouter, forbidden, invalid, SENDERS, type TestRouter } from './test-router'
 
@@ -171,21 +172,13 @@ describe('new-tab IPC handlers', () => {
     expect(settings.set).not.toHaveBeenCalled()
   })
 
-  it('opens one file dialog per tab at a time', async () => {
-    let finish: (path: string | null) => void = () => undefined
-    pickImage.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve
-        }),
-    )
-    const first = ipc.call('newtab:choose-wallpaper', SENDERS.newtab)
+  it('refuses while the window already shows a file dialog (one per window)', async () => {
+    pickImage.mockRejectedValueOnce(new DialogAlreadyOpenError())
     await expect(ipc.call('newtab:choose-wallpaper', SENDERS.newtab)).resolves.toMatchObject(
       invalid,
     )
-    finish(null)
-    await expect(first).resolves.toMatchObject({ ok: true, value: { outcome: 'cancelled' } })
-    expect(pickImage).toHaveBeenCalledTimes(1)
+    expect(wallpaper.replace).not.toHaveBeenCalled()
+    expect(settings.set).not.toHaveBeenCalled()
   })
 
   it('rejects callers that are not tabs', async () => {
@@ -212,12 +205,37 @@ describe('new-tab IPC handlers', () => {
     expect(wallpaper.remove).not.toHaveBeenCalled()
   })
 
+  it('shares the customization, but not navigation, with the settings page', async () => {
+    await expect(
+      ipc.call('newtab:navigate', SENDERS.settings, { input: 'example.com' }),
+    ).resolves.toMatchObject(forbidden)
+    await expect(ipc.call('newtab:get-preferences', SENDERS.settings)).resolves.toEqual({
+      ok: true,
+      value: defaults,
+    })
+    await expect(
+      ipc.call('newtab:set-preference', SENDERS.settings, {
+        key: 'newTab.showAiElements',
+        value: false,
+      }),
+    ).resolves.toEqual({ ok: true, value: { ...defaults, showAiElements: false } })
+    await expect(ipc.call('newtab:choose-wallpaper', SENDERS.settings)).resolves.toMatchObject({
+      ok: true,
+      value: { outcome: 'chosen' },
+    })
+    expect(pickImage).toHaveBeenLastCalledWith(SENDERS.settings)
+    await expect(ipc.call('newtab:remove-wallpaper', SENDERS.settings)).resolves.toMatchObject({
+      ok: true,
+    })
+    expect(navigateFromTab).not.toHaveBeenCalled()
+  })
+
   it('is not available to the browser UI or other internal pages', async () => {
     for (const sender of [
       SENDERS.chrome,
       SENDERS.history,
       SENDERS.bookmarks,
-      SENDERS.settings,
+      SENDERS.downloads,
       SENDERS.unknown,
     ]) {
       await expect(

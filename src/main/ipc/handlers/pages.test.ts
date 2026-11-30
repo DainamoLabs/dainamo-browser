@@ -12,7 +12,7 @@ beforeEach(() => {
 })
 
 describe('page IPC handlers', () => {
-  it('opens web links from the history, bookmarks and new-tab pages', async () => {
+  it('opens web links from the history, bookmarks, new-tab and settings pages', async () => {
     await expect(
       ipc.call('pages:open-url', SENDERS.history, {
         url: 'https://a.example/',
@@ -27,10 +27,15 @@ describe('page IPC handlers', () => {
       url: 'https://github.com/',
       disposition: 'current',
     })
+    await ipc.call('pages:open-url', SENDERS.settings, {
+      url: 'https://github.com/dainamolabs/',
+      disposition: 'new-tab',
+    })
     expect(openFromTab.mock.calls).toEqual([
       [SENDERS.history, 'https://a.example/', 'current'],
       [SENDERS.bookmarks, 'http://127.0.0.1:8080/x', 'background-tab'],
       [SENDERS.newtab, 'https://github.com/', 'current'],
+      [SENDERS.settings, 'https://github.com/dainamolabs/', 'new-tab'],
     ])
   })
 
@@ -62,7 +67,7 @@ describe('page IPC handlers', () => {
   })
 
   it('is not available to the browser UI or other internal pages', async () => {
-    for (const sender of [SENDERS.chrome, SENDERS.settings, SENDERS.unknown]) {
+    for (const sender of [SENDERS.chrome, SENDERS.downloads, SENDERS.unknown]) {
       await expect(
         ipc.call('pages:open-url', sender, { url: 'https://a.example/', disposition: 'current' }),
       ).resolves.toMatchObject(forbidden)

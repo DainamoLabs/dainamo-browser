@@ -488,6 +488,90 @@ Limitations:
 - **Validate:** e2e tests: change the search engine → the address bar uses it; settings
   persist across a restart.
 
+**Status: done (2026-11-30).** Verified results:
+
+- **Checks:** `npm run check` passes (706 unit tests), and `npm run test:e2e` passes (74
+  tests, including 8 new settings tests; the settings and new-tab specs also passed three
+  repeated runs, 45/45).
+- **IPC (D-025):** handler unit tests for every `settings:*` channel: valid values stored
+  and answered with the full snapshot; invalid search engines (unknown preset,
+  `javascript:`/`file:` templates, no `%s`, empty name, extra keys), invalid startup and
+  download values, `appearance.theme: 'light'`, `downloads.directory` from the page,
+  `__proto__`/`toString` keys and malformed clear requests all refused with nothing stored;
+  reset; the folder dialog (chosen, cancelled, refused while the window shows a dialog,
+  non-tab caller, no path argument); every channel `[forbidden]` for the browser UI, history, bookmarks, new-tab,
+  downloads and unknown senders. The new-tab preference and wallpaper channels answer
+  settings but `newtab:navigate` does not. Broadcast unit tests, with the real surface
+  resolver and a fake `roleOf` (frames that are new objects on every read, so the sender's
+  frame identity check is exercised): settings pages get `settings:changed`, browser UIs
+  only `search:engine-changed`, web pages, new-tab pages and unregistered contents nothing;
+  a throwing target listed before two settings pages does not stop them; destroyed targets
+  are skipped. Pending-write unit tests: writes of a key go out in order, a stale answer or
+  event never replaces the newest unanswered value, a refused one stops overriding. The
+  per-window dialog guard is unit-tested.
+  Clear-data unit tests: history by range, site data and cache calls only when chosen.
+- **Settings e2e:**
+  - the Settings menu item (accelerator `CmdOrCtrl+,`) opens one settings tab and later
+    returns to it instead of opening another; with two settings tabs it keeps the active
+    one; on macOS with no window open it opens a window whose only tab is settings
+  - choosing Google switches the address-bar hint at once; choosing Custom keeps Google in
+    use (labelled "In use until a custom engine is saved", the custom row "Not saved yet",
+    the hint unchanged); a custom engine shows page
+    errors for a missing name, no `%s`, `ftp:` and `javascript:`; main refuses
+    `javascript:` and `file:` templates sent directly; a custom template on the fixture
+    server gives "Search Fixture", Enter loads `…/search?q=hello%20world`, and a new
+    new-tab page's hint names it
+  - deep links (`dainamo://settings/privacy`), section switching changes the path and back
+    returns; a second settings tab in the background follows a change made in the first;
+    a custom engine being typed keeps its form and draft when the engine is changed from
+    another settings page; turning shortcuts off in settings hides them on a new new-tab
+    page, and the new-tab page's own panel turning AI elements off updates the background
+    settings page live
+  - one native file dialog per window: while the downloads-folder dialog (stubbed, held
+    open) is up, a wallpaper dialog from the same settings page and from the new-tab page is
+    refused; after it closes the next one opens
+  - startup "Continue where you left off" and the Downloads section are marked WIP; the
+    folder comes from a stubbed native dialog (cancel changes nothing; options are
+    `openDirectory`, `createDirectory`); "Ask where to save" toggles; the page cannot set
+    the folder itself; all of it (and the custom engine) is in the profile and shown after
+    a restart, which still opens the new-tab page; resetting the folder removes the row
+  - clear browsing data: the time range is disabled while "Browsing history" is unchecked;
+    "Last hour" with all three kinds: the fixture's cookie and
+    `localStorage` are gone, a cookie in the browser UI's default session is kept, history
+    holds only the page visited afterwards, and the bookmark, the four shortcuts and the
+    search engine setting are unchanged
+  - Light is disabled and WIP and main refuses it; the AI card has no controls; About shows
+    the app, Electron, Chromium and Node versions of the running app and the MIT license text
+  - web pages have no bridge; new-tab, history, bookmarks and downloads pages get
+    `[forbidden]` from every settings call and nothing changes; the browser UI has no
+    settings façade
+- **Mutation-checked:** granting `settings:set` to the new-tab page fails the handler unit
+  test and the access e2e test; making `downloads.directory` page-settable fails a unit
+  test; not sending `search:engine-changed` to browser UIs fails the address-bar e2e test;
+  moving the broadcast's try/catch outside its loop, or passing the webContents itself as
+  the sender (frame read twice), fails the broadcast unit tests; driving the New tab
+  switches from the new-tab preferences again fails the live-update e2e test; not
+  preferring the active settings tab fails the menu e2e test.
+- **Visual check** on macOS (1280×820 screenshots of every section and the clear-data
+  dialog): left section list with icons, one card per group, WIP badges, native radios and
+  checkboxes in the accent color.
+
+Limitations:
+
+- **Startup and download settings** are stored but unused until M8 (labelled WIP).
+- **Cookies, site data and the cache** are always cleared for all time; Electron offers no
+  time range for them. Site permissions are a WIP note until M9.
+- **Background new-tab pages** pick up a changed engine or toggles only when they become
+  visible again. Removing the wallpaper image sends no event: an open settings page shows
+  it gone when it becomes visible again.
+- **Multiple windows** were not exercised (the UI opens one); cross-window sync relies on
+  the same broadcast the tab tests cover.
+- **The project link** points at a placeholder URL (see "Open items"); it was not opened in
+  tests (no internet).
+- **Cmd/Ctrl+,** was exercised through its menu item, not a real keypress; the Windows/Linux
+  File-menu placement was not checked by hand.
+- **Windows and Linux** are not verified.
+
 ### M8 — Session restore and downloads
 
 - Save session continuously (debounced) and when the app quits.
@@ -561,3 +645,5 @@ Limitations:
 
 - **Bundle/app ID:** `com.dainamolabs.browser` is a placeholder. Confirm before the first
   distributable build (M10).
+- **Project URL:** `https://github.com/dainamolabs/dainamo-browser` (shown and linked in
+  Settings → About, `src/shared/project.ts`) is a placeholder. Confirm it before M10.

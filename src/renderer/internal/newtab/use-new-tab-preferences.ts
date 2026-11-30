@@ -17,6 +17,8 @@ export interface NewTabPreferencesState {
   readonly setPreference: (key: NewTabPreferenceKey, value: boolean) => void
   readonly chooseWallpaper: () => Promise<WallpaperOutcome | 'failed'>
   readonly removeWallpaper: () => Promise<boolean>
+  /** Fetches the preferences again. */
+  readonly reload: () => void
 }
 
 /**
@@ -82,5 +84,5 @@ export function useNewTabPreferences(): NewTabPreferencesState {
     }
   }, [])
 
-  return { preferences, setPreference, chooseWallpaper, removeWallpaper }
+  return { preferences, setPreference, chooseWallpaper, removeWallpaper, reload }
 }

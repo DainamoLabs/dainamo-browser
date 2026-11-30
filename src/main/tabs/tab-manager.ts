@@ -7,7 +7,7 @@ import {
   type WebContents,
   type WindowOpenHandlerResponse,
 } from 'electron'
-import { NEW_TAB_URL, parseInternalUrl } from '@shared/internal-url'
+import { NEW_TAB_URL, parseInternalUrl, type InternalHost } from '@shared/internal-url'
 import type { ContentInsets, OpenDisposition, TabId, TabsSnapshot } from '@shared/ipc/contract'
 import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
 import { isOpenableUrl } from '@shared/security/openable-url'
@@ -241,6 +241,23 @@ export class TabManager {
     const tab = [...this.tabs.values()].find((candidate) => candidate.contentsId === contentsId)
     if (tab === undefined) return false
     this.navigate(tab.id, input)
+    return true
+  }
+
+  /**
+   * Shows a tab with internal page `host`, e.g. Cmd/Ctrl+, returning to an open settings
+   * page: the active tab if it shows it, else the first such tab in strip order. False if
+   * no tab shows it.
+   */
+  activateInternalPage(host: InternalHost): boolean {
+    const shows = (id: TabId) => this.tabs.get(id)?.internalHost === host
+    if (this.activeId !== null && shows(this.activeId)) {
+      this.tabs.get(this.activeId)?.focus()
+      return true
+    }
+    const id = this.order.find(shows)
+    if (id === undefined) return false
+    this.activate(id)
     return true
   }
 

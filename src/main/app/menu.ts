@@ -6,6 +6,8 @@ export interface MenuCommands {
   bookmarkActiveTab(windowId: number | undefined): void
   showHistory(windowId: number | undefined): void
   showBookmarks(windowId: number | undefined): void
+  /** Focuses the window's settings tab, or opens one. */
+  showSettings(windowId: number | undefined): void
 }
 
 /** Menu item ids, so tests can trigger them. */
@@ -13,6 +15,7 @@ export const MENU_ITEM_IDS = {
   bookmarkTab: 'bookmark-tab',
   showBookmarks: 'show-bookmarks',
   showHistory: 'show-history',
+  showSettings: 'show-settings',
 } as const
 
 /**
@@ -23,8 +26,35 @@ export const MENU_ITEM_IDS = {
  */
 export function installApplicationMenu(commands: MenuCommands): void {
   const isMac = process.platform === 'darwin'
+  const settings: MenuItemConstructorOptions = {
+    id: MENU_ITEM_IDS.showSettings,
+    label: isMac ? 'Settings…' : 'Settings',
+    accelerator: 'CmdOrCtrl+,',
+    click: (_item, window) => {
+      commands.showSettings(window?.id)
+    },
+  }
+  // The standard app (macOS) and File menus, with Settings where each platform expects it.
+  const firstMenu: MenuItemConstructorOptions = isMac
+    ? {
+        role: 'appMenu',
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          settings,
+          { type: 'separator' },
+          { role: 'services' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      }
+    : { role: 'fileMenu', submenu: [settings, { type: 'separator' }, { role: 'quit' }] }
   const template: MenuItemConstructorOptions[] = [
-    ...(isMac ? [{ role: 'appMenu' } as const] : [{ role: 'fileMenu' } as const]),
+    firstMenu,
     { role: 'editMenu' },
     {
       label: 'History',

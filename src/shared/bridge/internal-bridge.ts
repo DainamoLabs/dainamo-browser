@@ -1,22 +1,26 @@
 import type {
   AppInfo,
   Bookmark,
+  ClearBrowsingDataRequest,
+  DownloadDirectoryOutcome,
   HistoryCursor,
   HistoryPage,
   NewTabPreferenceKey,
   NewTabPreferences,
   OpenDisposition,
+  PageSettableSettingKey,
   SearchEngineInfo,
   Shortcut,
   WallpaperOutcome,
 } from '../ipc/contract'
 import type { HistoryClearRange } from '../history'
+import type { SettingKey, Settings } from '../settings/schema'
 
 /**
  * The API exposed as `window.dainamo` on dainamo:// pages only. Which methods actually work
  * depends on the page: the main process checks the calling page's host for every channel
  * (history only for dainamo://history, bookmarks only for dainamo://bookmarks, new tab and
- * shortcuts only for dainamo://newtab).
+ * shortcuts only for dainamo://newtab, settings only for dainamo://settings).
  */
 export interface InternalBridge {
   readonly app: {
@@ -74,5 +78,19 @@ export interface InternalBridge {
     remove(id: number): Promise<void>
     /** Moves a shortcut to `toIndex`; resolves to the new order. */
     move(id: number, toIndex: number): Promise<Shortcut[]>
+  }
+  readonly settings: {
+    getAll(): Promise<Settings>
+    /** Rejects values the key's schema refuses; resolves to every setting afterwards. */
+    set<K extends PageSettableSettingKey>(key: K, value: Settings[K]): Promise<Settings>
+    reset(key: SettingKey): Promise<Settings>
+    /** Opens a native folder dialog; the chosen folder becomes the downloads location. */
+    chooseDownloadDirectory(): Promise<{
+      readonly outcome: DownloadDirectoryOutcome
+      readonly settings: Settings
+    }>
+    clearBrowsingData(request: ClearBrowsingDataRequest): Promise<void>
+    /** Settings changed anywhere. Returns an unsubscribe function. */
+    onChanged(listener: (settings: Settings) => void): () => void
   }
 }

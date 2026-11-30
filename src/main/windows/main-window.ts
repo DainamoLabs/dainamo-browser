@@ -56,6 +56,8 @@ export interface MainWindowDeps {
   readonly tabManagers: Map<number, TabManager>
   readonly history: VisitRecorder
   readonly bookmarks: Pick<BookmarkService, 'isBookmarked' | 'onChange'>
+  /** The first tab's page; the new-tab page by default. */
+  readonly initialUrl?: string
 }
 
 /** Creates a browser window hosting the trusted browser UI. */
@@ -69,6 +71,7 @@ export function createMainWindow({
   tabManagers,
   history,
   bookmarks,
+  initialUrl,
 }: MainWindowDeps): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -148,6 +151,6 @@ export function createMainWindow({
     log.error('failed to load browser UI', { url, error })
   })
 
-  tabs.create()
+  tabs.create(initialUrl === undefined ? {} : { url: initialUrl })
   return win
 }

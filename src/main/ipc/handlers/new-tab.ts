@@ -3,6 +3,7 @@ import type { SettingsService } from '../../services/settings'
 import { WallpaperRejectedError, type WallpaperStore } from '../../services/wallpaper'
 import { NavigationRefused } from '../../tabs/errors'
 import { IpcRejection, type IpcRouter } from '../router'
+import { withDialog } from './dialogs'
 
 export interface NewTabHandlerDeps {
   /**
@@ -16,7 +17,8 @@ export interface NewTabHandlerDeps {
   /**
    * Shows a native open-file dialog for images, attached to the window of the tab whose
    * webContents is `tabContentsId`. Resolves to the chosen path, null if the user cancelled,
-   * or undefined if the tab has no window.
+   * or undefined if the tab has no window. Throws DialogAlreadyOpenError if that window
+   * shows a dialog.
    */
   readonly pickImage: (tabContentsId: number) => Promise<string | null | undefined>
 }
@@ -62,31 +64,21 @@ export function registerNewTabHandlers(router: IpcRouter, deps: NewTabHandlerDep
     return preferences()
   })
 
-  // One file dialog per tab at a time: a page must not stack dialogs on the user.
-  const picking = new Set<number>()
   router.handle('newtab:choose-wallpaper', async (_request, { senderId }) => {
-    if (picking.has(senderId)) {
-      throw new IpcRejection('invalid-request', 'a file dialog is already open')
-    }
-    picking.add(senderId)
+    const path = await withDialog(() => deps.pickImage(senderId))
+    if (path === undefined) throw new IpcRejection('forbidden', 'the calling page is not a tab')
+    if (path === null) return { outcome: 'cancelled' as const, preferences: await preferences() }
     try {
-      const path = await deps.pickImage(senderId)
-      if (path === undefined) throw new IpcRejection('forbidden', 'the calling page is not a tab')
-      if (path === null) return { outcome: 'cancelled' as const, preferences: await preferences() }
-      try {
-        await wallpaper.replace(path)
-      } catch (error) {
-        if (error instanceof WallpaperRejectedError) {
-          return { outcome: error.reason, preferences: await preferences() }
-        }
-        throw error
+      await wallpaper.replace(path)
+    } catch (error) {
+      if (error instanceof WallpaperRejectedError) {
+        return { outcome: error.reason, preferences: await preferences() }
       }
-      // Choosing an image is asking to see it.
-      await settings.set('newTab.showWallpaper', true)
-      return { outcome: 'chosen' as const, preferences: await preferences() }
-    } finally {
-      picking.delete(senderId)
+      throw error
     }
+    // Choosing an image is asking to see it.
+    await settings.set('newTab.showWallpaper', true)
+    return { outcome: 'chosen' as const, preferences: await preferences() }
   })
 
   router.handle('newtab:remove-wallpaper', async () => {

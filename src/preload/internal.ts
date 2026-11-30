@@ -1,9 +1,16 @@
 import { contextBridge } from 'electron'
 import type { InternalBridge } from '@shared/bridge/internal-bridge'
 import type { HistoryClearRange } from '@shared/history'
-import type { HistoryCursor, NewTabPreferenceKey, OpenDisposition } from '@shared/ipc/contract'
+import type {
+  ClearBrowsingDataRequest,
+  HistoryCursor,
+  NewTabPreferenceKey,
+  OpenDisposition,
+  PageSettableSettingKey,
+} from '@shared/ipc/contract'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
-import { invoke } from './ipc-client'
+import type { SettingKey, Settings } from '@shared/settings/schema'
+import { invoke, subscribe } from './ipc-client'
 
 /**
  * Preload for tab webContents. Web content gets nothing. On dainamo:// pages it exposes the
@@ -77,6 +84,22 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         }),
       remove: (id: number) => invoke('shortcuts:remove', { id }),
       move: (id: number, toIndex: number) => invoke('shortcuts:move', { id, toIndex }),
+    }),
+    settings: Object.freeze({
+      getAll: () => invoke('settings:get-all'),
+      set: <K extends PageSettableSettingKey>(key: K, value: Settings[K]) =>
+        invoke('settings:set', { key, value }),
+      reset: (key: SettingKey) => invoke('settings:reset', { key }),
+      chooseDownloadDirectory: () => invoke('settings:choose-download-directory'),
+      clearBrowsingData: (request: ClearBrowsingDataRequest) =>
+        invoke('settings:clear-browsing-data', {
+          range: request.range,
+          history: request.history,
+          siteData: request.siteData,
+          cache: request.cache,
+        }),
+      onChanged: (listener: (settings: Settings) => void) =>
+        subscribe('settings:changed', listener),
     }),
   })
   contextBridge.exposeInMainWorld('dainamo', bridge)

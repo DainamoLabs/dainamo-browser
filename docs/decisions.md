@@ -445,3 +445,40 @@ browser ships no bundled wallpaper.
 **Consequences:** No separate origin to protect. The settings page (M7) cannot show a
 preview without another same-origin route or a channel; add one then if needed. Windows may
 refuse the rename while another process holds the old image open (untested).
+
+### D-025 — Settings channels are narrow, and settings reuses the new-tab customization (2026-11-30)
+
+**Context:** M7 adds `dainamo://settings`, which needs to read and write every setting, pick
+a downloads folder, clear browsing data, and show the new-tab page's toggles and wallpaper.
+Main must stay the only writer of validated settings, and other renderers must stay in step.
+
+**Decision:**
+
+- General channels for `dainamo://settings` only: `settings:get-all`, `settings:set {key,
+value}` (key from an explicit `PAGE_SETTABLE_SETTING_KEYS` enum; value validated by the
+  key's schema in main), `settings:reset {key}`, `settings:choose-download-directory` and
+  `settings:clear-browsing-data`.
+- `downloads.directory` is not page-settable: only main's native folder dialog sets it, so
+  no renderer ever supplies a path. `appearance.theme` accepts only `dark` until a light
+  theme exists.
+- Settings changes are pushed, not polled: `settings:changed` (full snapshot) to settings
+  pages and `search:engine-changed` to browser UIs, each target's surface resolved like an
+  IPC sender's. The address-bar hint therefore switches without a reload.
+- The settings page's New tab section shows its three switches as ordinary settings (so
+  they follow `settings:changed`), and reuses `newtab:get-preferences`,
+  `choose-wallpaper` and `remove-wallpaper` (open to `settings` too, with
+  `set-preference`) for the wallpaper image instead of duplicating them as `settings:*`
+  channels. `newtab:navigate`, shortcuts and the wallpaper image stay new-tab only.
+- Main-process file dialogs are limited to one per window (not per tab or per channel), so
+  two pages of a window cannot stack dialogs.
+- `pages:open-url` is open to settings for the About section's project link.
+- "Clear browsing data" clears history by time range, but cookies, site data and caches for
+  all time (Electron's `Session.clearData` has no time filter); the dialog says so. Only the
+  `persist:browsing` session is cleared.
+- The project URL (`src/shared/project.ts`) is a placeholder, like the bundle id, to confirm
+  before M10. The license text is bundled at build time; nothing is fetched.
+
+**Consequences:** Tests that used `dainamo://settings` as "another internal page" for
+new-tab and page channels now use `dainamo://downloads`. Startup and download settings are
+stored and labelled WIP until M8 reads them. A background new-tab page still refreshes its
+engine and toggles only when it becomes visible.

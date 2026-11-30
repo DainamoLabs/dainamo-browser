@@ -37,6 +37,8 @@ const bridge: ChromeBridge = Object.freeze({
   }),
   search: Object.freeze({
     getEngine: () => invoke('search:get-engine'),
+    onEngineChanged: (listener: Parameters<ChromeBridge['search']['onEngineChanged']>[0]) =>
+      subscribe('search:engine-changed', listener),
   }),
   browser: Object.freeze({
     onFocusAddressBar: (listener: () => void) =>

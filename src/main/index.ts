@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, session, webContents } from 'electron'
 import { join } from 'node:path'
 import { resolveSearchEngine } from '@shared/settings/schema'
 import { originOf } from '@shared/url-origin'
@@ -13,10 +13,12 @@ import { registerBookmarkHandlers } from './ipc/handlers/bookmarks'
 import { registerHistoryHandlers } from './ipc/handlers/history'
 import { registerNewTabHandlers } from './ipc/handlers/new-tab'
 import { registerPageHandlers } from './ipc/handlers/pages'
+import { registerSettingsHandlers } from './ipc/handlers/settings'
 import { registerShortcutHandlers } from './ipc/handlers/shortcuts'
 import { registerTabHandlers } from './ipc/handlers/tabs'
 import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
+import { installSettingsEvents } from './ipc/settings-events'
 import { createSurfaceResolver } from './ipc/surface-resolver'
 import { createLogger, flushLogs, initFileLogging } from './logging'
 import { installInternalRequestGate } from './protocols/internal-request-gate'
@@ -25,12 +27,13 @@ import { BROWSER_UI_URL } from './protocols/internal-routes'
 import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
 import { applyPermissionPolicy } from './security/permissions'
+import { createBrowsingDataCleaner } from './services/browsing-data'
 import { createWallpaperStore } from './services/wallpaper'
 import { DatabaseTooNewError } from './storage/migrate'
 import { openProfileStorage, type ProfileStorage } from './storage/profile'
 import { createFaviconLoader } from './tabs/favicon-loader'
 import { tabForContents, tabManagerForContents, type TabManager } from './tabs/tab-manager'
-import { chooseImageFile } from './windows/image-dialog'
+import { chooseDirectory, chooseImageFile } from './windows/file-dialogs'
 import { createMainWindow } from './windows/main-window'
 
 const log = createLogger('app')
@@ -102,14 +105,16 @@ function start(): void {
 
       const browserUiOrigin = devOrigin ?? originOf(BROWSER_UI_URL)
       if (browserUiOrigin === null) throw new Error('browser UI origin could not be determined')
-      const router = createIpcRouter({
-        ipcMain,
-        resolveSurface: createSurfaceResolver({ roleOf: registry.roleOf, browserUiOrigin }),
-        log: createLogger('ipc'),
-      })
+      const resolveSurface = createSurfaceResolver({ roleOf: registry.roleOf, browserUiOrigin })
+      const router = createIpcRouter({ ipcMain, resolveSurface, log: createLogger('ipc') })
       registerAppHandlers(router)
       registerWindowHandlers(router)
       const tabManagers = new Map<number, TabManager>()
+      /** The browser UI webContents id of the window holding the tab `contentsId` (dialogs). */
+      const windowUiOf = (contentsId: number) => {
+        const manager = tabManagerForContents(contentsId)
+        return [...tabManagers].find(([, candidate]) => candidate === manager)?.[0]
+      }
       const searchEngine = () => resolveSearchEngine(storage.settings.get('search.engine'))
       registerTabHandlers(router, (id) => tabManagers.get(id), searchEngine)
       registerHistoryHandlers(router, storage.history)
@@ -128,14 +133,42 @@ function start(): void {
         settings: storage.settings,
         wallpaper,
         pickImage: async (contentsId) => {
-          // The dialog is attached to the window of the tab that asked.
-          const manager = tabManagerForContents(contentsId)
-          const uiId = [...tabManagers].find(([, candidate]) => candidate === manager)?.[0]
+          const uiId = windowUiOf(contentsId)
           return uiId === undefined ? undefined : chooseImageFile(uiId)
         },
       })
+      registerSettingsHandlers(router, {
+        settings: storage.settings,
+        chooseDirectory: async (contentsId) => {
+          const uiId = windowUiOf(contentsId)
+          const current = storage.settings.get('downloads.directory') ?? app.getPath('downloads')
+          return uiId === undefined ? undefined : chooseDirectory(uiId, current)
+        },
+        clearBrowsingData: createBrowsingDataCleaner({
+          session: browsingSession,
+          history: storage.history,
+          log: createLogger('browsing-data'),
+        }),
+      })
+      onShutdown(
+        'settings-events',
+        installSettingsEvents({
+          settings: storage.settings,
+          router,
+          allContents: () => webContents.getAllWebContents(),
+          resolveSurface,
+          log: createLogger('settings'),
+        }),
+      )
       installApplicationMenu(
-        createBrowserCommands({ router, tabManagers, log: createLogger('commands') }),
+        createBrowserCommands({
+          router,
+          tabManagers,
+          log: createLogger('commands'),
+          openWindow: (url) => {
+            openWindow(url)
+          },
+        }),
       )
       const favicons = createFaviconLoader({
         log: createLogger('favicons'),
@@ -145,7 +178,7 @@ function start(): void {
         router.dispose()
       })
 
-      const openWindow = () =>
+      const openWindow = (initialUrl?: string) =>
         createMainWindow({
           registry,
           router,
@@ -156,6 +189,7 @@ function start(): void {
           tabManagers,
           history: storage.history,
           bookmarks: storage.bookmarks,
+          ...(initialUrl !== undefined && { initialUrl }),
         })
 
       app.on('second-instance', () => {

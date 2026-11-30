@@ -251,14 +251,14 @@ test('only the history and bookmarks pages can use their APIs; web pages get no 
   await visit('/one', 'First page')
   expect(await runInActiveTab(launched.app, 'typeof window.dainamo')).toBe('undefined')
 
-  await ui.evaluate(() => window.dainamo.tabs.create({ url: 'dainamo://settings/' }))
-  const settings = await tabPage(launched.app, 'dainamo://settings/')
-  const bridgeShape = await settings.evaluate(() => {
+  await ui.evaluate(() => window.dainamo.tabs.create({ url: 'dainamo://downloads/' }))
+  const downloads = await tabPage(launched.app, 'dainamo://downloads/')
+  const bridgeShape = await downloads.evaluate(() => {
     const bridge = (window as unknown as { dainamo: InternalBridge }).dainamo
     return { keys: Object.keys(bridge).sort(), frozen: Object.isFrozen(bridge) }
   })
   expect(bridgeShape).toEqual({
-    keys: ['app', 'bookmarks', 'history', 'newTab', 'pages', 'search', 'shortcuts'],
+    keys: ['app', 'bookmarks', 'history', 'newTab', 'pages', 'search', 'settings', 'shortcuts'],
     frozen: true,
   })
 
@@ -279,8 +279,19 @@ test('only the history and bookmarks pages can use their APIs; web pages get no 
       }
     }, openUrl)
 
-  const fromSettings = await attempts(settings, fixtures.url('/two'))
-  for (const result of Object.values(fromSettings)) expect(result).toContain('[forbidden]')
+  const fromDownloads = await attempts(downloads, fixtures.url('/two'))
+  for (const result of Object.values(fromDownloads)) expect(result).toContain('[forbidden]')
+  // The settings page may open its project link, but not read or clear history this way.
+  await ui.evaluate(() => window.dainamo.tabs.create({ url: 'dainamo://settings/' }))
+  const settings = await tabPage(launched.app, 'dainamo://settings/')
+  const fromSettings = await attempts(settings, fixtures.url('/three'))
+  expect(fromSettings).toEqual({
+    query: expect.stringContaining('[forbidden]'),
+    clear: expect.stringContaining('[forbidden]'),
+    list: expect.stringContaining('[forbidden]'),
+    remove: expect.stringContaining('[forbidden]'),
+    open: 'allowed',
+  })
 
   const history = await openHistoryPage()
   // Opens a page in a new background tab, leaving the history page in place.

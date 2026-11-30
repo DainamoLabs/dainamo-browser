@@ -264,8 +264,8 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   (middle or Cmd/Ctrl+click) or a foreground tab (with Shift). New tabs open next to the
   page without an opener.
 - **Internal pages app** (`src/renderer/internal/`): `App.tsx` routes by host;
-  `layout/PageLayout.tsx` is the shared header and content column. Settings and
-  downloads are placeholders until M7–M8. Pages refresh their lists when their tab becomes
+  `layout/PageLayout.tsx` is the shared header and content column (a `wide` variant for
+  settings). Downloads is a placeholder until M8. Pages refresh their lists when their tab becomes
   visible again.
 
 ### New-tab page (M6)
@@ -298,8 +298,9 @@ Every section renders main's data; the page sends intents.
 - **Customization panel:** switches for `newTab.showShortcuts`, `newTab.showAiElements`
   (Ask AI mode and the cards) and `newTab.showWallpaper`, through `newtab:get-preferences` /
   `newtab:set-preference`, which accept only those three keys. They use the same
-  `SettingsService` the settings page (M7) will. Other open new-tab pages pick changes up
-  when they become visible again.
+  `SettingsService` as the settings page, whose New tab section reuses these channels and
+  the same hook (D-025). Other open new-tab pages pick changes up when they become visible
+  again.
 - **Wallpaper (D-024):** off by default, and none is bundled. "Choose image…" calls
   `newtab:choose-wallpaper`; main opens the native dialog on the tab's window (the page never
   supplies a path), accepts PNG, JPEG, WebP or AVIF by magic bytes up to 15 MB, and copies it
@@ -308,6 +309,59 @@ Every section renders main's data; the page sends intents.
   deletes the file. The page shows it as a fixed `<img>` from
   `dainamo://newtab/_wallpaper?v=<version>` (a hash of the bytes; that URL is served as
   immutable) under a dark gradient scrim.
+
+### Settings page (M7)
+
+`dainamo://settings` (`src/renderer/internal/settings/`) shows a section list on the left and
+one section at a time: Search engine, On startup, New tab, Downloads, Privacy, Appearance, AI,
+About. Each has a deep link (`dainamo://settings/privacy`); choosing a section pushes its
+path, so back and forward move between sections. The app menu's **Settings…** item
+(`CmdOrCtrl+,`, in the macOS app menu and the Windows/Linux File menu) keeps the active
+tab if it shows settings, else activates the window's first settings tab
+(`TabManager.activateInternalPage`), else opens one. With no window open (macOS), it and
+Show History / Show All Bookmarks open a window whose first tab is that page.
+
+- **Channels** (`dainamo://settings` only, D-025): `settings:get-all`; `settings:set {key,
+value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value main
+  validates with that key's schema (`InvalidSettingError` → `invalid-request`, nothing
+  stored); `settings:reset {key}`; `settings:choose-download-directory` (main opens the
+  native folder dialog; `downloads.directory` is not page-settable); and
+  `settings:clear-browsing-data`. `appearance.theme` only accepts `dark`.
+- **Keeping renderers in step** (`src/main/ipc/settings-events.ts`): on every settings
+  change, main resolves the surface of every live webContents exactly as for incoming IPC
+  (registered role + main frame URL). Settings pages get `settings:changed` with the full
+  snapshot; browser UIs get `search:engine-changed`, so the address bar's hint and its
+  navigation (main reads the engine per navigation) switch at once. New-tab pages refetch
+  the engine when they become visible.
+- **Writes** (`use-settings.ts`, `pending-writes.ts`) are shown at once and sent in order
+  per key. Until the newest write of a key is answered, every snapshot (an older answer, an
+  event, a reload) shows that write's value, so quick changes never flick back; a refused
+  value is dropped and main's value reloaded.
+- **Search engine:** the four presets or a custom name + template (`%s` once, http(s);
+  `isValidSearchTemplate` in the page and again in main). While a custom engine is typed but
+  not saved, the preset in use stays in use and is labelled so; a change made elsewhere (or
+  a refused save) never closes the form or discards the draft.
+- **On startup / Downloads:** stored now and labelled WIP; M8 reads them (session restore,
+  `will-download`).
+- **New tab:** the customize panel's three switches are ordinary settings here, so they
+  follow `settings:changed` live (a new-tab page's own panel included). Whether an image
+  exists, and choosing or removing it, go through the `newtab:*` wallpaper channels; the
+  image's presence is re-read when `newTab.showWallpaper` changes (choosing an image anywhere
+  turns it on) and when the page becomes visible. Removing it elsewhere sends no event.
+- **Native file dialogs** (`src/main/windows/file-dialogs.ts`): one per window at a time
+  (`dialog-guard.ts`), whichever page or channel asks (wallpaper, downloads folder); a
+  second request gets `invalid-request`.
+- **Privacy:** "Clear browsing data" (`src/main/services/browsing-data.ts`) clears history
+  for a time range through the history service (favicon links included), and, for the
+  `persist:browsing` session only, cookies and site data (`clearData` with the site data
+  types, `clearStorageData()`, `clearAuthCache()`) and the cache (`clearData` 'cache',
+  `clearCache()`, `clearCodeCaches()`). Electron cannot clear those by time, so the dialog
+  says they are always cleared for all time (its time range applies to history and is
+  disabled without it). The browser UI's default session, settings,
+  bookmarks and shortcuts are never touched. Site permissions: a WIP note until M9.
+- **Appearance:** Dark; Light is disabled and WIP. **AI:** a placeholder card, no controls.
+  **About:** versions from `app:get-info`, the `LICENSE` text bundled at build time
+  (`?raw` import), and the project link (opened through `pages:open-url`).
 
 ### Navigation and input
 
@@ -536,8 +590,8 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
     the value) is logged; other keys are unaffected. Unknown keys are ignored.
   - Writes are validated and rejected (`InvalidSettingError`) without storing anything.
   - `SettingsService` (`src/main/services/settings.ts`) loads them once and serves them
-    synchronously, with change listeners. Its only IPC so far is the new-tab page's three
-    toggles (M6); the settings page (M7) adds general channels.
+    synchronously, with change listeners. The settings page uses the general `settings:*`
+    channels (M7, see "Settings page"); the new-tab page only its three toggles (M6).
 - **Favicon store** (`favicon-store.ts`):
   - `favicon_images` holds icon bytes by icon URL (inline `data:` icons by SHA-256), and
     `favicon_pages` holds the icon each page last used. Pages are keyed by http(s) URL

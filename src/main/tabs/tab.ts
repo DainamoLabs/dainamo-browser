@@ -1,6 +1,11 @@
 import type { WebContents, WebContentsView, WindowOpenHandlerResponse } from 'electron'
 import type { TabId, TabState } from '@shared/ipc/contract'
-import { INTERNAL_SCHEME, NEW_TAB_URL } from '@shared/internal-url'
+import {
+  INTERNAL_SCHEME,
+  NEW_TAB_URL,
+  parseInternalUrl,
+  type InternalHost,
+} from '@shared/internal-url'
 import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
 import { originOf } from '@shared/url-origin'
 import { committedTitle } from '@shared/url/web-page-url'
@@ -117,8 +122,12 @@ export class Tab {
 
   /** New-tab pages put the cursor in the address bar instead of the page. */
   get wantsAddressBarFocus(): boolean {
-    const url = this.contents.isDestroyed() ? '' : this.contents.getURL()
-    return (url === '' ? this.requestedUrl : url) === NEW_TAB_URL
+    return this.pageUrl() === NEW_TAB_URL
+  }
+
+  /** The internal page this tab shows (or is loading first), if any. */
+  get internalHost(): InternalHost | null {
+    return parseInternalUrl(this.pageUrl())
   }
 
   snapshot(): TabState {
@@ -234,6 +243,12 @@ export class Tab {
   private currentUrl(): string {
     const url = this.contents.getURL()
     return url === '' && this.options.isPopup === true ? 'about:blank' : url
+  }
+
+  /** The committed URL, or the one first requested before anything committed. */
+  private pageUrl(): string {
+    const url = this.contents.isDestroyed() ? '' : this.contents.getURL()
+    return url === '' ? this.requestedUrl : url
   }
 
   private setBackgroundFor(url: string): void {

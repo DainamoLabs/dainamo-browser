@@ -485,13 +485,19 @@ test('web pages and other internal pages cannot use the new-tab APIs or read the
   expect(await runInTabWithUrl(launched.app, NEW_TAB, imageProbe(''))).toBe('loaded')
 
   // Other internal pages are refused by main, and are not served the wallpaper.
+  await ui.evaluate(() => window.dainamo.tabs.create({ url: 'dainamo://downloads/' }))
+  const downloads = await tabPage(launched.app, 'dainamo://downloads/')
+  // Nor can they load the new-tab page's image cross-host (their CSP allows only 'self'),
+  // not even the settings page, which shares the customization channels (D-025).
+  expect(
+    await runInTabWithUrl(launched.app, 'dainamo://downloads/', imageProbe('dainamo://newtab')),
+  ).toBe('error')
   await ui.evaluate(() => window.dainamo.tabs.create({ url: 'dainamo://settings/' }))
-  const settings = await tabPage(launched.app, 'dainamo://settings/')
-  // Nor can they load the new-tab page's image cross-host (their CSP allows only 'self').
+  await tabPage(launched.app, 'dainamo://settings/')
   expect(
     await runInTabWithUrl(launched.app, 'dainamo://settings/', imageProbe('dainamo://newtab')),
   ).toBe('error')
-  const attempts = await settings.evaluate(async () => {
+  const attempts = await downloads.evaluate(async () => {
     const bridge = (window as unknown as { dainamo: InternalBridge }).dainamo
     const outcome = (promise: Promise<unknown>) =>
       promise.then(

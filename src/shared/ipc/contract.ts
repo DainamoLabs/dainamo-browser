@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
+import { SETTING_KEYS, settingsSchema, type SettingKey } from '../settings/schema'
 import { MAX_SHORTCUT_TITLE_LENGTH, MAX_SHORTCUT_URL_LENGTH, MAX_SHORTCUTS } from '../shortcuts'
 import type { SurfaceAccess } from './surface'
 
@@ -134,6 +135,34 @@ export const newTabPreferencesSchema = z.object({
   /** The chosen image (served at dainamo://newtab/_wallpaper), or null if there is none. */
   wallpaper: z.object({ version: z.string().max(64) }).nullable(),
 })
+
+/**
+ * Settings dainamo://settings may write with `settings:set`. `downloads.directory` is not one
+ * of them: it only ever comes from a native folder dialog opened by main
+ * (`settings:choose-download-directory`), never from a page.
+ */
+export const PAGE_SETTABLE_SETTING_KEYS = [
+  'search.engine',
+  'startup.behavior',
+  'newTab.showShortcuts',
+  'newTab.showAiElements',
+  'newTab.showWallpaper',
+  'downloads.askWhereToSave',
+  'appearance.theme',
+] as const satisfies readonly SettingKey[]
+
+/**
+ * "Clear browsing data": history for a time range; cookies, site data and the cache always
+ * for all time (Chromium cannot clear them by time through Electron). At least one kind.
+ */
+export const clearBrowsingDataSchema = z
+  .strictObject({
+    range: z.enum(HISTORY_CLEAR_RANGES),
+    history: z.boolean(),
+    siteData: z.boolean(),
+    cache: z.boolean(),
+  })
+  .refine((request) => request.history || request.siteData || request.cache)
 
 /** Where an internal page opens a link: in its own tab, or a new (background) tab. */
 export const openDispositionSchema = z.enum(['current', 'new-tab', 'background-tab'])
@@ -286,7 +315,8 @@ export const invokeContract = {
       disposition: openDispositionSchema,
     }),
     response: noResponse,
-    access: { internal: ['history', 'bookmarks', 'newtab'] },
+    // Settings links to the project (About).
+    access: { internal: ['history', 'bookmarks', 'newtab', 'settings'] },
   },
   /**
    * Navigates the new-tab page's own tab to its Web input: a URL or a search, classified by
@@ -298,16 +328,17 @@ export const invokeContract = {
     response: noResponse,
     access: { internal: ['newtab'] },
   },
+  /** Settings shares the new-tab page's customization (its New tab section, D-025). */
   'newtab:get-preferences': {
     request: noRequest,
     response: newTabPreferencesSchema,
-    access: { internal: ['newtab'] },
+    access: { internal: ['newtab', 'settings'] },
   },
-  /** Only the new-tab section toggles; other settings arrive with the settings page (M7). */
+  /** Only the new-tab section toggles. */
   'newtab:set-preference': {
     request: z.strictObject({ key: z.enum(NEW_TAB_PREFERENCE_KEYS), value: z.boolean() }),
     response: newTabPreferencesSchema,
-    access: { internal: ['newtab'] },
+    access: { internal: ['newtab', 'settings'] },
   },
   /**
    * Asks the user for an image in a native file dialog opened by main (the page never names
@@ -319,13 +350,13 @@ export const invokeContract = {
       outcome: z.enum(['chosen', 'cancelled', 'too-large', 'unsupported']),
       preferences: newTabPreferencesSchema,
     }),
-    access: { internal: ['newtab'] },
+    access: { internal: ['newtab', 'settings'] },
   },
   /** Deletes the wallpaper image from the profile. */
   'newtab:remove-wallpaper': {
     request: noRequest,
     response: newTabPreferencesSchema,
-    access: { internal: ['newtab'] },
+    access: { internal: ['newtab', 'settings'] },
   },
   /** Shortcuts in display order. */
   'shortcuts:list': {
@@ -364,6 +395,41 @@ export const invokeContract = {
     response: z.array(shortcutSchema),
     access: { internal: ['newtab'] },
   },
+  /** Every setting, for dainamo://settings. */
+  'settings:get-all': {
+    request: noRequest,
+    response: settingsSchema,
+    access: { internal: ['settings'] },
+  },
+  /**
+   * Validates `value` with the key's own schema in main (an invalid value is refused and
+   * nothing is stored) and resolves to every setting afterwards.
+   */
+  'settings:set': {
+    request: z.strictObject({ key: z.enum(PAGE_SETTABLE_SETTING_KEYS), value: z.unknown() }),
+    response: settingsSchema,
+    access: { internal: ['settings'] },
+  },
+  /** Back to the default (e.g. the system Downloads folder). */
+  'settings:reset': {
+    request: z.strictObject({ key: z.enum(SETTING_KEYS) }),
+    response: settingsSchema,
+    access: { internal: ['settings'] },
+  },
+  /**
+   * Asks the user for a downloads folder in a native dialog opened by main (the page never
+   * names a path) and stores it.
+   */
+  'settings:choose-download-directory': {
+    request: noRequest,
+    response: z.object({ outcome: z.enum(['chosen', 'cancelled']), settings: settingsSchema }),
+    access: { internal: ['settings'] },
+  },
+  'settings:clear-browsing-data': {
+    request: clearBrowsingDataSchema,
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
 } as const satisfies Record<string, InvokeSpec>
 
 export const eventContract = {
@@ -386,6 +452,16 @@ export const eventContract = {
    */
   'browser:edit-bookmark': {
     payload: z.strictObject({ tabId: tabIdSchema }),
+    access: { chrome: true },
+  },
+  /** Settings changed (from any page or window): open settings pages stay in sync. */
+  'settings:changed': {
+    payload: settingsSchema,
+    access: { internal: ['settings'] },
+  },
+  /** The search engine changed: the address bar's hint follows at once. */
+  'search:engine-changed': {
+    payload: searchEngineInfoSchema,
     access: { chrome: true },
   },
 } as const satisfies Record<string, EventSpec>
@@ -427,3 +503,7 @@ export type Shortcut = z.output<typeof shortcutSchema>
 export type NewTabPreferences = z.output<typeof newTabPreferencesSchema>
 export type NewTabPreferenceKey = (typeof NEW_TAB_PREFERENCE_KEYS)[number]
 export type WallpaperOutcome = InvokeResponse<'newtab:choose-wallpaper'>['outcome']
+export type PageSettableSettingKey = (typeof PAGE_SETTABLE_SETTING_KEYS)[number]
+export type ClearBrowsingDataRequest = z.output<typeof clearBrowsingDataSchema>
+export type DownloadDirectoryOutcome =
+  InvokeResponse<'settings:choose-download-directory'>['outcome']

@@ -41,7 +41,8 @@ is a foundational constraint. These invariants apply to every change.
   - Web content has no bridge at all, and other internal pages get `[forbidden]`. Unit tests
     and an e2e test cover both; a mutation test (granting `history:*` to settings) made both
     fail.
-- The new-tab page's channels (M6) are `dainamo://newtab` only:
+- The new-tab page's channels (M6) are `dainamo://newtab` only (since M7 the preference and
+  wallpaper channels are shared with `dainamo://settings`, D-025):
   - `newtab:navigate` navigates the page's own tab (never another tab id), classified in
     main like address-bar input, so the same refusals apply.
   - `newtab:set-preference` writes only `newTab.showShortcuts`, `newTab.showAiElements` and
@@ -49,10 +50,31 @@ is a foundational constraint. These invariants apply to every change.
   - `shortcuts:*` accept only http(s) URLs (re-normalised in main by `shortcutUrlOf()`,
     credentials dropped), titles of at most 64 characters and at most 24 shortcuts.
   - `newtab:choose-wallpaper` takes no arguments: main opens the native file dialog, so the
-    page can never name a file to read. One dialog per tab at a time.
+    page can never name a file to read. One native file dialog per window at a time,
+    shared with the settings page's folder dialog (`dialog-guard.ts`).
   - `search:get-engine` is also open to the new-tab page, and `pages:open-url` to its tiles.
   - Web content has no bridge; other internal pages get `[forbidden]` (unit and e2e tests;
     granting `shortcuts:list` to settings fails both).
+- The settings page's channels (M7, D-025) are `dainamo://settings` only:
+  - `settings:set` accepts only the keys in `PAGE_SETTABLE_SETTING_KEYS` (a zod enum, so
+    `__proto__` and unknown keys are refused) and validates the value with that key's own
+    schema in main; custom search templates must be http(s) with `%s` once.
+  - `downloads.directory` is not page-settable: it is only ever set from a native folder
+    dialog opened by main (`settings:choose-download-directory`, no arguments, one dialog
+    per window at a time, whichever page or channel asks: an e2e test opens one from
+    settings and is refused a second from settings and from the new-tab page).
+  - `settings:clear-browsing-data` only clears the tabs' `persist:browsing` session and
+    history; the browser UI's default session is never cleared (e2e test).
+  - Settings also shares the new-tab page's preference and wallpaper channels and may call
+    `pages:open-url` (its project link). It still cannot navigate through
+    `newtab:navigate`, use shortcuts, history or bookmarks, or load the wallpaper image
+    (cross-host).
+  - Events go only to targets whose surface main resolves like an IPC sender:
+    `settings:changed` to settings pages, `search:engine-changed` to browser UIs.
+  - Every other internal page and the browser UI get `[forbidden]` (unit and e2e tests;
+    granting `settings:set` to the new-tab page fails both). The event broadcast is
+    unit-tested with the real surface resolver, including a throwing target ahead of a
+    receiving one.
 - **Pages cannot fill the profile through history (D-022).** Visits are recorded from
   main-frame commits a page controls (pushState, replaceState, self-navigation), so each
   tab's `VisitTracker` bounds them: URLs over 8192 characters are never stored, replaceState
@@ -171,8 +193,9 @@ default-src 'none'; sandbox`, `nosniff` and the internal
 
 ### Permissions
 
-Deny by default. Prompted permissions are remembered per origin and can be reset in
-Settings.
+Deny by default. Prompted permissions (M9) will be remembered per origin and listed in
+Settings; until then the settings page shows a WIP note and every prompted permission is
+denied.
 
 ### Downloads
 

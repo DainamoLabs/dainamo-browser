@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ImagePlus, Trash2, X } from 'lucide-react'
 import type { NewTabPreferenceKey, NewTabPreferences, WallpaperOutcome } from '@shared/ipc/contract'
 import { Button } from '../../ui/components/Button'
 import { IconButton } from '../../ui/components/IconButton'
-import { Switch } from '../../ui/components/Switch'
+import { ToggleRow } from '../components/ToggleRow'
+import { WALLPAPER_OUTCOME_MESSAGES } from './wallpaper-messages'
 
 interface CustomizePanelProps {
   readonly preferences: NewTabPreferences
@@ -11,12 +12,6 @@ interface CustomizePanelProps {
   readonly onToggle: (key: NewTabPreferenceKey, value: boolean) => void
   readonly onChooseWallpaper: () => Promise<WallpaperOutcome | 'failed'>
   readonly onRemoveWallpaper: () => Promise<boolean>
-}
-
-const OUTCOME_MESSAGES: Readonly<Partial<Record<WallpaperOutcome | 'failed', string>>> = {
-  'too-large': 'That image is too large. Choose one under 15 MB.',
-  unsupported: 'That file is not a PNG, JPEG, WebP or AVIF image.',
-  failed: 'The wallpaper could not be changed.',
 }
 
 /** The new-tab page's settings: which sections show, and the wallpaper. */
@@ -57,7 +52,7 @@ export function CustomizePanel({
     // Neither rejects: failures come back as an outcome.
     void onChooseWallpaper()
       .then((outcome) => {
-        setMessage(OUTCOME_MESSAGES[outcome] ?? null)
+        setMessage(WALLPAPER_OUTCOME_MESSAGES[outcome] ?? null)
       })
       .finally(() => {
         setBusy(false)
@@ -69,7 +64,7 @@ export function CustomizePanel({
     setMessage(null)
     void onRemoveWallpaper()
       .then((removed) => {
-        if (!removed) setMessage(OUTCOME_MESSAGES.failed ?? null)
+        if (!removed) setMessage(WALLPAPER_OUTCOME_MESSAGES.failed ?? null)
       })
       .finally(() => {
         setBusy(false)
@@ -151,50 +146,6 @@ export function CustomizePanel({
           )}
         </ToggleRow>
       </div>
-    </div>
-  )
-}
-
-function ToggleRow({
-  testId,
-  label,
-  description,
-  checked,
-  disabled = false,
-  onChange,
-  children,
-}: {
-  readonly testId: string
-  readonly label: string
-  readonly description: string
-  readonly checked: boolean
-  readonly disabled?: boolean
-  readonly onChange: (value: boolean) => void
-  readonly children?: ReactNode
-}) {
-  const labelId = useId()
-  const descriptionId = useId()
-  return (
-    <div className="py-3 first:pt-0 last:pb-0">
-      <div className="flex items-center gap-3">
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span id={labelId} className="text-[13px] text-text">
-            {label}
-          </span>
-          <span id={descriptionId} className="text-[12px] text-text-subtle">
-            {description}
-          </span>
-        </div>
-        <Switch
-          data-testid={testId}
-          aria-labelledby={labelId}
-          aria-describedby={descriptionId}
-          checked={checked}
-          disabled={disabled}
-          onChange={onChange}
-        />
-      </div>
-      {children}
     </div>
   )
 }
