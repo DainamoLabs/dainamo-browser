@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
+import { MAX_SHORTCUT_TITLE_LENGTH, MAX_SHORTCUT_URL_LENGTH, MAX_SHORTCUTS } from '../shortcuts'
 import type { SurfaceAccess } from './surface'
 
 /**
@@ -112,6 +113,28 @@ export const bookmarkSchema = z.object({
   updatedAt: z.number().int(),
 })
 
+export const shortcutSchema = z.object({
+  id: rowId,
+  url: z.string(),
+  /** '' when the user gave no name (the tile shows the host). */
+  title: z.string(),
+})
+
+/** Settings the new-tab page reads and toggles itself (its customization panel). */
+export const NEW_TAB_PREFERENCE_KEYS = [
+  'newTab.showShortcuts',
+  'newTab.showAiElements',
+  'newTab.showWallpaper',
+] as const
+
+export const newTabPreferencesSchema = z.object({
+  showShortcuts: z.boolean(),
+  showAiElements: z.boolean(),
+  showWallpaper: z.boolean(),
+  /** The chosen image (served at dainamo://newtab/_wallpaper), or null if there is none. */
+  wallpaper: z.object({ version: z.string().max(64) }).nullable(),
+})
+
 /** Where an internal page opens a link: in its own tab, or a new (background) tab. */
 export const openDispositionSchema = z.enum(['current', 'new-tab', 'background-tab'])
 
@@ -175,7 +198,8 @@ export const invokeContract = {
   'search:get-engine': {
     request: noRequest,
     response: searchEngineInfoSchema,
-    access: { chrome: true },
+    // The new-tab page describes what Enter will do, like the address bar.
+    access: { chrome: true, internal: ['newtab'] },
   },
   'tabs:move': {
     request: z.strictObject({ tabId: tabIdSchema, toIndex: z.number().int().min(0) }),
@@ -262,7 +286,83 @@ export const invokeContract = {
       disposition: openDispositionSchema,
     }),
     response: noResponse,
-    access: { internal: ['history', 'bookmarks'] },
+    access: { internal: ['history', 'bookmarks', 'newtab'] },
+  },
+  /**
+   * Navigates the new-tab page's own tab to its Web input: a URL or a search, classified by
+   * the main process exactly like `tabs:navigate` (unopenable URLs are refused; typed
+   * external links open their app).
+   */
+  'newtab:navigate': {
+    request: z.strictObject({ input: z.string().min(1).max(MAX_URL_LENGTH) }),
+    response: noResponse,
+    access: { internal: ['newtab'] },
+  },
+  'newtab:get-preferences': {
+    request: noRequest,
+    response: newTabPreferencesSchema,
+    access: { internal: ['newtab'] },
+  },
+  /** Only the new-tab section toggles; other settings arrive with the settings page (M7). */
+  'newtab:set-preference': {
+    request: z.strictObject({ key: z.enum(NEW_TAB_PREFERENCE_KEYS), value: z.boolean() }),
+    response: newTabPreferencesSchema,
+    access: { internal: ['newtab'] },
+  },
+  /**
+   * Asks the user for an image in a native file dialog opened by main (the page never names
+   * a path), copies it into the profile and shows it. `outcome` says why nothing changed.
+   */
+  'newtab:choose-wallpaper': {
+    request: noRequest,
+    response: z.object({
+      outcome: z.enum(['chosen', 'cancelled', 'too-large', 'unsupported']),
+      preferences: newTabPreferencesSchema,
+    }),
+    access: { internal: ['newtab'] },
+  },
+  /** Deletes the wallpaper image from the profile. */
+  'newtab:remove-wallpaper': {
+    request: noRequest,
+    response: newTabPreferencesSchema,
+    access: { internal: ['newtab'] },
+  },
+  /** Shortcuts in display order. */
+  'shortcuts:list': {
+    request: noRequest,
+    response: z.array(shortcutSchema),
+    access: { internal: ['newtab'] },
+  },
+  /** `url` is what the user typed (`github.com` is fine); only web pages are accepted. */
+  'shortcuts:add': {
+    request: z.strictObject({
+      url: z.string().min(1).max(MAX_SHORTCUT_URL_LENGTH),
+      title: z.string().max(MAX_SHORTCUT_TITLE_LENGTH),
+    }),
+    response: shortcutSchema,
+    access: { internal: ['newtab'] },
+  },
+  'shortcuts:update': {
+    request: z
+      .strictObject({
+        id: rowId,
+        url: z.string().min(1).max(MAX_SHORTCUT_URL_LENGTH).optional(),
+        title: z.string().max(MAX_SHORTCUT_TITLE_LENGTH).optional(),
+      })
+      .refine((changes) => changes.title !== undefined || changes.url !== undefined),
+    response: shortcutSchema,
+    access: { internal: ['newtab'] },
+  },
+  'shortcuts:remove': {
+    request: z.strictObject({ id: rowId }),
+    response: noResponse,
+    access: { internal: ['newtab'] },
+  },
+  /** Moves a shortcut to `toIndex` and returns the new order. */
+  'shortcuts:move': {
+    request: z.strictObject({ id: rowId, toIndex: z.number().int().min(0).max(MAX_SHORTCUTS) }),
+    response: z.array(shortcutSchema),
+    access: { internal: ['newtab'] },
   },
 } as const satisfies Record<string, InvokeSpec>
 
@@ -323,3 +423,7 @@ export type HistoryCursor = z.output<typeof historyCursorSchema>
 export type HistoryPage = z.output<typeof historyPageSchema>
 export type Bookmark = z.output<typeof bookmarkSchema>
 export type OpenDisposition = z.output<typeof openDispositionSchema>
+export type Shortcut = z.output<typeof shortcutSchema>
+export type NewTabPreferences = z.output<typeof newTabPreferencesSchema>
+export type NewTabPreferenceKey = (typeof NEW_TAB_PREFERENCE_KEYS)[number]
+export type WallpaperOutcome = InvokeResponse<'newtab:choose-wallpaper'>['outcome']

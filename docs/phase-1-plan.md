@@ -384,6 +384,96 @@ Limitations:
 - **Validate:** e2e tests: add, edit and remove a shortcut; mode toggle; navigate from the
   new-tab page; toggles hide their sections. Visual check against the mockup.
 
+**Status: done (2026-11-30).** Verified results:
+
+- **Checks:** `npm run check` passes (645 unit tests), and `npm run test:e2e` passes (66
+  tests, including 7 new-tab tests; the new-tab spec also passed three repeated runs, 21/21).
+- **Storage:** migration 004 (`shortcuts`) is covered by the upgrade-from-every-version
+  tests (with a version 3 seed and a version 4 seed for the next migration). Unit tests: the
+  defaults are installed by the migration, on upgrade too, and never again after the user
+  removes them; add at the end, the 24-shortcut limit, update, remove, move with clamping and
+  dense positions; URL normalisation (`github.com`, `localhost:3000`, credentials dropped) and
+  refusal of `javascript:`, `file:`, `data:`, `dainamo:`, `about:`, `mailto:`, searches and
+  8 KB+ URLs; titles cut without splitting emoji. Wallpaper store: magic bytes for PNG, JPEG,
+  WebP and AVIF (major or compatible brand); SVG, HTML, GIF, HEIC, WAVE, text and truncated
+  PNGs refused; the 15 MB limit (exactly 15 MB accepted); directories refused; replace,
+  copy semantics, no temporary files left, remove.
+- **IPC:** handler tests for every new channel (valid call, malformed payloads, forbidden for
+  the browser UI, history, bookmarks, settings and unknown senders); `newtab:set-preference`
+  refuses other settings keys and `__proto__`; one file dialog per tab at a time;
+  `search:get-engine` is open to the new-tab page but `tabs:*` are not.
+- **New-tab e2e:**
+  - a fresh profile shows the logo, wordmark and subtitle, the four default shortcuts as
+    letter tiles, and four feature cards with WIP badges and nothing focusable in them; the
+    address bar keeps focus on a new tab
+  - mode toggle and hints ("Search Fixture or go to an address", "Go to example.com",
+    "Search Fixture", "Ask Dainamo"); Enter in Ask AI mode shows the WIP note and stays on
+    the page; `file:///etc/hosts` is refused with an error; `mailto:` opens the external app
+    (stubbed `shell.openExternal`); a search with a custom engine pointing at the fixture
+    server loads `…/search?q=hello%20world` in the same tab; back returns to the new-tab page;
+    a fixture URL loads in the same tab
+  - add (a `javascript:` URL refused by the dialog, and `file:` / `dainamo:` by main),
+    rename, move left twice in the dialog, drag a tile onto another, remove; the order
+    survives a reload; Cmd/Ctrl+click opens a background tab and a click opens in the tab;
+    after removing every shortcut, a restart shows none
+  - a visited page's stored favicon shows on its tile, and unvisited sites keep letter tiles
+  - each toggle hides its section (AI elements also hide the Ask AI mode) and the state
+    survives a reload and a restart
+  - wallpaper with a stubbed `dialog.showOpenDialog`: cancel changes nothing; an SVG named
+    `.png` is refused with a message; a PNG is copied into the profile, shown (and still
+    shown after the original is deleted and after a restart), served with
+    `default-src 'none'; sandbox` and `nosniff`; the current `?v=<hash>` URL is served as
+    `immutable` and unversioned or stale ones as `no-cache`; hiding keeps the file; Remove
+    deletes it
+  - web pages have no bridge, and an `<img>` and `fetch` of `dainamo://newtab/_wallpaper`
+    from a web page fail while the same `<img>` loads on the new-tab page, and an `<img>`
+    probe from `dainamo://settings` fails cross-host; the settings page
+    gets `[forbidden]` from every new-tab, shortcut and search call and is not served the
+    image
+- **Review fixes:**
+  - Untouched default shortcuts no longer keep favicon links when history is cleared
+    (`user_chosen`, D-023); a unit test opens a real profile and clears history with a
+    default, a user-added shortcut, a re-pointed default, a bookmark and a plain page.
+  - The wallpaper version is a hash of the bytes (unit test: same size and timestamps, new
+    bytes, new version; same bytes, same version, also after a restart).
+  - The source file is opened non-blocking and checked on the handle (unit test: a FIFO is
+    refused without hanging).
+  - Preference answers read settings last, so a slow answer never carries older settings
+    than a later one (unit test with a delayed disk).
+  - A drag that did not start on the page (synthetic drop carrying a shortcut id) moves
+    nothing; editing a tile's URL shows the new page's icon at once (e2e).
+- **Mutation-checked:** removing the magic-byte check fails a unit test and the wallpaper
+  e2e test; granting `shortcuts:list` to `dainamo://settings` fails the handler unit test
+  and the access e2e test; counting default shortcuts as saved fails the profile and service
+  unit tests; reading settings before the wallpaper check fails the ordering unit test;
+  taking the dragged id from the drag data fails the e2e test, and not keying the tile icon
+  by URL fails the favicon e2e test.
+- **Visual check** on macOS (1440×900 screenshots of the page, the customize panel, a
+  synthetic wallpaper and the edit dialog) against `docs/design/mockups/homepage.png`: same
+  composition (mark left of the "Dainamo Browser" wordmark with the tracked "AI-FIRST
+  BROWSING" subtitle, a large rounded input with an orange ring, a row of square tiles ending
+  in "Add site", four cards with orange Lucide icons, a top-right control). Differences, by
+  design: no mountain photo (dark background unless the user picks one), letter tiles instead
+  of brand logos, a visible Web / Ask AI switch and Enter hint, WIP badges on the cards, one
+  customize button instead of the mockup's two icons, and a slightly smaller wordmark.
+
+Limitations:
+
+- **Ask AI** only shows a note; M9 opens the AI sidebar from it.
+- **Settings sync between open new-tab pages** happens when a page becomes visible again,
+  not live.
+- **Drag to reorder** was exercised with Playwright's `dragTo` in the tab's page; touch and
+  trackpad gestures were not checked by hand.
+- **Default shortcuts** show letter tiles until their sites are visited, and again after
+  history is cleared (no icons are fetched or bundled).
+- **Immutable caching** of the versioned wallpaper URL is declared, but whether Chromium's
+  HTTP cache keeps custom-scheme responses across documents was not measured; main may still
+  read the file for each new tab.
+- **Wallpaper decoding** is bounded by file size only, not image dimensions. Replacing the
+  image with a rename is untested on Windows, where another process holding the file may
+  make it fail.
+- **Windows and Linux** are not verified.
+
 ### M7 — Settings
 
 - `dainamo://settings` sections:

@@ -20,7 +20,7 @@ import {
   displayUrl,
   isBlankPageUrl,
   type DisplayUrl,
-} from './address-bar-text'
+} from '@shared/url/address-text'
 import { BookmarkStar } from './BookmarkStar'
 import { SecurityIndicator, type AddressSecurity } from './SecurityIndicator'
 

@@ -81,6 +81,21 @@ export function resolveFaviconRequest(url: string, zone: ProtocolZone): string |
   return page === null || page === '' || page.length > 8192 ? null : page
 }
 
+/** Path of the new-tab page's wallpaper image (D-024). */
+export const WALLPAPER_PATH = '/_wallpaper'
+
+/**
+ * Whether a request is for the new-tab wallpaper: `dainamo://newtab/_wallpaper` (any query,
+ * e.g. a version), pages zone only. Same-origin with the only page that shows it.
+ */
+export function isWallpaperRequest(url: string, zone: ProtocolZone): boolean {
+  if (zone !== 'pages') return false
+  const parsed = parse(url)
+  if (parsed?.protocol !== `${INTERNAL_SCHEME}:` || parsed.pathname !== WALLPAPER_PATH) return false
+  if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return false
+  return parsed.hostname.toLowerCase() === 'newtab'
+}
+
 /**
  * Development: internal pages are proxied to the Vite dev server so HMR works. Documents map
  * to the internal entry; everything else (modules, /@vite/client, /node_modules/…) passes

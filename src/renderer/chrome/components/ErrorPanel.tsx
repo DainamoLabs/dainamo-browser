@@ -13,7 +13,7 @@ import { describeLoadError, type LoadErrorKind } from '@shared/url/load-error'
 import { Button } from '../../ui/components/Button'
 import { cx } from '../../ui/cx'
 import { goBack, reloadTab } from '../state/tab-actions'
-import { hostOf } from './address-bar-text'
+import { hostOf } from '@shared/url/address-text'
 
 interface ErrorPanelProps {
   readonly tabId: TabId

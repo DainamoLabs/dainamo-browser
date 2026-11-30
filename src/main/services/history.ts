@@ -35,8 +35,8 @@ export interface HistoryService extends VisitRecorder {
   /** Deletes visits older than the retention period. Resolves to the pages removed. */
   expire(): Promise<number>
   /**
-   * Forgets `url`'s favicon link unless the page is in history or bookmarked (called when a
-   * bookmark goes away).
+   * Forgets `url`'s favicon link unless the page is in history or saved (called when a
+   * bookmark or shortcut goes away).
    */
   forgetIconIfUnused(url: string): Promise<void>
 }
@@ -44,8 +44,8 @@ export interface HistoryService extends VisitRecorder {
 export interface HistoryServiceOptions {
   readonly repository: HistoryRepository
   readonly favicons: Pick<FaviconStore, 'forgetPages' | 'forgetAllPages'>
-  /** Bookmarked URLs: their favicon links outlive their history. */
-  readonly bookmarkedUrls: () => ReadonlySet<string>
+  /** URLs the user saved (bookmarks, new-tab shortcuts): their favicon links outlive history. */
+  readonly savedUrls: () => ReadonlySet<string>
   readonly log: Logger
   readonly now?: () => number
 }
@@ -62,7 +62,7 @@ export function createHistoryService(options: HistoryServiceOptions): HistorySer
 
   const keptIconPages = () => {
     const keep = new Set<string>()
-    for (const url of options.bookmarkedUrls()) {
+    for (const url of options.savedUrls()) {
       const key = pageKey(url)
       if (key !== null) keep.add(key)
     }

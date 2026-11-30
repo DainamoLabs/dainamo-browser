@@ -257,7 +257,10 @@ test('only the history and bookmarks pages can use their APIs; web pages get no 
     const bridge = (window as unknown as { dainamo: InternalBridge }).dainamo
     return { keys: Object.keys(bridge).sort(), frozen: Object.isFrozen(bridge) }
   })
-  expect(bridgeShape).toEqual({ keys: ['app', 'bookmarks', 'history', 'pages'], frozen: true })
+  expect(bridgeShape).toEqual({
+    keys: ['app', 'bookmarks', 'history', 'newTab', 'pages', 'search', 'shortcuts'],
+    frozen: true,
+  })
 
   const attempts = (page: Page, openUrl: string) =>
     page.evaluate(async (url) => {

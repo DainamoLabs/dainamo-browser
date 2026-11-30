@@ -11,7 +11,9 @@ import { browsingSession } from './app/sessions'
 import { registerAppHandlers } from './ipc/handlers/app'
 import { registerBookmarkHandlers } from './ipc/handlers/bookmarks'
 import { registerHistoryHandlers } from './ipc/handlers/history'
+import { registerNewTabHandlers } from './ipc/handlers/new-tab'
 import { registerPageHandlers } from './ipc/handlers/pages'
+import { registerShortcutHandlers } from './ipc/handlers/shortcuts'
 import { registerTabHandlers } from './ipc/handlers/tabs'
 import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
@@ -23,10 +25,12 @@ import { BROWSER_UI_URL } from './protocols/internal-routes'
 import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
 import { applyPermissionPolicy } from './security/permissions'
+import { createWallpaperStore } from './services/wallpaper'
 import { DatabaseTooNewError } from './storage/migrate'
 import { openProfileStorage, type ProfileStorage } from './storage/profile'
 import { createFaviconLoader } from './tabs/favicon-loader'
 import { tabForContents, tabManagerForContents, type TabManager } from './tabs/tab-manager'
+import { chooseImageFile } from './windows/image-dialog'
 import { createMainWindow } from './windows/main-window'
 
 const log = createLogger('app')
@@ -75,11 +79,16 @@ function start(): void {
       applyPermissionPolicy(browsingSession(), 'web', securityLog)
       applyUserAgent(browsingSession())
 
+      const wallpaper = createWallpaperStore({
+        directory: join(app.getPath('userData'), 'profile', 'wallpaper'),
+        log: createLogger('wallpaper'),
+      })
       const protocolOptions = {
         rendererDir: buildPaths.rendererDir,
         devServerOrigin: devOrigin,
         log: createLogger('protocol'),
         favicons: storage.favicons,
+        wallpaper,
       }
       onShutdown(
         'protocol:ui',
@@ -112,6 +121,19 @@ function start(): void {
         (contentsId, url, disposition) =>
           tabManagerForContents(contentsId)?.openFromTab(contentsId, url, disposition) ?? false,
       )
+      registerShortcutHandlers(router, storage.shortcuts)
+      registerNewTabHandlers(router, {
+        navigateFromTab: (contentsId, input) =>
+          tabManagerForContents(contentsId)?.navigateFromTab(contentsId, input) ?? false,
+        settings: storage.settings,
+        wallpaper,
+        pickImage: async (contentsId) => {
+          // The dialog is attached to the window of the tab that asked.
+          const manager = tabManagerForContents(contentsId)
+          const uiId = [...tabManagers].find(([, candidate]) => candidate === manager)?.[0]
+          return uiId === undefined ? undefined : chooseImageFile(uiId)
+        },
+      })
       installApplicationMenu(
         createBrowserCommands({ router, tabManagers, log: createLogger('commands') }),
       )

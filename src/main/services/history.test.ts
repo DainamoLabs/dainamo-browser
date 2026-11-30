@@ -21,7 +21,7 @@ async function setup() {
   const history = createHistoryService({
     repository: createHistoryRepository(db),
     favicons,
-    bookmarkedUrls: () => bookmarks.urls(),
+    savedUrls: () => bookmarks.urls(),
     log,
     now: () => time,
   })

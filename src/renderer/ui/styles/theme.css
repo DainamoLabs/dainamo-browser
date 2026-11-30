@@ -25,6 +25,15 @@
   --danger: #f2706b;
   --success: #5cc48a;
   --focus-ring: color-mix(in oklab, var(--accent) 70%, transparent);
+
+  /* Letter tiles for sites without an icon: muted hues, picked per host. */
+  --tint-1: #f0a35e;
+  --tint-2: #d9bd62;
+  --tint-3: #6fa8eb;
+  --tint-4: #63c08f;
+  --tint-5: #a690ec;
+  --tint-6: #e98aa3;
+  --tint-7: #58bfc4;
 }
 
 @theme {
@@ -60,6 +69,13 @@
   --color-danger: var(--danger);
   --color-success: var(--success);
   --color-focus-ring: var(--focus-ring);
+  --color-tint-1: var(--tint-1);
+  --color-tint-2: var(--tint-2);
+  --color-tint-3: var(--tint-3);
+  --color-tint-4: var(--tint-4);
+  --color-tint-5: var(--tint-5);
+  --color-tint-6: var(--tint-6);
+  --color-tint-7: var(--tint-7);
 }
 
 @layer base {

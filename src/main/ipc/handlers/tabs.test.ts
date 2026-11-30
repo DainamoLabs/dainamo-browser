@@ -11,9 +11,11 @@ type Listener = (event: IpcSenderInfo, ...args: unknown[]) => unknown
 
 const CHROME_ID = 1
 const SETTINGS_ID = 2
+const NEWTAB_ID = 3
 const surfaces = new Map<number, Surface>([
   [CHROME_ID, { kind: 'chrome' }],
   [SETTINGS_ID, { kind: 'internal', host: 'settings' }],
+  [NEWTAB_ID, { kind: 'internal', host: 'newtab' }],
 ])
 
 const fakeManager = () => ({
@@ -102,13 +104,22 @@ describe('navigation IPC handlers', () => {
     })
   })
 
-  it('serves the search engine to the browser UI only', async () => {
-    await expect(call('search:get-engine', CHROME_ID)).resolves.toMatchObject({
-      ok: true,
-      value: { id: 'duckduckgo', name: 'DuckDuckGo' },
-    })
+  it('serves the search engine to the browser UI and the new-tab page only', async () => {
+    for (const sender of [CHROME_ID, NEWTAB_ID]) {
+      await expect(call('search:get-engine', sender)).resolves.toMatchObject({
+        ok: true,
+        value: { id: 'duckduckgo', name: 'DuckDuckGo' },
+      })
+    }
     for (const channel of ['search:get-engine', 'tabs:navigate', 'tabs:resolve-external-request']) {
       await expect(call(channel, SETTINGS_ID)).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'forbidden' },
+      })
+    }
+    // The new-tab page navigates only its own tab (newtab:navigate), never through tab ids.
+    for (const channel of ['tabs:navigate', 'tabs:create', 'tabs:get-state']) {
+      await expect(call(channel, NEWTAB_ID, { tabId: 1, input: 'x' })).resolves.toMatchObject({
         ok: false,
         error: { code: 'forbidden' },
       })

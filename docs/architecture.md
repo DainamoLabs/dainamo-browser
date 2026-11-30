@@ -264,9 +264,50 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   (middle or Cmd/Ctrl+click) or a foreground tab (with Shift). New tabs open next to the
   page without an opener.
 - **Internal pages app** (`src/renderer/internal/`): `App.tsx` routes by host;
-  `layout/PageLayout.tsx` is the shared header and content column. New tab, settings and
-  downloads are placeholders until M6–M8. Pages refresh their lists when their tab becomes
+  `layout/PageLayout.tsx` is the shared header and content column. Settings and
+  downloads are placeholders until M7–M8. Pages refresh their lists when their tab becomes
   visible again.
+
+### New-tab page (M6)
+
+`dainamo://newtab` (`src/renderer/internal/newtab/`) has no `PageLayout` header: the mark and
+wordmark, the input, shortcut tiles, four feature cards and a customize button (top right).
+Every section renders main's data; the page sends intents.
+
+- **Input:** an explicit _Web_ / _Ask AI_ mode (a radio group inside the field).
+  - _Web_ sends the raw text to `newtab:navigate`, and main classifies it exactly like
+    `tabs:navigate` for the page's own tab (`TabManager.navigateFromTab`): refused URLs come
+    back as an error the page shows, typed external links open their app.
+  - The Enter hint reuses `addressHint()` (moved to `src/shared/url/address-text.ts`) with
+    the engine from `search:get-engine`, which this page may also call.
+  - _Ask AI_ is not built: Enter shows an inline WIP note. The handler is one function, the
+    seam where M9 opens the AI sidebar.
+  - New tabs still focus the address bar; the page input is reached by click or Tab.
+- **Shortcuts** (`shortcuts` table, `ShortcutService`): at most 24, http(s) only. Input such
+  as `github.com` is normalised by `shortcutUrlOf()` (shared with the page's own validation),
+  credentials dropped, titles at most 64 characters. Migration 004 installs the defaults
+  (YouTube, GitHub, Reddit, X) once per profile (D-023). Tiles show the stored favicon
+  (`/_favicon?url=`) or a letter tile tinted by host (`--tint-*` tokens); nothing is fetched
+  for the page. Click opens in the tab, middle or Cmd/Ctrl+click in a background tab
+  (`pages:open-url`). Reordering: drag a tile onto another, or Move left / right in the edit
+  dialog; `shortcuts:move` rewrites positions densely. Shortcuts the user chose (added, or a
+  default whose URL they changed: `user_chosen`) keep their favicon links when history is
+  cleared, like bookmarks; untouched defaults do not (D-023).
+- **Feature cards** (Ask AI, Research, Automate, Memory) are plain list items with a WIP
+  badge: no buttons, nothing focusable.
+- **Customization panel:** switches for `newTab.showShortcuts`, `newTab.showAiElements`
+  (Ask AI mode and the cards) and `newTab.showWallpaper`, through `newtab:get-preferences` /
+  `newtab:set-preference`, which accept only those three keys. They use the same
+  `SettingsService` the settings page (M7) will. Other open new-tab pages pick changes up
+  when they become visible again.
+- **Wallpaper (D-024):** off by default, and none is bundled. "Choose image…" calls
+  `newtab:choose-wallpaper`; main opens the native dialog on the tab's window (the page never
+  supplies a path), accepts PNG, JPEG, WebP or AVIF by magic bytes up to 15 MB, and copies it
+  to `<userData>/profile/wallpaper/image` (temporary file + rename). The file is the only
+  state. Choosing turns the wallpaper on; the toggle hides it without deleting; Remove
+  deletes the file. The page shows it as a fixed `<img>` from
+  `dainamo://newtab/_wallpaper?v=<version>` (a hash of the bytes; that URL is served as
+  immutable) under a dark gradient scrim.
 
 ### Navigation and input
 
@@ -286,8 +327,9 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   - A typed external link (`mailto:` etc.) opens directly, since the user asked for it.
 - **Address-bar hint:** the address bar shows an inline hint of what Enter will do ("Go to
   example.com", "Search DuckDuckGo"), so the heuristic is never applied silently.
-- **New-tab input (M5):** it will have an explicit _Web_ / _Ask AI_ mode. In Phase 1, _Ask AI_
-  opens the sidebar placeholder.
+- **New-tab input (M6):** an explicit _Web_ / _Ask AI_ mode; _Web_ input is classified in main
+  exactly like address-bar input (`newtab:navigate`). _Ask AI_ shows a WIP note until M9
+  opens the sidebar from it. See "New-tab page".
 - **Focus:** activating a new-tab page focuses the address bar (`browser:focus-address-bar`).
   Other tabs focus the page.
 - **Load failures and TLS errors:**
@@ -346,6 +388,9 @@ even load the browser UI document, and the browser UI's session serves no intern
     entry document. The host tells the page which screen to render.
   - Everything else is a 404, including traversal attempts, encoded characters, ports and
     credentials.
+  - Data endpoints, handled before routing: `/_favicon?url=` on every internal page host
+    (D-019), and `/_wallpaper` on `newtab` only (D-024), each with a sandbox CSP. Elsewhere
+    those paths are just client-side routes.
 - **Response headers:**
   - the production CSP (see [security.md](security.md))
   - `X-Content-Type-Options: nosniff`
@@ -491,7 +536,8 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
     the value) is logged; other keys are unaffected. Unknown keys are ignored.
   - Writes are validated and rejected (`InvalidSettingError`) without storing anything.
   - `SettingsService` (`src/main/services/settings.ts`) loads them once and serves them
-    synchronously, with change listeners. It has no IPC yet; the settings page (M7) adds it.
+    synchronously, with change listeners. Its only IPC so far is the new-tab page's three
+    toggles (M6); the settings page (M7) adds general channels.
 - **Favicon store** (`favicon-store.ts`):
   - `favicon_images` holds icon bytes by icon URL (inline `data:` icons by SHA-256), and
     `favicon_pages` holds the icon each page last used. Pages are keyed by http(s) URL
@@ -521,7 +567,7 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   | `settings`                         | key → JSON, validated by the shared settings schema (M4)                                                         |
   | `history_visits` + `history_urls`  | visit log (`url_id`, `visited_at`, indexed) and per-URL title, visit count and last visit (M5)                   |
   | `bookmarks`                        | `parent_id` (folders: rows without a URL), `url` (indexed), title, position (M5); the Phase 1 UI is a flat list  |
-  | `shortcuts`                        | new-tab shortcuts                                                                                                |
+  | `shortcuts`                        | new-tab shortcuts: url, title, position (M6); defaults inserted by the migration                                 |
   | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host |
   | `session_tabs`                     | per-window ordered tabs with serialized navigation history, restored with `navigationHistory.restore()`          |
 

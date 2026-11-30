@@ -1,7 +1,7 @@
 import { contextBridge } from 'electron'
 import type { InternalBridge } from '@shared/bridge/internal-bridge'
 import type { HistoryClearRange } from '@shared/history'
-import type { HistoryCursor, OpenDisposition } from '@shared/ipc/contract'
+import type { HistoryCursor, NewTabPreferenceKey, OpenDisposition } from '@shared/ipc/contract'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
 import { invoke } from './ipc-client'
 
@@ -53,6 +53,30 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
     pages: Object.freeze({
       openUrl: (url: string, disposition: OpenDisposition) =>
         invoke('pages:open-url', { url, disposition }),
+    }),
+    search: Object.freeze({
+      getEngine: () => invoke('search:get-engine'),
+    }),
+    newTab: Object.freeze({
+      navigate: (input: string) => invoke('newtab:navigate', { input }),
+      getPreferences: () => invoke('newtab:get-preferences'),
+      setPreference: (key: NewTabPreferenceKey, value: boolean) =>
+        invoke('newtab:set-preference', { key, value }),
+      chooseWallpaper: () => invoke('newtab:choose-wallpaper'),
+      removeWallpaper: () => invoke('newtab:remove-wallpaper'),
+    }),
+    shortcuts: Object.freeze({
+      list: () => invoke('shortcuts:list'),
+      add: (shortcut: { readonly url: string; readonly title: string }) =>
+        invoke('shortcuts:add', { url: shortcut.url, title: shortcut.title }),
+      update: (id: number, changes: { readonly url?: string; readonly title?: string }) =>
+        invoke('shortcuts:update', {
+          id,
+          ...(changes.url !== undefined && { url: changes.url }),
+          ...(changes.title !== undefined && { title: changes.title }),
+        }),
+      remove: (id: number) => invoke('shortcuts:remove', { id }),
+      move: (id: number, toIndex: number) => invoke('shortcuts:move', { id, toIndex }),
     }),
   })
   contextBridge.exposeInMainWorld('dainamo', bridge)

@@ -41,6 +41,18 @@ is a foundational constraint. These invariants apply to every change.
   - Web content has no bridge at all, and other internal pages get `[forbidden]`. Unit tests
     and an e2e test cover both; a mutation test (granting `history:*` to settings) made both
     fail.
+- The new-tab page's channels (M6) are `dainamo://newtab` only:
+  - `newtab:navigate` navigates the page's own tab (never another tab id), classified in
+    main like address-bar input, so the same refusals apply.
+  - `newtab:set-preference` writes only `newTab.showShortcuts`, `newTab.showAiElements` and
+    `newTab.showWallpaper` (a zod enum), booleans only.
+  - `shortcuts:*` accept only http(s) URLs (re-normalised in main by `shortcutUrlOf()`,
+    credentials dropped), titles of at most 64 characters and at most 24 shortcuts.
+  - `newtab:choose-wallpaper` takes no arguments: main opens the native file dialog, so the
+    page can never name a file to read. One dialog per tab at a time.
+  - `search:get-engine` is also open to the new-tab page, and `pages:open-url` to its tiles.
+  - Web content has no bridge; other internal pages get `[forbidden]` (unit and e2e tests;
+    granting `shortcuts:list` to settings fails both).
 - **Pages cannot fill the profile through history (D-022).** Visits are recorded from
   main-frame commits a page controls (pushState, replaceState, self-navigation), so each
   tab's `VisitTracker` bounds them: URLs over 8192 characters are never stored, replaceState
@@ -121,6 +133,30 @@ as possible:
   - Opened directly as a document, an icon gets
     `default-src 'none'; style-src 'unsafe-inline'; sandbox`, so an SVG can't run script
     and has an opaque origin.
+
+### New-tab wallpaper
+
+The wallpaper is a file the user picks, shown on a privileged page (D-024):
+
+- **Only the user chooses it:** the path comes from `dialog.showOpenDialog` in main.
+- **Only raster images:** PNG, JPEG, WebP or AVIF, recognised by magic bytes (never the
+  extension; SVG, HTML and anything else is refused), at most 15 MB (read bounded by the
+  limit, so a growing file cannot exceed it). The file is opened with `O_NONBLOCK` and
+  checked on the open handle to be a regular file, so a FIFO or device, even one swapped in
+  for the chosen path, cannot block a thread or be read. The bytes are sniffed again when
+  served.
+- **Copied, not referenced:** written to `<userData>/profile/wallpaper/image` through a
+  temporary file and a rename.
+- **Served narrowly:** `dainamo://newtab/_wallpaper` only, with `Content-Security-Policy:
+default-src 'none'; sandbox`, `nosniff` and the internal
+  `Cross-Origin-Resource-Policy: same-origin`. The internal request gate blocks web pages;
+  other internal pages' CSP (`img-src 'self'`) blocks them cross-host. e2e `<img>` probes
+  from a web page and from `dainamo://settings` fail (and a web page's `fetch`) while the same
+  `<img>` loads on the new-tab page.
+- **Not a history leak:** untouched default shortcuts do not keep favicon links after history
+  is cleared (D-023), so their tiles cannot reveal which defaults were visited.
+- **Decoding** happens in the sandboxed tab renderer. A huge-dimension image could use a
+  lot of that renderer's memory; this is not bounded beyond the file size.
 
 ### TLS and certificates
 

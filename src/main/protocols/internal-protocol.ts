@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
 import { PRODUCTION_CSP } from '@shared/security/csp'
 import type { Logger } from '../logging'
+import type { WallpaperStore } from '../services/wallpaper'
 import type { FaviconStore } from '../storage/favicon-store'
 import {
+  isWallpaperRequest,
   mimeTypeFor,
   resolveDevProxyUrl,
   resolveFaviconRequest,
@@ -41,6 +43,8 @@ export interface ServeOptions {
   readonly log: Logger
   /** Serves `/_favicon?url=…` on internal page hosts. */
   readonly favicons: Pick<FaviconStore, 'iconForPage'>
+  /** Serves `/_wallpaper` on dainamo://newtab. */
+  readonly wallpaper: Pick<WallpaperStore, 'read'>
 }
 
 /**
@@ -48,6 +52,9 @@ export interface ServeOptions {
  * sandbox directive gives it an opaque origin and the CSP blocks everything but its styles.
  */
 const FAVICON_CSP = `default-src 'none'; style-src 'unsafe-inline'; sandbox`
+
+/** The wallpaper is a raster image (its type sniffed from its bytes); nothing else may run. */
+const IMAGE_CSP = `default-src 'none'; sandbox`
 
 const plain = (status: number, text: string) =>
   new Response(text, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
@@ -64,6 +71,7 @@ export function serveInternalProtocol(
 
     const faviconPage = resolveFaviconRequest(request.url, zone)
     if (faviconPage !== null) return serveFavicon(faviconPage, request.method, options)
+    if (isWallpaperRequest(request.url, zone)) return serveWallpaper(request, options)
 
     if (options.devServerOrigin !== undefined) {
       // In development the browser UI loads straight from the dev server, so the `ui` zone
@@ -124,6 +132,33 @@ async function serveFavicon(
       'Cache-Control': 'private, max-age=300',
     },
   })
+}
+
+async function serveWallpaper(request: Request, options: ServeOptions): Promise<Response> {
+  let image
+  try {
+    image = await options.wallpaper.read()
+  } catch (error) {
+    options.log.error('failed to read the wallpaper', { error })
+    return plain(500, 'Internal error')
+  }
+  if (image === null) return plain(404, 'Not found')
+  // The page asks for `?v=<version>`: that URL names these exact bytes, so it may be cached
+  // for good. Anything else (no version, or a stale one) must be revalidated every time.
+  const asked = new URL(request.url).searchParams.get('v')
+  const immutable = asked === image.version
+  const { buffer, byteOffset, byteLength } = image.data
+  return new Response(
+    request.method === 'HEAD' ? null : new Uint8Array(buffer, byteOffset, byteLength),
+    {
+      headers: {
+        ...SECURITY_HEADERS,
+        'Content-Security-Policy': IMAGE_CSP,
+        'Content-Type': image.type,
+        'Cache-Control': immutable ? 'private, max-age=31536000, immutable' : 'no-cache',
+      },
+    },
+  )
 }
 
 function isNotFound(error: unknown): boolean {

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Globe } from 'lucide-react'
+import { initialOf } from './page-initial'
 
 /**
  * A page's stored favicon, served same-origin by `/_favicon?url=…` (D-019). Pages the store
@@ -44,16 +45,4 @@ function FallbackIcon({ url }: { readonly url: string }) {
       {letter}
     </span>
   )
-}
-
-function initialOf(url: string): string | null {
-  let host: string
-  try {
-    host = new URL(url).hostname
-  } catch {
-    return null
-  }
-  // IP addresses and hosts starting with a digit get the globe rather than a digit tile.
-  const letter = /^\p{L}/u.exec(host.replace(/^www\./, ''))?.[0]
-  return letter === undefined ? null : letter.toUpperCase()
 }

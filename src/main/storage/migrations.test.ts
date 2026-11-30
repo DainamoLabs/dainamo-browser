@@ -54,6 +54,12 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       "INSERT INTO bookmarks (id, parent_id, url, title, position, created_at, updated_at) VALUES (1, NULL, NULL, 'Folder', 0, 1, 1), (2, 1, 'https://a.example/', 'A', 0, 1, 1)",
     ).run()
   },
+  4: (db) => {
+    db.prepare('DELETE FROM shortcuts WHERE id = 2').run()
+    db.prepare(
+      "INSERT INTO shortcuts (url, title, position, created_at, updated_at) VALUES ('https://a.example/', 'A', 4, 1, 1)",
+    ).run()
+  },
 }
 
 describe('migration list', () => {
@@ -118,7 +124,10 @@ describe('migrate', () => {
       expect(migrate(db, MIGRATIONS, testLogger())).toEqual({ from: version, to: LATEST })
       expect(schemaOf(db)).toEqual(expectedSchema)
       for (const [table, rows] of Object.entries(before)) {
-        expect(db.prepare(`SELECT * FROM "${table}"`).all(), table).toEqual(rows)
+        const after = db.prepare(`SELECT * FROM "${table}"`).all()
+        // Migrations that seed AUTOINCREMENT tables (004's default shortcuts) add counters.
+        if (table === 'sqlite_sequence') expect(after, table).toEqual(expect.arrayContaining(rows))
+        else expect(after, table).toEqual(rows)
       }
     })
   }

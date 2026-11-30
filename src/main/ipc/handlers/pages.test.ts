@@ -12,7 +12,7 @@ beforeEach(() => {
 })
 
 describe('page IPC handlers', () => {
-  it('opens web links from the history and bookmarks pages', async () => {
+  it('opens web links from the history, bookmarks and new-tab pages', async () => {
     await expect(
       ipc.call('pages:open-url', SENDERS.history, {
         url: 'https://a.example/',
@@ -23,9 +23,14 @@ describe('page IPC handlers', () => {
       url: 'http://127.0.0.1:8080/x',
       disposition: 'background-tab',
     })
+    await ipc.call('pages:open-url', SENDERS.newtab, {
+      url: 'https://github.com/',
+      disposition: 'current',
+    })
     expect(openFromTab.mock.calls).toEqual([
       [SENDERS.history, 'https://a.example/', 'current'],
       [SENDERS.bookmarks, 'http://127.0.0.1:8080/x', 'background-tab'],
+      [SENDERS.newtab, 'https://github.com/', 'current'],
     ])
   })
 
@@ -57,7 +62,7 @@ describe('page IPC handlers', () => {
   })
 
   it('is not available to the browser UI or other internal pages', async () => {
-    for (const sender of [SENDERS.chrome, SENDERS.settings, SENDERS.newtab, SENDERS.unknown]) {
+    for (const sender of [SENDERS.chrome, SENDERS.settings, SENDERS.unknown]) {
       await expect(
         ipc.call('pages:open-url', sender, { url: 'https://a.example/', disposition: 'current' }),
       ).resolves.toMatchObject(forbidden)

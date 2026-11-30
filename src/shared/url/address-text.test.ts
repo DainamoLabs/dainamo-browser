@@ -5,7 +5,7 @@ import {
   displayUrl,
   hostOf,
   isBlankPageUrl,
-} from './address-bar-text'
+} from './address-text'
 
 const engine = { name: 'DuckDuckGo', template: 'https://duckduckgo.com/?q=%s' }
 

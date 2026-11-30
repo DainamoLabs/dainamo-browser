@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isWallpaperRequest,
   mimeTypeFor,
   resolveDevProxyUrl,
   resolveFaviconRequest,
@@ -137,5 +138,32 @@ describe('resolveFaviconRequest', () => {
     ['https://history/_favicon?url=https%3A%2F%2Fa.example%2F', 'pages'],
   ] as const)('ignores %s in the %s zone', (url, zone) => {
     expect(resolveFaviconRequest(url, zone)).toBeNull()
+  })
+})
+
+describe('isWallpaperRequest', () => {
+  it('matches /_wallpaper on the new-tab host of the pages zone only', () => {
+    expect(isWallpaperRequest('dainamo://newtab/_wallpaper', 'pages')).toBe(true)
+    expect(isWallpaperRequest('dainamo://newtab/_wallpaper?v=12', 'pages')).toBe(true)
+    expect(isWallpaperRequest('dainamo://NewTab/_wallpaper', 'pages')).toBe(true)
+  })
+
+  it.each([
+    'dainamo://settings/_wallpaper',
+    'dainamo://history/_wallpaper',
+    'dainamo://ui/_wallpaper',
+    'dainamo://wallpaper/',
+    'dainamo://newtab/_wallpaper/x',
+    'dainamo://newtab/_Wallpaper',
+    'dainamo://newtab:1/_wallpaper',
+    'dainamo://u:p@newtab/_wallpaper',
+    'https://newtab/_wallpaper',
+    'garbage',
+  ])('does not match %s', (url) => {
+    expect(isWallpaperRequest(url, 'pages')).toBe(false)
+  })
+
+  it('never matches in the browser UI zone', () => {
+    expect(isWallpaperRequest('dainamo://newtab/_wallpaper', 'ui')).toBe(false)
   })
 })

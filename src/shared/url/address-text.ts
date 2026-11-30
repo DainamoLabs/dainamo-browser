@@ -1,7 +1,12 @@
-import { INTERNAL_SCHEME, parseInternalUrl } from '@shared/internal-url'
-import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
-import { isOpenableUrl } from '@shared/security/openable-url'
-import { classifyInput } from '@shared/url/classify-input'
+import { INTERNAL_SCHEME, parseInternalUrl } from '../internal-url'
+import { isExternalSchemeUrl } from '../security/navigation-policy'
+import { isOpenableUrl } from '../security/openable-url'
+import { classifyInput } from './classify-input'
+
+/*
+ * Text the browser shows for URLs and typed input: the address bar's display and hint, and
+ * the new-tab page's Enter hint, which describe what the main process will do with input.
+ */
 
 /** A URL formatted for the address bar, with the span to emphasise (the host), if any. */
 export interface DisplayUrl {
@@ -68,7 +73,8 @@ export function hostOf(url: string): string {
 
 /**
  * What pressing Enter will do with `text`, or null when it would do nothing (or the search
- * engine isn't known yet). Mirrors the main process's classification of address-bar input.
+ * engine isn't known yet). Mirrors the main process's classification of address-bar input
+ * (and of the new-tab page's Web input, which is classified the same way).
  */
 export function addressHint(text: string, engine: HintEngine | null): string | null {
   if (engine === null) return null

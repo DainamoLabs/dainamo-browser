@@ -392,3 +392,56 @@ never expired, and search and cursor paging scanned the visit table.
 keeps only the last URL of the burst. Expiry runs only at startup, so a browser left open
 for weeks keeps older visits until the next launch. The retention period is not
 configurable yet (settings, M8). This supersedes D-021's "no expiry yet".
+
+### D-023 — New-tab shortcuts: defaults installed by the migration, 24 at most (2026-11-30)
+
+**Context:** The new-tab page ships a default set of shortcuts (YouTube, GitHub, Reddit, X).
+A user who deletes them must not get them back on the next launch, and pages must not be
+able to grow the list without bound.
+
+**Decision:**
+
+- Migration `004_shortcuts.sql` creates the table and inserts the defaults. A migration runs
+  exactly once per profile, so the schema version is the "defaults installed" marker; no
+  separate flag can drift from the data.
+- At most 24 shortcuts (checked in the insert transaction), titles of at most 64
+  characters, http(s) URLs only, normalised by the shared `shortcutUrlOf()` (`github.com`
+  → `https://github.com/`, credentials dropped).
+- Tiles never fetch anything to decorate the page: they show the favicon store's icon for the
+  URL, or a letter tile tinted by host. No third-party logos are bundled (trademarks).
+- Only shortcuts the user chose keep their favicon links when history is cleared, as
+  bookmarks do. A `user_chosen` column is 0 for the migration's defaults and becomes 1 when
+  the user adds a shortcut or changes a default's URL (renaming does not count). Otherwise a
+  default tile would keep a visited site's icon after "clear all history" while unvisited
+  defaults show letters, revealing visits the user never chose to save.
+
+**Consequences:** Changing the default set later needs a new migration and only affects new
+profiles. A profile recreated after corruption (D-018) gets the defaults again. Default
+shortcuts show letter tiles until the user visits those sites, and again after history is
+cleared.
+
+### D-024 — The wallpaper is served same-origin at dainamo://newtab/\_wallpaper (2026-11-30)
+
+**Context:** The plan sketched a `dainamo://wallpaper` host. Internal responses carry
+`Cross-Origin-Resource-Policy: same-origin` and a CSP of `img-src 'self' data:`, so another
+host would need exceptions (the same reasoning as D-019 for favicons). The user decided the
+browser ships no bundled wallpaper.
+
+**Decision:**
+
+- The image is served at `/_wallpaper` on the `newtab` host only, with a sandbox CSP and
+  `nosniff`. The page asks for `?v=<version>`; when that is the current version the
+  response is `private, max-age=31536000, immutable`, otherwise `no-cache`.
+- The image file in `<userData>/profile/wallpaper/` is the only wallpaper state: its
+  existence means there is one. The version is a hash of its bytes (16 hex characters),
+  cached in memory against the file's inode, size, mtime and ctime so an unchanged file is
+  not rehashed. Timestamps alone repeat (same millisecond, or 1–2 s granularity on FAT and
+  network file systems). No metadata is stored in settings, so they cannot disagree.
+  `newTab.showWallpaper` only shows or hides it.
+- Main opens the file dialog and validates the file by magic bytes (PNG, JPEG, WebP, AVIF;
+  15 MB); the page never supplies a path. Choosing an image turns the wallpaper on.
+- The default background is the dark theme; nothing is bundled.
+
+**Consequences:** No separate origin to protect. The settings page (M7) cannot show a
+preview without another same-origin route or a channel; add one then if needed. Windows may
+refuse the rename while another process holds the old image open (untested).

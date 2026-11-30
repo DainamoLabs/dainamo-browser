@@ -233,6 +233,17 @@ export class TabManager {
     return true
   }
 
+  /**
+   * Navigates the tab with webContents `contentsId` to address-bar-style input (the new-tab
+   * page's Web input). False if no tab matches; throws NavigationRefused like `navigate`.
+   */
+  navigateFromTab(contentsId: number, input: string): boolean {
+    const tab = [...this.tabs.values()].find((candidate) => candidate.contentsId === contentsId)
+    if (tab === undefined) return false
+    this.navigate(tab.id, input)
+    return true
+  }
+
   /** Publishes a fresh snapshot (e.g. bookmarks changed, so stars may have). */
   republish(): void {
     this.schedulePublish()
