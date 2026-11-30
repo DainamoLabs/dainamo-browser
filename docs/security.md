@@ -30,6 +30,28 @@ is a foundational constraint. These invariants apply to every change.
 - Handlers check `event.senderFrame`. It must be a top-level frame, its origin must be
   allowed for the channel, and the payload must pass schema validation.
 - Preloads never expose `ipcRenderer`, Node APIs, or a generic channel-name invoke.
+- History and bookmarks (M5) are browsing data, so their channels are narrow:
+  - `history:*` (query, delete an entry, clear a range): `dainamo://history` only.
+  - `bookmarks:list`: `dainamo://bookmarks` only. `bookmarks:update` and
+    `bookmarks:remove`: that page and the browser UI's bookmark editor.
+    `bookmarks:bookmark-tab` (the star): the browser UI only; it takes a tab id and the URL
+    the UI shows, and main bookmarks that tab's committed page only if it is that URL.
+  - `pages:open-url`: `dainamo://history` and `dainamo://bookmarks` only, and only http(s)
+    URLs, re-checked in main.
+  - Web content has no bridge at all, and other internal pages get `[forbidden]`. Unit tests
+    and an e2e test cover both; a mutation test (granting `history:*` to settings) made both
+    fail.
+- **Pages cannot fill the profile through history (D-022).** Visits are recorded from
+  main-frame commits a page controls (pushState, replaceState, self-navigation), so each
+  tab's `VisitTracker` bounds them: URLs over 8192 characters are never stored, replaceState
+  updates its entry's visit, pushState bursts coalesce into one visit, and past 60 new
+  visits a minute or 600 an hour each commit replaces the tab's last visit. Unit and e2e
+  tests flood pushState/replaceState and an 8 KB+ URL; disabling the coalescing or the
+  length check fails them.
+- **No credentials are stored.** History and bookmark URLs go through `historyUrlOf()` /
+  `bookmarkUrlOf()`, which drop `user:password@` (and, for history, the fragment, which can
+  hold OAuth tokens). Chromium does commit credentialed URLs, so this matters; an e2e test
+  checks it.
 
 ### Navigation
 
@@ -85,7 +107,9 @@ as possible:
   - Icons are stored in the profile database with their type, which is checked again when
     served.
   - Page keys drop credentials and fragments but keep query strings, as Chrome does. They
-    are browsing history and are cleared with it from M5 on.
+    are browsing history and are cleared with it: deleting history entries or a time range
+    deletes the favicon links of pages that left history (bookmarked pages keep theirs),
+    then unused icons. An e2e test checks the icon is gone after deletion.
   - A page cannot fill the disk by cycling its icon. Writes are capped at 30 / 2 MB a
     minute across tabs, and the store at 32 MB / 5,000 pages. An e2e test floods icons and
     checks this.

@@ -201,6 +201,8 @@ describe('favicon loader', () => {
       saveIcon: () => Promise.reject(new Error('database is not open')),
       linkPage: () => Promise.reject(new Error('database is not open')),
       prune: () => Promise.reject(new Error('database is not open')),
+      forgetPages: () => Promise.reject(new Error('database is not open')),
+      forgetAllPages: () => Promise.reject(new Error('database is not open')),
     }
     const fetchIcon = vi.fn<FaviconFetch>(() => Promise.resolve(respond(png, 'image/png')))
     await expect(

@@ -21,6 +21,7 @@ import {
   isBlankPageUrl,
   type DisplayUrl,
 } from './address-bar-text'
+import { BookmarkStar } from './BookmarkStar'
 import { SecurityIndicator, type AddressSecurity } from './SecurityIndicator'
 
 function focusAndSelect(input: HTMLInputElement | null): void {
@@ -204,6 +205,7 @@ export function AddressBar() {
           {hint}
         </span>
       )}
+      {!editing && <BookmarkStar />}
     </div>
   )
 }

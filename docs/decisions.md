@@ -319,3 +319,76 @@ dev server, which cannot reach the store.
 **Consequences:** There is no separate favicon origin to protect or allow in CSPs. Lookup
 is by page URL, which is what history and bookmark rows have. An icon the store lacks is a
 404, and the page shows a fallback.
+
+### D-020 — The bookmark editor is a bar, and star state lives in TabState (2026-11-30)
+
+**Context:** The address bar's star opens an editor for the bookmark's name. A DOM popover
+under the star would be hidden by the tab's native view, which paints above the browser UI.
+The star must also reflect bookmarks changed elsewhere (another window, the bookmarks page),
+and Cmd/Ctrl+D must work while the page has focus.
+
+**Decision:**
+
+- The editor is a bar between the toolbar and the content area (as the external-app prompt,
+  D-017). The content view shrinks while it is open. An overlay `WebContentsView` stays
+  reserved for address-bar suggestions.
+- `TabState.isBookmarked` is computed by main from an in-memory set of bookmarked URLs, and
+  windows republish their tabs whenever bookmarks change. The UI never asks per URL.
+- The star and Cmd/Ctrl+D both call `bookmarks:bookmark-tab`: bookmark the tab's page if it
+  has no bookmark yet, then edit it (as Chrome does). Removing is a button in the editor.
+- Cmd/Ctrl+D is an application-menu accelerator until M9's command registry; the menu sends
+  the active tab id so the UI does not act on a stale snapshot.
+
+**Consequences:** Opening the editor moves the page down by the bar's height. Focus stays in
+the browser UI after Done. The accelerator was triggered through the menu item in e2e, not
+through a real keypress.
+
+### D-021 — History is stored per page URL without fragments or credentials (2026-11-30)
+
+**Context:** History is the most sensitive browsing data the browser keeps, and the favicon
+store's page map is history too (D-019). Fragments can carry OAuth tokens, credentials can
+be typed into URLs, and single-page apps change URLs without new documents.
+
+**Decision:**
+
+- Pages are keyed by `historyUrlOf()`: http(s) only, no credentials, no fragment, query
+  kept. This is the favicon store's page key, so deleting a page's history also deletes its
+  favicon link (bookmarked pages excepted).
+- Every main-frame commit is a visit, including pushState navigations; fragment-only
+  changes are not.
+- The history list shows visits; back-to-back visits to the same page collapse into one row,
+  and removing a row removes exactly those visits. Ranges are cleared by visit time, measured
+  in main.
+- Visit and bookmark ids are `AUTOINCREMENT`, so stale pages never hit reused ids.
+
+**Consequences:** `page#a` and `page#b` are one history entry. History has no expiry yet
+(Chrome keeps 90 days); revisit with session restore and the settings page's clear-data
+section (M7–M8). Search is a `LIKE` scan until Phase 5 adds full-text search.
+
+### D-022 — History is bounded per tab and expires after 90 days (2026-11-30)
+
+**Context:** A review of M5 found that any page could write unbounded history: a loop of
+pushState or replaceState with distinct ~2 MB URLs (Chromium allows 200 per 10 s) took
+1.6 s of synchronous main-process time and 840 MB of database per 200 visits. History also
+never expired, and search and cursor paging scanned the visit table.
+
+**Decision:**
+
+- URLs longer than 8192 characters (the IPC URL limit, so every stored URL can be opened
+  again) are never recorded.
+- Each tab's `VisitTracker` coalesces: replaceState updates the visit of the entry it
+  replaces; a pushState within 3 s of the previous same-document change replaces that
+  change's visit. Past 60 new visits a minute or 600 an hour, a commit replaces the tab's
+  last visit instead of adding one. These limits are far above normal browsing and keep a
+  hostile page to a few thousand small rows a day per tab.
+- Visits older than 90 days (Chrome's default) are deleted at startup, together with the
+  favicon links of pages that leave history.
+- A history-page row is deleted by its newest visit id, day start and search text: main
+  deletes the run however far it extends past the loaded page (replaces a list of ids).
+- When a URL loses its last bookmark, its favicon link is forgotten unless the page is in
+  history.
+
+**Consequences:** Fast single-page-app navigation (several URL changes within 3 s each)
+keeps only the last URL of the burst. Expiry runs only at startup, so a browser left open
+for weeks keeps older visits until the next launch. The retention period is not
+configurable yet (settings, M8). This supersedes D-021's "no expiry yet".

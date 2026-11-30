@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { TabState, TabsSnapshot } from '@shared/ipc/contract'
+import type { TabId, TabState, TabsSnapshot } from '@shared/ipc/contract'
 import { bridge } from '../bridge'
 
 interface TabsStore extends TabsSnapshot {
@@ -17,6 +17,33 @@ export const useTabs = create<TabsStore>(() => ({
 /** The active tab's state, or null when there is none. */
 export function selectActiveTab(state: TabsSnapshot): TabState | null {
   return state.tabs.find((tab) => tab.id === state.activeTabId) ?? null
+}
+
+/** How long `whenActive` waits for the snapshot that makes a tab active. */
+const ACTIVE_WAIT_MS = 1_000
+
+/**
+ * Runs `run` once `tabId` is the active tab in this mirror. The main process can name a tab
+ * it just activated a frame before the snapshot saying so arrives. Gives up after a second.
+ */
+export function whenActive(tabId: TabId, run: (tab: TabState) => void): void {
+  const activeTab = () => {
+    const state = useTabs.getState()
+    return state.activeTabId === tabId ? selectActiveTab(state) : null
+  }
+  const now = activeTab()
+  if (now !== null) {
+    run(now)
+    return
+  }
+  const unsubscribe = useTabs.subscribe(() => {
+    const tab = activeTab()
+    if (tab === null) return
+    unsubscribe()
+    clearTimeout(timer)
+    run(tab)
+  })
+  const timer = setTimeout(unsubscribe, ACTIVE_WAIT_MS)
 }
 
 /** Mirrors the main process's tab snapshots into the store. Returns a cleanup function. */

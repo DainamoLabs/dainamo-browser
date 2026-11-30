@@ -302,6 +302,73 @@ Limitations:
 - **Validate:** repository unit tests. e2e tests: visit → appears in history; bookmark →
   appears on the bookmarks page → remove.
 
+**Status: done (2026-11-30).** Verified results:
+
+- **Checks:** `npm run check` passes (531 unit tests), and `npm run test:e2e` passes (59
+  tests, including 7 history and 2 bookmark tests; those specs also passed three repeated
+  runs, 27/27).
+- **Storage:** migration 003 (`history_urls`, `history_visits`, `bookmarks` with
+  `parent_id` for future folders) is covered by the upgrade-from-every-version tests, with a
+  version 2 seed (and a version 3 seed for the next migration). Repository unit tests cover
+  paging with a cursor (including equal timestamps), case-insensitive search, `LIKE`
+  wildcard and escape-character escaping, single-visit, run (300 visits) and range
+  deletion (boundary included, aggregates recomputed), replacing a visit, expiry, clearing,
+  folder rows being left alone, and that listing, cursor paging, search and range deletion
+  seek with indexes (`EXPLAIN QUERY PLAN`, no `SCAN` of visits). On a 500k-visit scratch
+  database, URL-first search took 3–16 ms against about 50 ms for the previous join scan.
+- **Recording e2e:** visited fixture pages appear on `dainamo://history` with their titles,
+  newest first, under "Today". A pushState URL is a visit; a fragment change is not.
+  `dainamo://settings` and a refused connection are not recorded. A URL typed with
+  `user:secret@` is stored without credentials (Chromium does commit them).
+- **History page e2e:** search filters (and `%` matches literally); deleting an entry
+  survives a reload and removes the page's stored favicon (`/_favicon` returns 404); a
+  middle click opens a background tab and a click opens in the same tab; "Clear browsing
+  history…" with Cancel, "Last hour" (a 3-day-old visit and its icon survive) and "All
+  time" (history, favicon pages and icons all empty in the database afterwards).
+- **Bookmarks e2e:** star → "Bookmark added" editor → rename → the bookmarks page shows it →
+  edit name and URL (a `javascript:` URL is refused by the page and, sent directly, by main)
+  → Cmd/Ctrl+click opens a background tab → delete. Cmd/Ctrl+D via its menu item
+  (accelerator `CmdOrCtrl+D`) bookmarks the active tab and focuses the name field; the
+  editor closes on tab switch; each tab's star follows its own page; on a bookmarked page
+  Cmd/Ctrl+D edits and Remove unstars. Internal pages show no star.
+- **Review fixes (D-022):** a page running 120 pushState calls with 4 KB URLs, 40
+  replaceState calls and a 9 KB pushState leaves exactly its own visit plus one (the last
+  replaced URL), and the 9 KB URL is not stored (e2e). Unit tests flood 1000 pushState and
+  1000 replaceState changes and two hours of self-navigation (60 visits in the first
+  minute, 1200 after two hours). A 91-day-old seeded visit and its favicon link are gone
+  after startup. Deleting a 250-visit row (more than one loaded page) deletes every visit
+  of it. After history is cleared, reloading a page records it with its title. Escape in
+  the bookmark editor keeps the old name; `bookmarks:bookmark-tab` with a URL the tab does
+  not show is refused (unit and e2e). Removing or re-pointing a bookmark forgets its
+  favicon link unless the page is in history (unit).
+- **Access e2e:** web pages have no bridge; `dainamo://settings` gets `[forbidden]` from
+  every history, bookmark and open-url call; the history page cannot list bookmarks; even
+  the history page cannot open `javascript:`, `dainamo:` or `file:` URLs.
+- **Mutation-checked:** granting `history:*` to `dainamo://settings` fails the handler
+  unit test and the e2e access test; keeping URL passwords fails 5 unit tests and the
+  recording e2e test; disabling visit coalescing and budgets fails 3 unit tests and the
+  flood e2e test (162 rows instead of 3); removing the 8192-character limit fails 2 unit
+  tests and the flood e2e test; recording an empty title at commit fails the reload e2e
+  test.
+- **Visual check** on macOS (window and page screenshots): star and editor bar, history
+  list with day header, time, icon or letter tile, title and host, the clear dialog, and the
+  bookmark edit form.
+
+Limitations:
+
+- **Cmd/Ctrl+D** was exercised through its menu item, not a real keypress (Playwright
+  keystrokes do not reach the native menu). The accelerator with page focus was not checked
+  by hand on Windows or Linux, where the hidden title bar may affect menu accelerators.
+- **Expiry runs only at startup** (90 days, not configurable yet). No full-text index:
+  search scans `history_urls` with `LIKE`.
+- **Fast single-page-app navigation** (URL changes less than 3 s apart) keeps only the last
+  URL of each burst (D-022).
+- **The editor bar** pushes the page down while open, and focus stays in the browser UI
+  after Done (D-020).
+- **Lists refresh** when their tab becomes visible, not live while visible.
+- **No undo** for deleting history entries or bookmarks.
+- **Windows and Linux** are not verified.
+
 ### M6 — New-tab page
 
 - Logo, centered input with an explicit Web / Ask AI mode and an Enter hint.

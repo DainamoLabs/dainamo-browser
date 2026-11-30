@@ -11,6 +11,8 @@ import { BROWSER_UI_URL } from '../protocols/internal-routes'
 import { secureWebPreferences } from '../security/web-preferences'
 import { externalApps } from '../navigation/external-apps'
 import type { SearchEngine } from '@shared/search-engines'
+import type { BookmarkService } from '../services/bookmarks'
+import type { VisitRecorder } from '../services/history'
 import type { FaviconLoader } from '../tabs/favicon-loader'
 import { TabManager } from '../tabs/tab-manager'
 
@@ -52,6 +54,8 @@ export interface MainWindowDeps {
   readonly searchEngine: () => SearchEngine
   /** Tab managers by browser UI webContents id, for the tab IPC handlers. */
   readonly tabManagers: Map<number, TabManager>
+  readonly history: VisitRecorder
+  readonly bookmarks: Pick<BookmarkService, 'isBookmarked' | 'onChange'>
 }
 
 /** Creates a browser window hosting the trusted browser UI. */
@@ -63,6 +67,8 @@ export function createMainWindow({
   favicons,
   searchEngine,
   tabManagers,
+  history,
+  bookmarks,
 }: MainWindowDeps): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -90,6 +96,8 @@ export function createMainWindow({
     appName: app.getName(),
     externalApps,
     searchTemplate: () => searchEngine().template,
+    history,
+    isBookmarked: (url) => bookmarks.isBookmarked(url),
     focusAddressBar: () => {
       if (win.isDestroyed()) return
       win.webContents.focus()
@@ -106,7 +114,12 @@ export function createMainWindow({
     },
   })
   tabManagers.set(uiContentsId, tabs)
+  // Stars follow bookmarks added or removed anywhere (another window, dainamo://bookmarks).
+  const stopWatchingBookmarks = bookmarks.onChange(() => {
+    tabs.republish()
+  })
   win.once('closed', () => {
+    stopWatchingBookmarks()
     tabManagers.delete(uiContentsId)
     tabs.dispose()
   })

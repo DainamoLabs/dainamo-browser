@@ -1,0 +1,56 @@
+import { vi } from 'vitest'
+import type { Surface } from '@shared/ipc/surface'
+import { createIpcRouter, type IpcMainLike, type IpcRouter } from '../router'
+import type { IpcSenderInfo } from '../surface-resolver'
+
+/** Test-only: a router over a fake ipcMain, with senders identified by webContents id. */
+type Listener = (event: IpcSenderInfo, ...args: unknown[]) => unknown
+
+export const SENDERS = {
+  chrome: 1,
+  history: 2,
+  bookmarks: 3,
+  settings: 4,
+  newtab: 5,
+  unknown: 99,
+} as const
+
+const SURFACES = new Map<number, Surface>([
+  [SENDERS.chrome, { kind: 'chrome' }],
+  [SENDERS.history, { kind: 'internal', host: 'history' }],
+  [SENDERS.bookmarks, { kind: 'internal', host: 'bookmarks' }],
+  [SENDERS.settings, { kind: 'internal', host: 'settings' }],
+  [SENDERS.newtab, { kind: 'internal', host: 'newtab' }],
+])
+
+export interface TestRouter {
+  readonly router: IpcRouter
+  call(channel: string, senderId: number, ...args: unknown[]): Promise<unknown>
+}
+
+export function createTestRouter(): TestRouter {
+  const listeners = new Map<string, Listener>()
+  const ipcMain: IpcMainLike = {
+    handle: (channel, listener) => listeners.set(channel, listener),
+    removeHandler: (channel) => listeners.delete(channel),
+  }
+  const router = createIpcRouter({
+    ipcMain,
+    resolveSurface: (event) => SURFACES.get(event.sender.id) ?? null,
+    log: { warn: vi.fn(), error: vi.fn() },
+  })
+  return {
+    router,
+    call(channel, senderId, ...args) {
+      const listener = listeners.get(channel)
+      if (listener === undefined) throw new Error(`no listener for ${channel}`)
+      const mainFrame = { url: 'irrelevant', parent: null }
+      return Promise.resolve(
+        listener({ sender: { id: senderId, mainFrame }, senderFrame: mainFrame }, ...args),
+      )
+    },
+  }
+}
+
+export const forbidden = { ok: false, error: { code: 'forbidden' } }
+export const invalid = { ok: false, error: { code: 'invalid-request' } }

@@ -43,6 +43,17 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     ).run()
     db.prepare("INSERT INTO favicon_pages VALUES ('https://a.example/', 1, 1)").run()
   },
+  3: (db) => {
+    db.prepare(
+      "INSERT INTO history_urls (id, url, title, visit_count, last_visit_at) VALUES (1, 'https://a.example/', 'A', 2, 20)",
+    ).run()
+    db.prepare(
+      'INSERT INTO history_visits (id, url_id, visited_at) VALUES (1, 1, 10), (2, 1, 20)',
+    ).run()
+    db.prepare(
+      "INSERT INTO bookmarks (id, parent_id, url, title, position, created_at, updated_at) VALUES (1, NULL, NULL, 'Folder', 0, 1, 1), (2, 1, 'https://a.example/', 'A', 0, 1, 1)",
+    ).run()
+  },
 }
 
 describe('migration list', () => {

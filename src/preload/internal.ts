@@ -1,5 +1,7 @@
 import { contextBridge } from 'electron'
 import type { InternalBridge } from '@shared/bridge/internal-bridge'
+import type { HistoryClearRange } from '@shared/history'
+import type { HistoryCursor, OpenDisposition } from '@shared/ipc/contract'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
 import { invoke } from './ipc-client'
 
@@ -12,6 +14,45 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
   const bridge: InternalBridge = Object.freeze({
     app: Object.freeze({
       getInfo: () => invoke('app:get-info'),
+    }),
+    history: Object.freeze({
+      query: (options: {
+        readonly text?: string
+        readonly after?: HistoryCursor
+        readonly limit: number
+      }) =>
+        invoke('history:query', {
+          limit: options.limit,
+          ...(options.text !== undefined && { text: options.text }),
+          ...(options.after !== undefined && {
+            after: { visitedAt: options.after.visitedAt, id: options.after.id },
+          }),
+        }),
+      deleteEntry: (entry: {
+        readonly visitId: number
+        readonly notBefore: number
+        readonly text?: string
+      }) =>
+        invoke('history:delete-entry', {
+          visitId: entry.visitId,
+          notBefore: entry.notBefore,
+          ...(entry.text !== undefined && { text: entry.text }),
+        }),
+      clear: (range: HistoryClearRange) => invoke('history:clear', { range }),
+    }),
+    bookmarks: Object.freeze({
+      list: () => invoke('bookmarks:list'),
+      update: (id: number, changes: { readonly title?: string; readonly url?: string }) =>
+        invoke('bookmarks:update', {
+          id,
+          ...(changes.title !== undefined && { title: changes.title }),
+          ...(changes.url !== undefined && { url: changes.url }),
+        }),
+      remove: (id: number) => invoke('bookmarks:remove', { id }),
+    }),
+    pages: Object.freeze({
+      openUrl: (url: string, disposition: OpenDisposition) =>
+        invoke('pages:open-url', { url, disposition }),
     }),
   })
   contextBridge.exposeInMainWorld('dainamo', bridge)

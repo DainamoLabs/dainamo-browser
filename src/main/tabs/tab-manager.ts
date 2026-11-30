@@ -8,7 +8,7 @@ import {
   type WindowOpenHandlerResponse,
 } from 'electron'
 import { NEW_TAB_URL, parseInternalUrl } from '@shared/internal-url'
-import type { ContentInsets, TabId, TabsSnapshot } from '@shared/ipc/contract'
+import type { ContentInsets, OpenDisposition, TabId, TabsSnapshot } from '@shared/ipc/contract'
 import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import { classifyInput } from '@shared/url/classify-input'
@@ -18,6 +18,7 @@ import { buildPaths } from '../app/paths'
 import { BROWSING_PARTITION } from '../app/sessions'
 import { urlForLog, type Logger } from '../logging'
 import { secureWebPreferences } from '../security/web-preferences'
+import type { VisitRecorder } from '../services/history'
 import type { FaviconLoader } from './favicon-loader'
 import { computeViewBounds } from './layout'
 import { createPopupLimiter, WINDOW_POPUP_LIMITS } from './popup-limiter'
@@ -47,6 +48,10 @@ export interface TabManagerOptions {
   readonly searchTemplate: () => string
   /** Moves keyboard focus to the browser UI's address bar. */
   readonly focusAddressBar: () => void
+  /** Receives every tab's visits (popups included). */
+  readonly history?: VisitRecorder
+  /** Whether a committed URL is bookmarked; call `republish()` when the answer changes. */
+  readonly isBookmarked?: (url: string) => boolean
   readonly coalesceMs?: number
 }
 
@@ -66,9 +71,23 @@ let nextTabId = 1
 
 /** Every open tab by webContents id, for app-wide hooks such as the navigation guard. */
 const tabsByContents = new Map<number, Tab>()
+/** The manager owning each open tab, by the tab's webContents id. */
+const managersByContents = new Map<number, TabManager>()
 
 export function tabForContents(contentsId: number): Tab | undefined {
   return tabsByContents.get(contentsId)
+}
+
+export function tabManagerForContents(contentsId: number): TabManager | undefined {
+  return managersByContents.get(contentsId)
+}
+
+/** A tab's committed page, as the bookmark star sees it. */
+export interface TabPage {
+  readonly url: string
+  readonly title: string
+  /** The last load failed (the error panel shows). */
+  readonly failed: boolean
 }
 
 /**
@@ -164,6 +183,7 @@ export class TabManager {
     this.order = this.order.filter((other) => other !== id)
     this.tabs.delete(id)
     tabsByContents.delete(tab.contentsId)
+    managersByContents.delete(tab.contentsId)
     this.openers.delete(id)
     for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
     this.popupBudgetOf.delete(id)
@@ -192,6 +212,30 @@ export class TabManager {
 
   resolveExternalRequest(id: TabId, requestId: number, allow: boolean): void {
     this.tabs.get(id)?.resolveExternal(requestId, allow)
+  }
+
+  /** The committed page of a tab, or undefined if the tab does not exist. */
+  pageOf(id: TabId): TabPage | undefined {
+    const state = this.tabs.get(id)?.snapshot()
+    if (state === undefined) return undefined
+    return { url: state.url, title: state.title, failed: state.error !== null }
+  }
+
+  /**
+   * Opens a link an internal page asked for, from the tab with webContents `contentsId`: in
+   * that tab, or a new tab next to it. Callers validate the URL. False if no tab matches.
+   */
+  openFromTab(contentsId: number, url: string, disposition: OpenDisposition): boolean {
+    const tab = [...this.tabs.values()].find((candidate) => candidate.contentsId === contentsId)
+    if (tab === undefined) return false
+    if (disposition === 'current') tab.load(url)
+    else this.openChild(tab.id, url, disposition === 'new-tab')
+    return true
+  }
+
+  /** Publishes a fresh snapshot (e.g. bookmarks changed, so stars may have). */
+  republish(): void {
+    this.schedulePublish()
   }
 
   /**
@@ -236,6 +280,7 @@ export class TabManager {
     if (!this.options.window.isDestroyed()) this.detach()
     for (const tab of this.tabs.values()) {
       tabsByContents.delete(tab.contentsId)
+      managersByContents.delete(tab.contentsId)
       tab.dispose()
     }
     this.tabs.clear()
@@ -270,6 +315,8 @@ export class TabManager {
       ...(url !== undefined && { initialUrl: url }),
       isPopup,
       log: this.options.log,
+      ...(this.options.history !== undefined && { history: this.options.history }),
+      ...(this.options.isBookmarked !== undefined && { isBookmarked: this.options.isBookmarked }),
       hooks: {
         onChange: (changed) => {
           this.onTabChanged(changed)
@@ -283,6 +330,7 @@ export class TabManager {
     })
     this.tabs.set(id, tab)
     tabsByContents.set(tab.contentsId, tab)
+    managersByContents.set(tab.contentsId, this)
     this.order = insertAt(this.order, id, index)
     const knownOpener = openerId !== undefined && this.tabs.has(openerId) ? openerId : undefined
     if (knownOpener !== undefined) this.openers.set(id, knownOpener)

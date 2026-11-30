@@ -2,12 +2,16 @@ import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
 import { join } from 'node:path'
 import { resolveSearchEngine } from '@shared/settings/schema'
 import { originOf } from '@shared/url-origin'
+import { createBrowserCommands } from './app/browser-commands'
 import { createContentsRegistry } from './app/contents-registry'
 import { installApplicationMenu } from './app/menu'
 import { installShutdownSequence, onShutdown } from './app/lifecycle'
 import { buildPaths, devServerOrigin } from './app/paths'
 import { browsingSession } from './app/sessions'
 import { registerAppHandlers } from './ipc/handlers/app'
+import { registerBookmarkHandlers } from './ipc/handlers/bookmarks'
+import { registerHistoryHandlers } from './ipc/handlers/history'
+import { registerPageHandlers } from './ipc/handlers/pages'
 import { registerTabHandlers } from './ipc/handlers/tabs'
 import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
@@ -22,7 +26,7 @@ import { applyPermissionPolicy } from './security/permissions'
 import { DatabaseTooNewError } from './storage/migrate'
 import { openProfileStorage, type ProfileStorage } from './storage/profile'
 import { createFaviconLoader } from './tabs/favicon-loader'
-import { tabForContents, type TabManager } from './tabs/tab-manager'
+import { tabForContents, tabManagerForContents, type TabManager } from './tabs/tab-manager'
 import { createMainWindow } from './windows/main-window'
 
 const log = createLogger('app')
@@ -86,7 +90,6 @@ function start(): void {
         serveInternalProtocol(browsingSession(), 'pages', protocolOptions),
       )
       onShutdown('protocol:gate', installInternalRequestGate(browsingSession(), securityLog))
-      installApplicationMenu()
 
       const browserUiOrigin = devOrigin ?? originOf(BROWSER_UI_URL)
       if (browserUiOrigin === null) throw new Error('browser UI origin could not be determined')
@@ -100,6 +103,18 @@ function start(): void {
       const tabManagers = new Map<number, TabManager>()
       const searchEngine = () => resolveSearchEngine(storage.settings.get('search.engine'))
       registerTabHandlers(router, (id) => tabManagers.get(id), searchEngine)
+      registerHistoryHandlers(router, storage.history)
+      registerBookmarkHandlers(router, storage.bookmarks, (uiId, tabId) =>
+        tabManagers.get(uiId)?.pageOf(tabId),
+      )
+      registerPageHandlers(
+        router,
+        (contentsId, url, disposition) =>
+          tabManagerForContents(contentsId)?.openFromTab(contentsId, url, disposition) ?? false,
+      )
+      installApplicationMenu(
+        createBrowserCommands({ router, tabManagers, log: createLogger('commands') }),
+      )
       const favicons = createFaviconLoader({
         log: createLogger('favicons'),
         store: storage.favicons,
@@ -117,6 +132,8 @@ function start(): void {
           favicons,
           searchEngine,
           tabManagers,
+          history: storage.history,
+          bookmarks: storage.bookmarks,
         })
 
       app.on('second-instance', () => {

@@ -126,7 +126,7 @@ Unit tests sit next to the code they cover (`*.test.ts`).
 - **Snapshots:** it publishes immutable `TabState` snapshots (`id, url, title, favicon,
 isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most one
   batch every 16 ms per window.
-  - M3 adds `displayUrl` and an error state; M9 adds `muted`.
+  - M3 adds `displayUrl` and an error state; M5 adds `isBookmarked`; M9 adds `muted`.
   - Electron exposes no load-progress event, so the UI shows a spinner, not a progress bar.
 - **Creating tabs:** each `WebContentsView` gets `secureWebPreferences()` with the internal
   preload, in the `persist:browsing` session.
@@ -197,6 +197,76 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   page.
 - Address-bar suggestions, which would need to float over content, are **out of scope** for
   Phase 1. When they arrive they will use a transparent overlay `WebContentsView`.
+- The bookmark editor (M5) is a bar between the toolbar and the content area, like the
+  external-app prompt, so the view shrinks rather than covering it (D-020).
+
+### History and bookmarks (M5)
+
+- **Recording** (`Tab` → `VisitTracker` in `src/main/tabs/visit-tracker.ts` →
+  `VisitRecorder` in `src/main/services/history.ts`):
+  - A visit is recorded for every main-frame commit of an http(s) page: cross-document
+    `did-navigate` and main-frame `did-navigate-in-page` (pushState). Popup tabs record like
+    any other tab.
+  - Never recorded: `dainamo://`, `about:`, `data:`, `file:` and failed loads. Electron
+    reports error-page commits through `did-fail-provisional-load`, not `did-navigate`; an
+    e2e test checks a refused connection leaves no entry.
+  - The URL is normalised with `historyUrlOf()` (`src/shared/url/web-page-url.ts`): no
+    credentials and no fragment, query kept. It is the favicon store's page key too. A
+    same-document navigation that only changes the fragment is not a new visit (D-021).
+  - A new document's visit is recorded with the title it commits with: after back, forward
+    or reload that is the page's title, and Chromium sends no title update if it does not
+    change. For a fresh load `getTitle()` is the formatted URL, which `committedTitle()`
+    turns into '' (a `page-title-updated` then sets the title). Titles are 1024 characters
+    at most. An error page committing (`did-fail-provisional-load`) resets the tracker, so
+    its title never lands on the previous page's row.
+  - **Limits per tab (D-022):** URLs over 8192 characters (the IPC URL limit) are never
+    recorded. `replaceState` (same session-history index and length) updates the visit of
+    the entry it replaces. A pushState within 3 s of the previous same-document change
+    replaces that change's visit, so a burst leaves the page's own visit plus one. Beyond 60
+    new visits a minute or 600 an hour, each commit replaces the tab's last visit instead of
+    adding one. Writes are chained per tab, fire-and-forget; failures are logged.
+  - **Expiry:** visits older than 90 days are deleted at startup (inside
+    `openProfileStorage`), with the favicon links of pages that leave history.
+- **History page** (`dainamo://history`): newest-first visits from `history:query`, paged
+  200 at a time with a `(visited_at, id)` cursor (500 at most per call), written as
+  `visited_at <= ? AND (visited_at < ? OR id < ?)` so the visit-time index seeks to it.
+  Rows are grouped by local day ("Today", "Yesterday", date). Back-to-back visits to the
+  same page collapse into one row; removing a row sends `history:delete-entry` (newest
+  visit id, day start, search text) and main deletes the whole run, including visits not
+  loaded yet. Search is a substring match on URL and title (`LIKE` with wildcards escaped),
+  debounced: it scans `history_urls` (far smaller than the visits), then reaches their
+  visits through the `(url_id, visited_at)` index; no full-text index until Phase 5. Unit
+  tests assert both query plans seek. "Clear browsing history…" deletes visits since now − range (last hour, 24
+  hours, 7 days, 4 weeks) or everything, measured by the main process's clock.
+- **Deleting history** removes pages left without visits and their favicon links
+  (`favicon_pages`), then icons nothing uses. Bookmarked pages keep their icon link.
+  Clearing all time removes every favicon link except bookmarked pages'. When a URL loses
+  its last bookmark (removed or re-pointed), its favicon link goes too unless the page is
+  in history.
+- **Bookmarks** (`src/main/services/bookmarks.ts`): http(s) URLs only, credentials
+  dropped, fragment kept. The service keeps the set of bookmarked URLs in memory, so
+  `TabState.isBookmarked` is computed synchronously when snapshots are built; every change
+  makes each window republish its tabs.
+  - The address bar's star (filled when bookmarked) and Cmd/Ctrl+D call
+    `bookmarks:bookmark-tab` with a tab id and the URL the UI shows for it: main refuses if
+    the tab has committed another page since, otherwise bookmarks the page if it has no
+    bookmark yet and returns it, and the UI opens the editor bar (name, Remove, Done). The
+    name is saved on Done, Enter, or when the tab changes; Escape closes the bar without
+    saving the name (the bookmark stays, as in Chrome).
+  - Cmd/Ctrl+D is a `Bookmarks` menu item accelerator (`src/main/app/menu.ts`), so it works
+    while the page has focus. The menu focuses the browser UI and sends
+    `browser:edit-bookmark` with the window's active tab id. M9's command registry will
+    take it over.
+  - `dainamo://bookmarks` lists every URL bookmark (newest first) with edit (name, URL),
+    delete and open. Folders exist in the schema only.
+- **Opening links from internal pages:** history and bookmark rows are buttons, not
+  `href`s. They call `pages:open-url` (http(s) only) for the current tab, a background tab
+  (middle or Cmd/Ctrl+click) or a foreground tab (with Shift). New tabs open next to the
+  page without an opener.
+- **Internal pages app** (`src/renderer/internal/`): `App.tsx` routes by host;
+  `layout/PageLayout.tsx` is the shared header and content column. New tab, settings and
+  downloads are placeholders until M6–M8. Pages refresh their lists when their tab becomes
+  visible again.
 
 ### Navigation and input
 
@@ -436,18 +506,21 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   - **Write budget:** across all tabs, at most 30 writes / 2 MB a minute. A page can change
     its icon as fast as it likes; every icon is shown, but beyond the budget none are
     stored. An identical inline icon is never rewritten.
-  - The page map is browsing history, including query strings, so clearing history (M5)
-    must clear it.
+  - The page map is browsing history, including query strings, so deleting history clears
+    the links of the pages that left it (bookmarked pages keep theirs). See "History and
+    bookmarks".
+- **Ids that pages act on** (visits, bookmarks) are `AUTOINCREMENT`, so a deleted id is
+  never reused and a stale list cannot delete a newer row.
 - **Repositories** expose `Promise`-returning interfaces even though the current
-  implementation is synchronous. Phase 5 workloads (FTS, embeddings) can then move into a
+  implementation is synchronous; SQLite errors reject the promise rather than throw. Phase 5 workloads (FTS, embeddings) can then move into a
   `utilityProcess` or worker without changing callers.
 - **Phase 1 tables:**
 
   | Table                              | Contents                                                                                                         |
   | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
   | `settings`                         | key → JSON, validated by the shared settings schema (M4)                                                         |
-  | `history_visits` + `history_urls`  | visit log and per-URL aggregates                                                                                 |
-  | `bookmarks`                        | `parent_id` already exists for folders; the Phase 1 UI is a flat list                                            |
+  | `history_visits` + `history_urls`  | visit log (`url_id`, `visited_at`, indexed) and per-URL title, visit count and last visit (M5)                   |
+  | `bookmarks`                        | `parent_id` (folders: rows without a URL), `url` (indexed), title, position (M5); the Phase 1 UI is a flat list  |
   | `shortcuts`                        | new-tab shortcuts                                                                                                |
   | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host |
   | `session_tabs`                     | per-window ordered tabs with serialized navigation history, restored with `navigationHistory.restore()`          |

@@ -1,0 +1,9 @@
+@import '../ui/styles/theme.css';
+
+/* Internal pages are documents in a tab; their background matches the tab's loading color. */
+@layer base {
+  body {
+    background: var(--surface-1);
+    font-size: 14px;
+  }
+}

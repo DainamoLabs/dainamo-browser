@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
 import type { SurfaceAccess } from './surface'
 
 /**
@@ -40,6 +41,8 @@ export const tabStateSchema = z.object({
   canGoForward: z.boolean(),
   isCrashed: z.boolean(),
   isAudible: z.boolean(),
+  /** The committed URL has a bookmark (the address bar's star is filled). */
+  isBookmarked: z.boolean(),
   /** The last main-frame load failed (net error code); the UI shows the error panel. */
   error: z.object({ code: z.number().int(), url: z.string() }).nullable(),
   /** A page asked to open an external app (mailto:, tel:, …); the UI asks the user. */
@@ -75,6 +78,42 @@ export const searchEngineInfoSchema = z.object({
   name: z.string(),
   template: z.string(),
 })
+
+const MAX_URL_LENGTH = 8192
+const MAX_TITLE_LENGTH = 1024
+const rowId = z.number().int().positive()
+
+export const historyEntrySchema = z.object({
+  /** The visit's id. */
+  id: rowId,
+  urlId: rowId,
+  url: z.string(),
+  title: z.string(),
+  /** ms since epoch. */
+  visitedAt: z.number().int(),
+})
+
+export const historyCursorSchema = z.strictObject({
+  visitedAt: z.number().int().min(0),
+  id: rowId,
+})
+
+export const historyPageSchema = z.object({
+  entries: z.array(historyEntrySchema),
+  /** Pass as `after` to get the next page; null when there are no more entries. */
+  next: historyCursorSchema.nullable(),
+})
+
+export const bookmarkSchema = z.object({
+  id: rowId,
+  url: z.string(),
+  title: z.string(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+})
+
+/** Where an internal page opens a link: in its own tab, or a new (background) tab. */
+export const openDispositionSchema = z.enum(['current', 'new-tab', 'background-tab'])
 
 const noRequest = z.undefined()
 const noResponse = z.void()
@@ -148,6 +187,83 @@ export const invokeContract = {
     response: noResponse,
     access: { chrome: true },
   },
+  /** Visits, newest first, optionally filtered by a substring of the URL or title. */
+  'history:query': {
+    request: z.strictObject({
+      text: z.string().max(256).optional(),
+      after: historyCursorSchema.optional(),
+      limit: z.number().int().min(1).max(MAX_HISTORY_PAGE),
+    }),
+    response: historyPageSchema,
+    access: { internal: ['history'] },
+  },
+  /**
+   * Deletes one row of the history page, however many visits it stands for: from `visitId`
+   * back through the visits matching `text`, while they are to the same page and not before
+   * `notBefore` (the row's day start).
+   */
+  'history:delete-entry': {
+    request: z.strictObject({
+      visitId: rowId,
+      notBefore: z.number().int().min(0),
+      text: z.string().max(256).optional(),
+    }),
+    response: noResponse,
+    access: { internal: ['history'] },
+  },
+  /** The time range is measured by the main process's clock. */
+  'history:clear': {
+    request: z.strictObject({ range: z.enum(HISTORY_CLEAR_RANGES) }),
+    response: noResponse,
+    access: { internal: ['history'] },
+  },
+  'bookmarks:list': {
+    request: noRequest,
+    response: z.array(bookmarkSchema),
+    access: { internal: ['bookmarks'] },
+  },
+  /**
+   * The bookmark of the tab's committed page, created first if there is none (the star and
+   * Cmd/Ctrl+D). Only http(s) pages can be bookmarked.
+   */
+  'bookmarks:bookmark-tab': {
+    /**
+     * `url` is the page the browser UI shows for the tab; main refuses if the tab has
+     * committed another page since, so the user never bookmarks a page they did not see.
+     */
+    request: z.strictObject({ tabId: tabIdSchema, url: z.string().min(1).max(8192) }),
+    response: z.object({ bookmark: bookmarkSchema, created: z.boolean() }),
+    access: { chrome: true },
+  },
+  'bookmarks:update': {
+    request: z
+      .strictObject({
+        id: rowId,
+        title: z.string().max(MAX_TITLE_LENGTH).optional(),
+        /** Must be an http(s) URL. */
+        url: z.string().min(1).max(MAX_URL_LENGTH).optional(),
+      })
+      .refine((changes) => changes.title !== undefined || changes.url !== undefined),
+    response: bookmarkSchema,
+    access: { chrome: true, internal: ['bookmarks'] },
+  },
+  'bookmarks:remove': {
+    request: z.strictObject({ id: rowId }),
+    response: noResponse,
+    access: { chrome: true, internal: ['bookmarks'] },
+  },
+  /**
+   * Opens an http(s) link from an internal page (a history or bookmark entry) in the page's
+   * own tab or a new one, so links never rely on raw hrefs (docs/security.md).
+   */
+  'pages:open-url': {
+    request: z.strictObject({
+      url: z.string().min(1).max(MAX_URL_LENGTH),
+      disposition: openDispositionSchema,
+    }),
+    response: noResponse,
+    access: { internal: ['history', 'bookmarks'] },
+  },
 } as const satisfies Record<string, InvokeSpec>
 
 export const eventContract = {
@@ -162,6 +278,14 @@ export const eventContract = {
   /** The browser UI should focus and select the address bar (e.g. a new tab opened). */
   'browser:focus-address-bar': {
     payload: z.strictObject({}),
+    access: { chrome: true },
+  },
+  /**
+   * Bookmark the tab (the window's active tab when the command ran) and show its bookmark
+   * editor: Cmd/Ctrl+D from the app menu.
+   */
+  'browser:edit-bookmark': {
+    payload: z.strictObject({ tabId: tabIdSchema }),
     access: { chrome: true },
   },
 } as const satisfies Record<string, EventSpec>
@@ -194,3 +318,8 @@ export type ContentInsets = z.output<typeof contentInsetsSchema>
 export type SearchEngineInfo = z.output<typeof searchEngineInfoSchema>
 export type TabLoadError = NonNullable<TabState['error']>
 export type ExternalRequest = NonNullable<TabState['externalRequest']>
+export type HistoryEntry = z.output<typeof historyEntrySchema>
+export type HistoryCursor = z.output<typeof historyCursorSchema>
+export type HistoryPage = z.output<typeof historyPageSchema>
+export type Bookmark = z.output<typeof bookmarkSchema>
+export type OpenDisposition = z.output<typeof openDispositionSchema>

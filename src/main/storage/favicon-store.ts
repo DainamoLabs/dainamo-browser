@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { historyUrlOf } from '@shared/url/web-page-url'
+import { transaction } from './transaction'
 
 /** Image types accepted as favicons, when fetched and again when served. */
 export const FAVICON_IMAGE_TYPES: ReadonlySet<string> = new Set([
@@ -40,7 +42,7 @@ export interface StoredFavicon extends FaviconImage {
 /**
  * Persistent favicon cache: icon bytes by icon URL, plus the icon each page last used (for
  * history, bookmarks and shortcuts). Page keys are http(s) URLs without credentials or
- * fragment. The page→icon map records visited pages, so clearing history clears it too (M5).
+ * fragment. The page→icon map records visited pages, so clearing history clears it too.
  */
 export interface FaviconStore {
   iconByUrl(iconUrl: string): Promise<StoredFavicon | null>
@@ -57,21 +59,21 @@ export interface FaviconStore {
    * drops the least recently used icons (and their pages) beyond the byte budget.
    */
   prune(limits: FaviconStoreLimits): Promise<{ readonly pages: number; readonly icons: number }>
+  /**
+   * Forgets which icon `pageUrls` used (they left history), except pages in `keep` (e.g.
+   * bookmarked ones), and deletes icons no page uses any more. Returns the pages forgotten.
+   */
+  forgetPages(pageUrls: Iterable<string>, keep?: ReadonlySet<string>): Promise<number>
+  /** Forgets every page except those in `keep`, and the icons they leave unused. */
+  forgetAllPages(keep?: ReadonlySet<string>): Promise<number>
 }
 
-/** The store key of a page, or null for pages whose icons are not remembered. */
+/**
+ * The store key of a page, or null for pages whose icons are not remembered. The same key
+ * as the page's history entry (`historyUrlOf`), so clearing history can clear its icon link.
+ */
 export function pageKey(pageUrl: string): string | null {
-  let url: URL
-  try {
-    url = new URL(pageUrl)
-  } catch {
-    return null
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
-  url.username = ''
-  url.password = ''
-  url.hash = ''
-  return url.href
+  return historyUrlOf(pageUrl)
 }
 
 /** The store key of an icon URL: data: icons are keyed by a hash rather than stored twice. */
@@ -130,22 +132,11 @@ export function createFaviconStore(db: DatabaseSync, now: () => number = Date.no
        ) WHERE running > ?
      )`,
   )
+  const forgetPage = db.prepare('DELETE FROM favicon_pages WHERE page_url = ?')
+  const allPages = db.prepare('SELECT page_url FROM favicon_pages')
   const prunePagesWithoutIcon = db.prepare(
     'DELETE FROM favicon_pages WHERE icon_id NOT IN (SELECT id FROM favicon_images)',
   )
-
-  /** Runs `body` in a transaction, rolling back on error (unless SQLite already did). */
-  const transaction = <T>(body: () => T): T => {
-    db.exec('BEGIN')
-    try {
-      const result = body()
-      db.exec('COMMIT')
-      return result
-    } catch (error) {
-      if (db.isTransaction) db.exec('ROLLBACK')
-      throw error
-    }
-  }
 
   const toStored = (row: unknown): StoredFavicon | null => {
     if (row === undefined) return null
@@ -174,7 +165,7 @@ export function createFaviconStore(db: DatabaseSync, now: () => number = Date.no
     linkPage(pageUrl, iconUrl) {
       const key = pageKey(pageUrl)
       if (key === null) return Promise.resolve()
-      transaction(() => {
+      transaction(db, () => {
         const previous = (linkedIcon.get(key) as { icon_id: number } | undefined)?.icon_id
         link.run(key, now(), iconKey(iconUrl))
         if (previous !== undefined) deleteIfOrphan.run(previous, previous)
@@ -183,7 +174,7 @@ export function createFaviconStore(db: DatabaseSync, now: () => number = Date.no
     },
 
     prune({ maxPages, maxBytes }) {
-      const result = transaction(() => {
+      const result = transaction(db, () => {
         let pages = Number(prunePages.run(Math.max(0, Math.floor(maxPages))).changes)
         let icons = Number(pruneIcons.run().changes)
         icons += Number(pruneBytes.run(Math.max(0, Math.floor(maxBytes))).changes)
@@ -193,6 +184,33 @@ export function createFaviconStore(db: DatabaseSync, now: () => number = Date.no
         return { pages, icons }
       })
       return Promise.resolve(result)
+    },
+
+    forgetPages(pageUrls, keep = new Set()) {
+      const forgotten = transaction(db, () => {
+        let count = 0
+        for (const pageUrl of pageUrls) {
+          const key = pageKey(pageUrl)
+          if (key === null || keep.has(key)) continue
+          count += Number(forgetPage.run(key).changes)
+        }
+        if (count > 0) pruneIcons.run()
+        return count
+      })
+      return Promise.resolve(forgotten)
+    },
+
+    forgetAllPages(keep = new Set()) {
+      const forgotten = transaction(db, () => {
+        let count = 0
+        for (const row of allPages.all() as { page_url: string }[]) {
+          if (keep.has(row.page_url)) continue
+          count += Number(forgetPage.run(row.page_url).changes)
+        }
+        pruneIcons.run()
+        return count
+      })
+      return Promise.resolve(forgotten)
     },
   }
 }

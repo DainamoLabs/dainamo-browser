@@ -35,7 +35,17 @@ test.describe('browser UI renderer', () => {
       require: 'undefined',
       process: 'undefined',
       bridgeFrozen: true,
-      bridgeKeys: ['app', 'browser', 'layout', 'platform', 'search', 'tabs', 'versions', 'window'],
+      bridgeKeys: [
+        'app',
+        'bookmarks',
+        'browser',
+        'layout',
+        'platform',
+        'search',
+        'tabs',
+        'versions',
+        'window',
+      ],
     })
   })
 
@@ -124,7 +134,7 @@ test.describe('dainamo:// protocol', () => {
           )) as string
           const hasApp = (await win.webContents.executeJavaScript(
             // Rendered by React, so the page's scripts loaded through the request gate.
-            'document.querySelector("#root")?.textContent === "Dainamo"',
+            '(document.querySelector("#root")?.childElementCount ?? 0) > 0',
           )) as boolean
           return { hasApp, notFound: body.includes('Not found') }
         } finally {

@@ -1,0 +1,190 @@
+import { describe, expect, it } from 'vitest'
+import { createBookmarkRepository } from '../storage/bookmark-repository'
+import { createFaviconStore } from '../storage/favicon-store'
+import { createHistoryRepository } from '../storage/history-repository'
+import { openTestDatabase, testLogger } from '../storage/testing'
+import { createBookmarkService } from './bookmarks'
+import { HISTORY_RETENTION_MS, MAX_HISTORY_URL_LENGTH } from '@shared/history'
+import { createHistoryService } from './history'
+
+const HOUR = 60 * 60 * 1000
+const png = { mimeType: 'image/png', data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) }
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+async function setup() {
+  let time = 1_000 * HOUR
+  const db = openTestDatabase()
+  const log = testLogger()
+  const favicons = createFaviconStore(db)
+  const bookmarks = await createBookmarkService(createBookmarkRepository(db), log)
+  const history = createHistoryService({
+    repository: createHistoryRepository(db),
+    favicons,
+    bookmarkedUrls: () => bookmarks.urls(),
+    log,
+    now: () => time,
+  })
+  const visit = async (url: string, at: number, title = '') => {
+    time = at
+    await history.recordVisit(url, title)
+    await favicons.saveIcon(`${new URL(url).origin}/icon.png`, png)
+    await favicons.linkPage(url, `${new URL(url).origin}/icon.png`)
+  }
+  return {
+    db,
+    log,
+    favicons,
+    bookmarks,
+    history,
+    visit,
+    setNow: (at: number) => (time = at),
+  }
+}
+
+const iconPages = (db: ReturnType<typeof openTestDatabase>) =>
+  (
+    db.prepare('SELECT page_url FROM favicon_pages ORDER BY page_url').all() as {
+      page_url: string
+    }[]
+  ).map((row) => row.page_url)
+
+describe('history service', () => {
+  it('records only web pages, without credentials or fragments', async () => {
+    const { history } = await setup()
+    await history.recordVisit('https://user:secret@a.example/path?q=1#section', 'A')
+    await history.recordVisit('dainamo://history/', 'History')
+    await history.recordVisit('about:blank', '')
+    await history.recordVisit('data:text/html,hi', '')
+    history.recordTitle('https://user:secret@a.example/path?q=1#other', 'Renamed')
+    const entries = await history.query({ limit: 10 })
+    expect(entries.map((e) => [e.url, e.title])).toEqual([
+      ['https://a.example/path?q=1', 'Renamed'],
+    ])
+    expect(JSON.stringify(entries)).not.toContain('secret')
+  })
+
+  it('logs recording failures instead of throwing into the tab', async () => {
+    const { db, history, log } = await setup()
+    db.close()
+    await expect(history.recordVisit('https://a.example/', 'A')).resolves.toBeNull()
+    await settle()
+    expect(log.error).toHaveBeenCalledWith('failed to record a visit', expect.anything())
+  })
+
+  it('deleting an entry forgets the favicons of pages that left history', async () => {
+    const { db, history, visit } = await setup()
+    await visit('https://a.example/', 1 * HOUR)
+    await visit('https://b.example/', 2 * HOUR)
+    await visit('https://a.example/', 3 * HOUR)
+    await visit('https://a.example/', 4 * HOUR)
+    const [newestOfA, , , oldestOfA] = await history.query({ limit: 10 })
+    if (newestOfA === undefined || oldestOfA === undefined) throw new Error('missing visits')
+
+    // The newest row is the two back-to-back visits at 3 and 4 o'clock.
+    await history.deleteEntry({ visitId: newestOfA.id, notBefore: 0 })
+    expect((await history.query({ limit: 10 })).map((e) => e.visitedAt)).toEqual([
+      2 * HOUR,
+      1 * HOUR,
+    ])
+    expect(iconPages(db)).toEqual(['https://a.example/', 'https://b.example/'])
+    await history.deleteEntry({ visitId: oldestOfA.id, notBefore: 0 })
+    expect(iconPages(db)).toEqual(['https://b.example/'])
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM favicon_images WHERE icon_url LIKE 'https://a.example/%'",
+        )
+        .get(),
+    ).toEqual({ n: 0 })
+  })
+
+  it('never records URLs longer than the limit', async () => {
+    const { history } = await setup()
+    const long = `https://a.example/?q=${'x'.repeat(MAX_HISTORY_URL_LENGTH)}`
+    await expect(history.recordVisit(long, 'Long')).resolves.toBeNull()
+    history.recordTitle(long, 'Long')
+    const atLimit = `https://a.example/?q=${'x'.repeat(MAX_HISTORY_URL_LENGTH - 21)}`
+    expect(atLimit).toHaveLength(MAX_HISTORY_URL_LENGTH)
+    await expect(history.recordVisit(atLimit, '')).resolves.not.toBeNull()
+    expect((await history.query({ limit: 10 })).map((e) => e.url)).toEqual([atLimit])
+  })
+
+  it('replaces a visit, forgetting the icon of a page that left history', async () => {
+    const { db, history, visit, setNow } = await setup()
+    await visit('https://a.example/', 1 * HOUR)
+    const [first] = await history.query({ limit: 1 })
+    if (first === undefined) throw new Error('missing visit')
+    setNow(2 * HOUR)
+    await expect(history.replaceVisit(first.id, 'https://a.example/2', 'Two')).resolves.toBe(
+      first.id,
+    )
+    expect(
+      (await history.query({ limit: 10 })).map((e) => [e.id, e.url, e.title, e.visitedAt]),
+    ).toEqual([[first.id, 'https://a.example/2', 'Two', 2 * HOUR]])
+    expect(iconPages(db)).toEqual([])
+
+    // A visit deleted meanwhile (history cleared) is recorded anew.
+    await history.clear('all')
+    const again = await history.replaceVisit(first.id, 'https://a.example/3', '')
+    expect(again).not.toBeNull()
+    expect(again).not.toBe(first.id)
+    expect((await history.query({ limit: 10 })).map((e) => e.url)).toEqual(['https://a.example/3'])
+  })
+
+  it('expires visits older than the retention period with their icons', async () => {
+    const { db, history, visit, bookmarks, setNow } = await setup()
+    const DAY = 24 * HOUR
+    await visit('https://old.example/', 1 * DAY)
+    await visit('https://marked.example/', 1 * DAY)
+    await visit('https://both.example/', 2 * DAY)
+    await visit('https://both.example/', 95 * DAY)
+    await bookmarks.bookmarkPage('https://marked.example/', 'Marked')
+    setNow(2 * DAY + HISTORY_RETENTION_MS + 1)
+
+    await expect(history.expire()).resolves.toBe(2)
+    expect((await history.query({ limit: 10 })).map((e) => e.url)).toEqual([
+      'https://both.example/',
+    ])
+    expect(iconPages(db)).toEqual(['https://both.example/', 'https://marked.example/'])
+  })
+
+  it('forgets an unbookmarked page’s icon only if the page is not in history', async () => {
+    const { db, history, visit, favicons, bookmarks } = await setup()
+    await visit('https://visited.example/', 1 * HOUR)
+    await favicons.linkPage('https://gone.example/a', 'https://visited.example/icon.png')
+    await favicons.linkPage('https://kept.example/a', 'https://visited.example/icon.png')
+    await bookmarks.bookmarkPage('https://kept.example/a#other-anchor', 'Kept')
+
+    await history.forgetIconIfUnused('https://visited.example/#x')
+    await history.forgetIconIfUnused('https://gone.example/a#x')
+    await history.forgetIconIfUnused('https://kept.example/a')
+    expect(iconPages(db)).toEqual(['https://kept.example/a', 'https://visited.example/'])
+  })
+
+  it('clears a time range, keeping older pages and bookmarked pages’ icons', async () => {
+    const { db, history, visit, bookmarks, setNow } = await setup()
+    await visit('https://old.example/', 10 * HOUR)
+    await visit('https://recent.example/', 99.5 * HOUR)
+    await visit('https://marked.example/doc', 99.6 * HOUR)
+    await bookmarks.bookmarkPage('https://marked.example/doc#top', 'Doc')
+    setNow(100 * HOUR)
+
+    await history.clear('last-hour')
+    expect((await history.query({ limit: 10 })).map((e) => e.url)).toEqual(['https://old.example/'])
+    expect(iconPages(db)).toEqual(['https://marked.example/doc', 'https://old.example/'])
+  })
+
+  it('clears all time, including favicon links of pages not in history', async () => {
+    const { db, history, visit, favicons, bookmarks, setNow } = await setup()
+    await visit('https://a.example/', 1 * HOUR)
+    await visit('https://marked.example/', 2 * HOUR)
+    await favicons.linkPage('https://untracked.example/', 'https://a.example/icon.png')
+    await bookmarks.bookmarkPage('https://marked.example/', 'Marked')
+    setNow(10_000 * HOUR)
+
+    await history.clear('all')
+    expect(await history.query({ limit: 10 })).toEqual([])
+    expect(iconPages(db)).toEqual(['https://marked.example/'])
+  })
+})

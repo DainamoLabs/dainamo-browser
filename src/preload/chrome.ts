@@ -43,6 +43,15 @@ const bridge: ChromeBridge = Object.freeze({
       subscribe('browser:focus-address-bar', () => {
         listener()
       }),
+    onEditBookmark: (listener: (tabId: number) => void) =>
+      subscribe('browser:edit-bookmark', ({ tabId }) => {
+        listener(tabId)
+      }),
+  }),
+  bookmarks: Object.freeze({
+    bookmarkTab: (tabId: number, url: string) => invoke('bookmarks:bookmark-tab', { tabId, url }),
+    rename: (id: number, title: string) => invoke('bookmarks:update', { id, title }),
+    remove: (id: number) => invoke('bookmarks:remove', { id }),
   }),
   layout: Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>

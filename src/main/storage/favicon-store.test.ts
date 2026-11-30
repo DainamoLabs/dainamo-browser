@@ -115,4 +115,51 @@ describe('favicon store', () => {
     await store.linkPage('https://a.example/x', 'https://a.example/new.png')
     expect(await store.iconByUrl('https://a.example/shared.png')).not.toBeNull()
   })
+
+  it('forgets pages that left history, keeping the ones asked for, and their unused icons', async () => {
+    const db = openTestDatabase()
+    const store = createFaviconStore(db)
+    await store.saveIcon('https://a.example/a.png', png)
+    await store.saveIcon('https://b.example/b.png', png)
+    await store.saveIcon('https://shared.example/s.png', png)
+    await store.linkPage('https://a.example/', 'https://a.example/a.png')
+    await store.linkPage('https://b.example/', 'https://b.example/b.png')
+    await store.linkPage('https://shared.example/1', 'https://shared.example/s.png')
+    await store.linkPage('https://shared.example/2', 'https://shared.example/s.png')
+
+    await expect(
+      store.forgetPages(
+        [
+          'https://user:pw@a.example/#frag',
+          'https://b.example/',
+          'https://shared.example/1',
+          'dainamo://history/',
+        ],
+        new Set(['https://b.example/']),
+      ),
+    ).resolves.toBe(2)
+    expect(await store.iconForPage('https://a.example/')).toBeNull()
+    expect(await store.iconByUrl('https://a.example/a.png')).toBeNull()
+    // Kept (e.g. bookmarked), and an icon another page still uses survives.
+    expect(await store.iconForPage('https://b.example/')).not.toBeNull()
+    expect(await store.iconForPage('https://shared.example/2')).not.toBeNull()
+  })
+
+  it('forgets every page but the kept ones', async () => {
+    const db = openTestDatabase()
+    const store = createFaviconStore(db)
+    for (const n of [1, 2, 3]) {
+      await store.saveIcon(`https://${n}.example/i.png`, png)
+      await store.linkPage(`https://${n}.example/`, `https://${n}.example/i.png`)
+    }
+    await expect(store.forgetAllPages(new Set(['https://2.example/']))).resolves.toBe(2)
+    expect(db.prepare('SELECT page_url FROM favicon_pages').all()).toEqual([
+      { page_url: 'https://2.example/' },
+    ])
+    expect(db.prepare('SELECT icon_url FROM favicon_images').all()).toEqual([
+      { icon_url: 'https://2.example/i.png' },
+    ])
+    await expect(store.forgetAllPages()).resolves.toBe(1)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM favicon_images').get()).toEqual({ n: 0 })
+  })
 })

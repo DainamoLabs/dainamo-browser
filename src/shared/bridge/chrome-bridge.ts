@@ -1,5 +1,6 @@
 import type {
   AppInfo,
+  Bookmark,
   ContentInsets,
   SearchEngineInfo,
   TabId,
@@ -44,6 +45,19 @@ export interface ChromeBridge {
   readonly browser: {
     /** The main process asks the UI to focus the address bar. Returns an unsubscribe function. */
     onFocusAddressBar(listener: () => void): () => void
+    /** Cmd/Ctrl+D: bookmark the tab and edit it. Returns an unsubscribe function. */
+    onEditBookmark(listener: (tabId: TabId) => void): () => void
+  }
+  /** The address bar's star and its bookmark editor. */
+  readonly bookmarks: {
+    /** The bookmark of the tab's page, created if there is none. Web pages only. */
+    /** Bookmarks the tab's page, if it still shows `url` (what the UI displays). */
+    bookmarkTab(
+      tabId: TabId,
+      url: string,
+    ): Promise<{ readonly bookmark: Bookmark; readonly created: boolean }>
+    rename(id: number, title: string): Promise<Bookmark>
+    remove(id: number): Promise<void>
   }
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */

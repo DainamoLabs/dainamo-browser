@@ -3,8 +3,11 @@ import type { TabId, TabState } from '@shared/ipc/contract'
 import { INTERNAL_SCHEME, NEW_TAB_URL } from '@shared/internal-url'
 import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
 import { originOf } from '@shared/url-origin'
+import { committedTitle } from '@shared/url/web-page-url'
 import { urlForLog, type Logger } from '../logging'
+import type { VisitRecorder } from '../services/history'
 import type { FaviconLoader } from './favicon-loader'
+import { VisitTracker, type CommitKind } from './visit-tracker'
 
 /** Chromium's net error for a navigation superseded by another one; not a real failure. */
 const ERR_ABORTED = -3
@@ -36,6 +39,10 @@ export interface TabOptions {
   readonly favicons: FaviconLoader
   readonly externalApps: ExternalApps
   readonly log: Logger
+  /** Receives the tab's visits for browsing history (docs/architecture.md, "History"). */
+  readonly history?: VisitRecorder
+  /** Whether a committed URL is bookmarked (the address bar's star). */
+  readonly isBookmarked?: (url: string) => boolean
   /** The URL the tab is about to load, known before it is activated. */
   readonly initialUrl?: string
   /** Opened by a page: shows about:blank until its first document commits. */
@@ -47,7 +54,7 @@ const EXTERNAL_COOLDOWN_MS = 3_000
 
 let nextExternalRequestId = 1
 
-type MutableState = Omit<TabState, 'id'>
+type MutableState = Omit<TabState, 'id' | 'isBookmarked'>
 
 /** One tab: exactly one WebContentsView and its webContents (docs/architecture.md). */
 export class Tab {
@@ -69,6 +76,12 @@ export class Tab {
   private externalUrl: string | null = null
   private externalCooldownUntil = 0
   private loggedIgnoredExternal = false
+  /** Turns this tab's commits into history visits (none without a recorder). */
+  private readonly visits: VisitTracker | undefined
+  /** The current document's own title ('' while Chromium only shows its URL). */
+  private pageTitle = ''
+  /** Session-history position after the last main-frame commit: tells replaceState apart. */
+  private entry = { index: -1, count: 0 }
 
   constructor(private readonly options: TabOptions) {
     this.id = options.id
@@ -76,6 +89,7 @@ export class Tab {
     this.contents = options.view.webContents
     this.contentsId = this.contents.id
     this.requestedUrl = options.initialUrl ?? ''
+    this.visits = options.history === undefined ? undefined : new VisitTracker(options.history)
     this.state = {
       url: this.currentUrl(),
       title: '',
@@ -108,7 +122,9 @@ export class Tab {
   }
 
   snapshot(): TabState {
-    return { id: this.id, ...this.state }
+    const isBookmarked =
+      this.state.error === null && (this.options.isBookmarked?.(this.state.url) ?? false)
+    return { id: this.id, ...this.state, isBookmarked }
   }
 
   /** Browser-initiated navigation. Callers validate the URL (isOpenableUrl). */
@@ -246,7 +262,12 @@ export class Tab {
       // reveal the blank error document with the failed URL's security indicator.
       this.dropExternalRequest()
     })
-    contents.on('did-navigate', () => {
+    contents.on('did-navigate', (_event, url) => {
+      // Electron reports error-page commits through did-fail-provisional-load, not here, so
+      // failed loads never reach history. Back, forward and reload commit an entry that
+      // already has its title, and send no title update if it does not change.
+      this.pageTitle = committedTitle(this.contents.getTitle(), url).slice(0, MAX_TITLE_LENGTH)
+      this.visits?.commit(url, this.commitKind(false), this.pageTitle)
       // A new document: its icon and title are unknown until the page reports them.
       this.faviconRequest += 1
       this.faviconAbort?.abort()
@@ -258,11 +279,19 @@ export class Tab {
         title: this.contents.getTitle().slice(0, MAX_TITLE_LENGTH),
       })
     })
-    contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
-      if (isMainFrame) this.update(this.navigationState())
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (!isMainFrame) return
+      this.visits?.commit(url, this.commitKind(true), this.pageTitle)
+      this.update(this.navigationState())
     })
     contents.on('page-title-updated', (_event, title) => {
-      this.update({ title: title.slice(0, MAX_TITLE_LENGTH) })
+      const bounded = title.slice(0, MAX_TITLE_LENGTH)
+      this.update({ title: bounded })
+      // (Electron's explicitSet is false only for titles it makes up for file: URLs, which
+      // history never records.) A page clearing its title keeps the known one in history.
+      if (bounded === '') return
+      this.pageTitle = bounded
+      this.visits?.title(bounded)
     })
     contents.on('page-favicon-updated', (_event, favicons) => {
       void this.loadFavicon(favicons)
@@ -276,6 +305,9 @@ export class Tab {
       'did-fail-provisional-load',
       (_event, errorCode, _description, url, isMainFrame) => {
         if (!isMainFrame || errorCode === ERR_ABORTED) return
+        // The error document replaces the page: its title must not land on that page's row.
+        this.pageTitle = ''
+        this.visits?.reset()
         this.options.log.info('main frame failed to load', {
           tabId: this.id,
           errorCode,
@@ -294,6 +326,16 @@ export class Tab {
       this.options.log.warn('tab renderer process gone', { tabId: this.id, reason: details.reason })
       this.update({ isCrashed: true, isLoading: false })
     })
+  }
+
+  /** Classifies a main-frame commit for history; replaceState keeps the entry in place. */
+  private commitKind(sameDocument: boolean): CommitKind {
+    const history = this.contents.navigationHistory
+    const entry = { index: history.getActiveIndex(), count: history.length() }
+    const replaced = entry.index === this.entry.index && entry.count === this.entry.count
+    this.entry = entry
+    if (!sameDocument) return 'document'
+    return replaced ? 'replace' : 'push'
   }
 
   private dropExternalRequest(): void {
