@@ -1,0 +1,151 @@
+import { readdirSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { describe, expect, it } from 'vitest'
+import {
+  DatabaseTooNewError,
+  MigrationError,
+  migrate,
+  schemaVersion,
+  type Migration,
+} from './migrate'
+import { MIGRATIONS } from './migrations'
+import { testLogger } from './testing'
+
+const LATEST = MIGRATIONS.length
+
+const fresh = () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec('PRAGMA foreign_keys = ON')
+  return db
+}
+
+/** Tables, indexes and their SQL: what "the same schema" means. */
+const schemaOf = (db: DatabaseSync) =>
+  db
+    .prepare(
+      "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    )
+    .all()
+
+/**
+ * Data written by the app at each schema version, used to check upgrades keep it. When a
+ * migration is added, add a seed for the version before it.
+ */
+const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
+  1: (db) => {
+    db.prepare("INSERT INTO settings VALUES ('search.engine', ?, 1)").run(
+      JSON.stringify({ kind: 'preset', id: 'google' }),
+    )
+  },
+  2: (db) => {
+    db.prepare(
+      "INSERT INTO favicon_images (id, icon_url, mime_type, data, fetched_at) VALUES (1, 'https://a.example/i.png', 'image/png', x'89504e47', 1)",
+    ).run()
+    db.prepare("INSERT INTO favicon_pages VALUES ('https://a.example/', 1, 1)").run()
+  },
+}
+
+describe('migration list', () => {
+  it('matches the .sql files in migrations/', () => {
+    const files = readdirSync(new URL('./migrations', import.meta.url))
+      .filter((file) => file.endsWith('.sql'))
+      .sort()
+    expect(files).toEqual(
+      MIGRATIONS.map((m) => `${String(m.version).padStart(3, '0')}_${m.name}.sql`),
+    )
+  })
+
+  it('rejects gaps, duplicates and empty migrations', () => {
+    const log = testLogger()
+    const bad: Migration[][] = [
+      [{ version: 2, name: 'x', sql: 'SELECT 1' }],
+      [
+        { version: 1, name: 'a', sql: 'SELECT 1' },
+        { version: 1, name: 'b', sql: 'SELECT 1' },
+      ],
+      [{ version: 1, name: 'a', sql: '  ' }],
+    ]
+    for (const migrations of bad) expect(() => migrate(fresh(), migrations, log)).toThrow()
+  })
+})
+
+describe('migrate', () => {
+  it('builds the latest schema on an empty database', () => {
+    const db = fresh()
+    expect(migrate(db, MIGRATIONS, testLogger())).toEqual({ from: 0, to: LATEST })
+    expect(schemaVersion(db)).toBe(LATEST)
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  })
+
+  it('is a no-op when already up to date', () => {
+    const db = fresh()
+    migrate(db, MIGRATIONS, testLogger())
+    const before = schemaOf(db)
+    expect(migrate(db, MIGRATIONS, testLogger())).toEqual({ from: LATEST, to: LATEST })
+    expect(schemaOf(db)).toEqual(before)
+  })
+
+  const expectedSchema = (() => {
+    const db = fresh()
+    migrate(db, MIGRATIONS, testLogger())
+    return schemaOf(db)
+  })()
+
+  for (let version = 0; version < LATEST; version += 1) {
+    it(`upgrades a version ${version} database to the latest schema, keeping its data`, () => {
+      const db = fresh()
+      migrate(db, MIGRATIONS.slice(0, version), testLogger())
+      for (let seeded = 1; seeded <= version; seeded += 1) SEEDS[seeded]?.(db)
+      const before = Object.fromEntries(
+        (
+          db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+            name: string
+          }[]
+        ).map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]),
+      )
+
+      expect(migrate(db, MIGRATIONS, testLogger())).toEqual({ from: version, to: LATEST })
+      expect(schemaOf(db)).toEqual(expectedSchema)
+      for (const [table, rows] of Object.entries(before)) {
+        expect(db.prepare(`SELECT * FROM "${table}"`).all(), table).toEqual(rows)
+      }
+    })
+  }
+
+  it('has a seed for every version but the latest, so upgrades are tested with data', () => {
+    for (let version = 1; version < LATEST; version += 1)
+      expect(SEEDS[version], `v${version}`).toBeDefined()
+  })
+
+  it('refuses a database from a newer version without touching it', () => {
+    const db = fresh()
+    db.exec('CREATE TABLE future (x); PRAGMA user_version = 99')
+    expect(() => migrate(db, MIGRATIONS, testLogger())).toThrow(DatabaseTooNewError)
+    expect(schemaVersion(db)).toBe(99)
+    expect(schemaOf(db)).toHaveLength(1)
+  })
+
+  it('rolls back a failing migration, including its version bump', () => {
+    const db = fresh()
+    const migrations: Migration[] = [
+      ...MIGRATIONS,
+      { version: LATEST + 1, name: 'broken', sql: 'CREATE TABLE half (x); SELECT * FROM nope;' },
+    ]
+    expect(() => migrate(db, migrations, testLogger())).toThrow(MigrationError)
+    expect(schemaVersion(db)).toBe(LATEST)
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'half'").all()).toEqual([])
+  })
+
+  it('rejects a migration that leaves foreign key violations', () => {
+    const db = fresh()
+    migrate(db, MIGRATIONS, testLogger())
+    const orphan: Migration = {
+      version: LATEST + 1,
+      name: 'orphan',
+      sql: "PRAGMA defer_foreign_keys = ON; INSERT INTO favicon_pages VALUES ('https://x.example/', 42, 1);",
+    }
+    expect(() => migrate(db, [...MIGRATIONS, orphan], testLogger())).toThrow(MigrationError)
+    expect(schemaVersion(db)).toBe(LATEST)
+    expect(db.prepare('SELECT * FROM favicon_pages').all()).toEqual([])
+  })
+})

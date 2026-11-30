@@ -242,6 +242,56 @@ Limitations:
   version. Settings round-trip tests. Corrupt or invalid setting values fall back to
   defaults, and that fallback is logged.
 
+**Status: done (2026-11-30).** Verified results:
+
+- **Checks:** `npm run check` passes (414 unit tests), and `npm run test:e2e` passes (50
+  tests, including 6 new storage tests).
+- **Migrations:**
+  - unit tests on in-memory databases
+  - an upgrade from every prior version (0 and 1), seeded with data, compared with a fresh
+    schema
+  - a failing migration rolls back its version bump
+  - foreign key violations and transaction control in migrations are rejected
+  - newer profiles are refused, byte-for-byte untouched
+  - a test checks that the migration list matches the `.sql` files
+- **Settings:**
+  - Round-trip tests for every value kind.
+  - Corrupt JSON, invalid values and unknown keys fall back per key, with a logged warning
+    naming the key but not the value.
+  - Prototype-pollution attempts are rejected, and served settings are frozen.
+  - e2e: a setting written to the profile is used after a restart (the address bar searches
+    Google); an invalid one falls back to DuckDuckGo and is logged.
+- **Recovery (D-018):**
+  - An unreadable file, or one corrupted behind a readable header, is moved aside and the
+    browser starts (unit tests and e2e).
+  - A newer profile shows a dialog and stays untouched (e2e).
+- **Favicon store (D-019):**
+  - e2e: an icon survives a restart without being fetched again.
+  - e2e: it is served to internal pages at `/_favicon?url=…`, with a sandbox CSP, and 404s
+    for unknown pages.
+  - e2e: an `<img>` probe from a web page fails while the same probe from an internal page
+    loads.
+  - e2e: a page cycling inline icons as fast as it can leaves one stored icon. This test
+    fails when the write budget and orphan deletion are removed (mutation-checked).
+- **Independent review (sub-agent).** Fixed:
+  - unbounded favicon writes
+  - corruption behind a readable header crashing startup
+  - `ROLLBACK` after SQLite's own rollback hiding the real error
+  - foreign keys enforced during migrations
+  - a `-journal` file left behind
+  - the "too new" check writing WAL files
+  - `__proto__` keys reaching `SETTINGS`
+  - a web-probe test that didn't exercise the gate
+
+Limitations:
+
+- **No settings UI or IPC yet:** that is M7. Corruption recovery is silent.
+- **No `quick_check` at startup:** corruption in pages the startup reads don't touch shows
+  up later as query errors.
+- **macOS only:** verified on macOS. File renames on Windows can fail if another process
+  (antivirus, indexer) holds the file, which is untested. Windows and Linux are not
+  verified.
+
 ### M5 — History and bookmarks
 
 - Record a visit on each top-level navigation, excluding `dainamo://`.

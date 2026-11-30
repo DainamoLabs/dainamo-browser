@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Surface } from '@shared/ipc/surface'
+import { SEARCH_ENGINES } from '@shared/search-engines'
 import { NavigationRefused } from '../../tabs/errors'
 import type { TabManager } from '../../tabs/tab-manager'
 import { createIpcRouter, type IpcMainLike } from '../router'
@@ -49,7 +50,11 @@ beforeEach(() => {
   manager = fakeManager()
   // The handlers only use the methods faked above.
   const asManager = manager as unknown as TabManager
-  registerTabHandlers(router, (id) => (id === CHROME_ID ? asManager : undefined))
+  registerTabHandlers(
+    router,
+    (id) => (id === CHROME_ID ? asManager : undefined),
+    () => SEARCH_ENGINES.duckduckgo,
+  )
 })
 
 const call = (channel: string, senderId: number, ...args: unknown[]) => {

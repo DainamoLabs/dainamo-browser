@@ -10,7 +10,7 @@ import type { Logger } from '../logging'
 import { BROWSER_UI_URL } from '../protocols/internal-routes'
 import { secureWebPreferences } from '../security/web-preferences'
 import { externalApps } from '../navigation/external-apps'
-import { currentSearchEngine } from '../navigation/search-engine'
+import type { SearchEngine } from '@shared/search-engines'
 import type { FaviconLoader } from '../tabs/favicon-loader'
 import { TabManager } from '../tabs/tab-manager'
 
@@ -48,6 +48,8 @@ export interface MainWindowDeps {
   readonly log: Logger
   readonly devServerOrigin: string | undefined
   readonly favicons: FaviconLoader
+  /** The address bar's current search engine (from settings). */
+  readonly searchEngine: () => SearchEngine
   /** Tab managers by browser UI webContents id, for the tab IPC handlers. */
   readonly tabManagers: Map<number, TabManager>
 }
@@ -59,6 +61,7 @@ export function createMainWindow({
   log,
   devServerOrigin,
   favicons,
+  searchEngine,
   tabManagers,
 }: MainWindowDeps): BrowserWindow {
   const win = new BrowserWindow({
@@ -86,7 +89,7 @@ export function createMainWindow({
     log,
     appName: app.getName(),
     externalApps,
-    searchTemplate: () => currentSearchEngine().template,
+    searchTemplate: () => searchEngine().template,
     focusAddressBar: () => {
       if (win.isDestroyed()) return
       win.webContents.focus()

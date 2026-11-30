@@ -283,3 +283,39 @@ boxes are modal per window and can't be tested in e2e.
   clickjacking, which the independent M3 review demonstrated.
 
 **Consequences:** The same prompt-bar pattern is reused for permission prompts in M9.
+
+### D-018 — Unreadable profiles are moved aside; newer profiles are refused (2026-11-30)
+
+**Context:** The profile database can be damaged (disk errors, crashes during a copy) or
+written by a newer Dainamo whose schema this version does not know.
+
+**Decision:**
+
+- If SQLite reports the file as corrupt or not a database while opening, migrating or
+  doing the startup reads (settings, favicon pruning), the file and its `-wal`, `-shm` and
+  `-journal` companions are renamed to `dainamo.db.corrupt-<timestamp>`. A fresh profile is
+  created and the error is logged. The old file is kept for recovery.
+- If `user_version` is newer than the newest migration, nothing is changed: the app shows
+  an error dialog and quits. Downgrading would silently lose or corrupt data.
+
+**Consequences:** A corrupt profile costs the user their settings and favicons (and later
+history and bookmarks) rather than leaving the browser unusable. Recovery is silent for
+now; telling the user matters once history and bookmarks are stored (M5). A UI for recovering
+from a `.corrupt-*` file is not planned for Phase 1. Corruption that only shows up in later
+queries surfaces as logged errors, not a reset.
+
+### D-019 — Favicons are served per internal host, keyed by page URL (2026-11-30)
+
+**Context:** History, bookmarks and new-tab shortcuts (M5, M6) need icons for many pages.
+Internal pages' CSP allows images only from `'self'` and `data:`, and every internal
+response is `Cross-Origin-Resource-Policy: same-origin`. The plan sketched a separate
+`dainamo://favicon/` host.
+
+**Decision:** Every internal page host serves `/_favicon?url=<page URL>` from the favicon
+store, so icons are same-origin for the page that shows them. The browser UI keeps
+receiving tab icons as `data:` URLs in `TabState`. In development it is served by the Vite
+dev server, which cannot reach the store.
+
+**Consequences:** There is no separate favicon origin to protect or allow in CSPs. Lookup
+is by page URL, which is what history and bookmark rows have. An icon the store lacks is a
+404, and the page shows a fallback.

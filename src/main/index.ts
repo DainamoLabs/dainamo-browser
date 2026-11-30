@@ -1,5 +1,6 @@
-import { app, BrowserWindow, ipcMain, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
 import { join } from 'node:path'
+import { resolveSearchEngine } from '@shared/settings/schema'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
 import { installApplicationMenu } from './app/menu'
@@ -11,13 +12,15 @@ import { registerTabHandlers } from './ipc/handlers/tabs'
 import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
 import { createSurfaceResolver } from './ipc/surface-resolver'
-import { createLogger, initFileLogging } from './logging'
+import { createLogger, flushLogs, initFileLogging } from './logging'
 import { installInternalRequestGate } from './protocols/internal-request-gate'
 import { registerInternalScheme, serveInternalProtocol } from './protocols/internal-protocol'
 import { BROWSER_UI_URL } from './protocols/internal-routes'
 import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
 import { applyPermissionPolicy } from './security/permissions'
+import { DatabaseTooNewError } from './storage/migrate'
+import { openProfileStorage, type ProfileStorage } from './storage/profile'
 import { createFaviconLoader } from './tabs/favicon-loader'
 import { tabForContents, type TabManager } from './tabs/tab-manager'
 import { createMainWindow } from './windows/main-window'
@@ -57,6 +60,12 @@ function start(): void {
       const devOrigin = devServerOrigin()
       log.info('starting', { version: app.getVersion(), dev: devOrigin !== undefined })
 
+      const storage = await openStorageOrExplain()
+      if (storage === null) return
+      onShutdown('storage', () => {
+        storage.close()
+      })
+
       const securityLog = createLogger('security')
       applyPermissionPolicy(session.defaultSession, 'browser-ui', securityLog)
       applyPermissionPolicy(browsingSession(), 'web', securityLog)
@@ -66,6 +75,7 @@ function start(): void {
         rendererDir: buildPaths.rendererDir,
         devServerOrigin: devOrigin,
         log: createLogger('protocol'),
+        favicons: storage.favicons,
       }
       onShutdown(
         'protocol:ui',
@@ -88,8 +98,12 @@ function start(): void {
       registerAppHandlers(router)
       registerWindowHandlers(router)
       const tabManagers = new Map<number, TabManager>()
-      registerTabHandlers(router, (id) => tabManagers.get(id))
-      const favicons = createFaviconLoader({ log: createLogger('favicons') })
+      const searchEngine = () => resolveSearchEngine(storage.settings.get('search.engine'))
+      registerTabHandlers(router, (id) => tabManagers.get(id), searchEngine)
+      const favicons = createFaviconLoader({
+        log: createLogger('favicons'),
+        store: storage.favicons,
+      })
       onShutdown('ipc', () => {
         router.dispose()
       })
@@ -101,6 +115,7 @@ function start(): void {
           log: createLogger('window'),
           devServerOrigin: devOrigin,
           favicons,
+          searchEngine,
           tabManagers,
         })
 
@@ -125,4 +140,32 @@ function start(): void {
       console.error('[app] startup failed', error)
       app.exit(1)
     })
+}
+
+/**
+ * Opens the profile database. A profile from a newer Dainamo is left untouched: the user is
+ * told and the app quits (returns null), rather than risking a downgrade of their data.
+ */
+async function openStorageOrExplain(): Promise<ProfileStorage | null> {
+  const storageLog = createLogger('storage')
+  try {
+    return await openProfileStorage(app.getPath('userData'), storageLog)
+  } catch (error) {
+    if (!(error instanceof DatabaseTooNewError)) throw error
+    storageLog.error('profile is from a newer version; refusing to open it', {
+      found: error.found,
+      supported: error.supported,
+    })
+    // The dialog may block the main thread (macOS alerts run modally), so write the log first.
+    await flushLogs()
+    await dialog.showMessageBox({
+      type: 'error',
+      message: 'This profile was created by a newer version of Dainamo Browser',
+      detail:
+        'To keep your data safe, this version will not open it. Update Dainamo Browser, or start it with a different profile.',
+      buttons: ['Quit'],
+    })
+    app.exit(1)
+    return null
+  }
 }

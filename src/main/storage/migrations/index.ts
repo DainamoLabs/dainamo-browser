@@ -1,0 +1,13 @@
+import type { Migration } from '../migrate'
+import settings from './001_settings.sql?raw'
+import favicons from './002_favicons.sql?raw'
+
+/**
+ * Every schema migration, in order. Append only: a released migration is never edited,
+ * because profiles that already ran it would not run it again. migrations.test.ts checks
+ * that this list matches the .sql files in this directory.
+ */
+export const MIGRATIONS: readonly Migration[] = [
+  { version: 1, name: 'settings', sql: settings },
+  { version: 2, name: 'favicons', sql: favicons },
+]

@@ -1,5 +1,5 @@
 import { isOpenableUrl } from '@shared/security/openable-url'
-import { currentSearchEngine } from '../../navigation/search-engine'
+import type { SearchEngine } from '@shared/search-engines'
 import { NavigationRefused } from '../../tabs/errors'
 import type { TabManager } from '../../tabs/tab-manager'
 import { IpcRejection, type IpcRouter } from '../router'
@@ -11,7 +11,11 @@ export type TabManagerLookup = (browserUiContentsId: number) => TabManager | und
  * Tab intents from the browser UI. Operations on tabs that no longer exist are no-ops: the
  * UI may act on a snapshot that is a frame old (e.g. closing a tab twice).
  */
-export function registerTabHandlers(router: IpcRouter, lookup: TabManagerLookup): void {
+export function registerTabHandlers(
+  router: IpcRouter,
+  lookup: TabManagerLookup,
+  searchEngine: () => SearchEngine,
+): void {
   const managerFor = (senderId: number): TabManager => {
     const manager = lookup(senderId)
     if (manager === undefined) throw new Error(`no tab manager for webContents ${senderId}`)
@@ -63,7 +67,7 @@ export function registerTabHandlers(router: IpcRouter, lookup: TabManagerLookup)
     managerFor(senderId).resolveExternalRequest(tabId, requestId, allow)
   })
   router.handle('search:get-engine', () => {
-    const { id, name, template } = currentSearchEngine()
+    const { id, name, template } = searchEngine()
     return { id, name, template }
   })
   router.handle('tabs:move', ({ tabId, toIndex }, { senderId }) => {

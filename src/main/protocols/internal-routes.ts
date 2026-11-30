@@ -63,6 +63,24 @@ export function resolveInternalRoute(url: string, zone: ProtocolZone): RouteTarg
   return PAGE_ROUTE.test(path) ? { kind: 'document', file: 'internal/index.html' } : notFound
 }
 
+/** Path of each internal page's favicon endpoint: `/_favicon?url=<page URL>`. */
+export const FAVICON_PATH = '/_favicon'
+
+/**
+ * The page URL whose stored favicon a request asks for, or null if it is not a favicon
+ * request. Served on every internal page host (pages zone only), same-origin with the page
+ * that shows it, because internal responses carry `Cross-Origin-Resource-Policy: same-origin`.
+ */
+export function resolveFaviconRequest(url: string, zone: ProtocolZone): string | null {
+  if (zone !== 'pages') return null
+  const parsed = parse(url)
+  if (parsed?.protocol !== `${INTERNAL_SCHEME}:` || parsed.pathname !== FAVICON_PATH) return null
+  if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null
+  if (!isInternalHost(parsed.hostname.toLowerCase())) return null
+  const page = parsed.searchParams.get('url')
+  return page === null || page === '' || page.length > 8192 ? null : page
+}
+
 /**
  * Development: internal pages are proxied to the Vite dev server so HMR works. Documents map
  * to the internal entry; everything else (modules, /@vite/client, /node_modules/…) passes

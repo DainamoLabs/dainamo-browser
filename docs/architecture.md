@@ -149,7 +149,8 @@ isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most
   - When a window closes, its manager closes every remaining tab.
 - **Favicons:** fetched by the main process (`favicon-loader.ts`) and delivered to the UI as
   `data:` URLs, which its CSP allows. The security constraints are in
-  [security.md](security.md#favicons). The cache is in memory until the M4 favicon store.
+  [security.md](security.md#favicons). Icons are persisted in the favicon store (see
+  "Storage"), refetched after 7 days, and a stale copy is used if a refetch fails.
 - **Titles:** truncated to 1024 characters.
 - **Window title:** follows the active tab's title. The UI document's title is ignored.
 
@@ -389,24 +390,67 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   ships with Electron. No native addon has to be rebuilt for each platform. Verified on
   Electron 45.5 (Node 24.22.3, SQLite 3.54.1), including loading `sqlite-vec` v0.1.9 and
   running a KNN query.
-- **File:** `<userData>/profile/dainamo.db`, WAL mode, `foreign_keys = ON`.
-- **Migrations:** `src/main/storage/migrations/NNN_name.sql`, bundled as strings and applied
-  in order inside one transaction each. The schema version is tracked with
-  `PRAGMA user_version`. Migrations only move forward, and each one is tested against an
-  in-memory database.
+- **File:** `<userData>/profile/dainamo.db`, WAL mode, `synchronous = NORMAL`,
+  `foreign_keys = ON`. Opened once at startup (`src/main/storage/profile.ts`) and closed as
+  the last shutdown step.
+- **Migrations:**
+  - `src/main/storage/migrations/NNN_name.sql`, imported as strings (Vite `?raw`) and
+    listed in `migrations/index.ts`; a test checks the list matches the files.
+  - Each one runs in its own `BEGIN IMMEDIATE` transaction together with its
+    `PRAGMA user_version` bump (SQLite makes the bump transactional), and
+    `PRAGMA foreign_key_check` must be clean before it commits.
+  - Migrations run with `foreign_keys` off, so a table rebuild cannot cascade-delete rows;
+    enforcement is switched on afterwards. A migration may not contain its own
+    `BEGIN`/`COMMIT`/`ROLLBACK`; the runner rejects it.
+  - Migrations only move forward and are never edited once released. Unit tests upgrade a
+    database seeded with data from **every** prior version and compare it with a fresh one.
+- **Failures at open (D-018):**
+  - If SQLite reports corruption while opening, migrating, loading settings or pruning
+    favicons (these startup reads cover the header and most tables), the file is renamed
+    with its `-wal`, `-shm` and `-journal` files to `dainamo.db.corrupt-<timestamp>`. A fresh
+    profile is then created and the error logged. The user is not told yet. There is no
+    `PRAGMA quick_check` at startup (its cost grows with the profile), so corruption in
+    pages those reads don't touch surfaces later as failed queries.
+  - A profile from a newer version (`user_version` above the newest migration) is
+    detected before anything is written and left byte-for-byte untouched. The app explains
+    this in a dialog and quits.
+- **Settings:**
+  - `src/shared/settings/schema.ts` defines every key with a zod schema and a default.
+  - One row per key (`key → JSON`), so each key is validated on its own when read. A
+    corrupt or invalid value falls back to its default, and a warning naming the key (not
+    the value) is logged; other keys are unaffected. Unknown keys are ignored.
+  - Writes are validated and rejected (`InvalidSettingError`) without storing anything.
+  - `SettingsService` (`src/main/services/settings.ts`) loads them once and serves them
+    synchronously, with change listeners. It has no IPC yet; the settings page (M7) adds it.
+- **Favicon store** (`favicon-store.ts`):
+  - `favicon_images` holds icon bytes by icon URL (inline `data:` icons by SHA-256), and
+    `favicon_pages` holds the icon each page last used. Pages are keyed by http(s) URL
+    without credentials or fragment.
+  - Internal pages read icons from `/_favicon?url=<page URL>` on their own host
+    (`dainamo://history/_favicon?…`). Same-origin is required because internal responses
+    send `Cross-Origin-Resource-Policy: same-origin`; this replaces the
+    `dainamo://favicon/…` host sketched in the plan (D-019).
+  - **Bounds:** at most 5,000 linked pages and 32 MB of icons, most recently used first.
+    They are enforced at startup and after every 4 MB written. Relinking a page deletes its
+    previous icon once nothing uses it.
+  - **Write budget:** across all tabs, at most 30 writes / 2 MB a minute. A page can change
+    its icon as fast as it likes; every icon is shown, but beyond the budget none are
+    stored. An identical inline icon is never rewritten.
+  - The page map is browsing history, including query strings, so clearing history (M5)
+    must clear it.
 - **Repositories** expose `Promise`-returning interfaces even though the current
   implementation is synchronous. Phase 5 workloads (FTS, embeddings) can then move into a
   `utilityProcess` or worker without changing callers.
 - **Phase 1 tables:**
 
-  | Table                             | Contents                                                                                                                                                               |
-  | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `settings`                        | key → JSON, validated by the shared settings schema                                                                                                                    |
-  | `history_visits` + `history_urls` | visit log and per-URL aggregates                                                                                                                                       |
-  | `bookmarks`                       | `parent_id` already exists for folders; the Phase 1 UI is a flat list                                                                                                  |
-  | `shortcuts`                       | new-tab shortcuts                                                                                                                                                      |
-  | `favicons`                        | cached icon bytes by page and icon URL, served same-origin under each `dainamo://` host (e.g. `/_favicon/<id>`) because of CORP, so the UI never fetches remote images |
-  | `session_tabs`                    | per-window ordered tabs with serialized navigation history, restored with `navigationHistory.restore()`                                                                |
+  | Table                              | Contents                                                                                                         |
+  | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+  | `settings`                         | key → JSON, validated by the shared settings schema (M4)                                                         |
+  | `history_visits` + `history_urls`  | visit log and per-URL aggregates                                                                                 |
+  | `bookmarks`                        | `parent_id` already exists for folders; the Phase 1 UI is a flat list                                            |
+  | `shortcuts`                        | new-tab shortcuts                                                                                                |
+  | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host |
+  | `session_tabs`                     | per-window ordered tabs with serialized navigation history, restored with `navigationHistory.restore()`          |
 
 - **Secrets** (Phase 2 API keys): encrypted with `safeStorage` and stored as ciphertext. On
   Linux, if `safeStorage.getSelectedStorageBackend()` returns `basic_text`, the app refuses

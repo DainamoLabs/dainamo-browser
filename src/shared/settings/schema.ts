@@ -1,0 +1,79 @@
+import { z } from 'zod'
+import {
+  SEARCH_ENGINE_IDS,
+  SEARCH_ENGINES,
+  isValidSearchTemplate,
+  type SearchEngine,
+} from '../search-engines'
+
+/**
+ * Every user setting, with its schema and default (docs/architecture.md, "Storage").
+ *
+ * Settings are stored one row per key, so each key is validated on its own: a value that is
+ * corrupt, or no longer valid after an upgrade, falls back to its default without resetting
+ * any other setting. Keys are never renamed in place; add a new key and migrate instead.
+ */
+const searchEngineSetting = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('preset'), id: z.enum(SEARCH_ENGINE_IDS) }),
+  z.strictObject({
+    kind: z.literal('custom'),
+    name: z.string().trim().min(1).max(64),
+    template: z.string().refine(isValidSearchTemplate, 'invalid search template'),
+  }),
+])
+
+export type SearchEngineSetting = z.infer<typeof searchEngineSetting>
+
+interface SettingDefinition<T> {
+  readonly schema: z.ZodType<T>
+  readonly default: T
+}
+
+const define = <T>(schema: z.ZodType<T>, fallback: NoInfer<T>): SettingDefinition<T> => ({
+  schema,
+  default: fallback,
+})
+
+export const SETTINGS = {
+  /** The address bar's search engine. */
+  'search.engine': define<SearchEngineSetting>(searchEngineSetting, {
+    kind: 'preset',
+    id: 'duckduckgo',
+  }),
+  /** What a launch opens (M8). */
+  'startup.behavior': define(z.enum(['new-tab', 'restore']), 'new-tab'),
+  /** New-tab page sections (M6). */
+  'newTab.showShortcuts': define(z.boolean(), true),
+  'newTab.showAiElements': define(z.boolean(), true),
+  'newTab.showWallpaper': define(z.boolean(), false),
+  /** Downloads (M8); a null directory means the system Downloads folder. */
+  'downloads.askWhereToSave': define(z.boolean(), false),
+  'downloads.directory': define(z.string().min(1).max(4096).nullable(), null),
+  /** Appearance (M7); only dark is implemented in Phase 1. */
+  'appearance.theme': define(z.enum(['dark', 'light']), 'dark'),
+} as const
+
+export type SettingKey = keyof typeof SETTINGS
+
+export type Settings = {
+  readonly [K in SettingKey]: (typeof SETTINGS)[K]['default']
+}
+
+export const SETTING_KEYS = Object.keys(SETTINGS) as readonly SettingKey[]
+
+export function isSettingKey(key: string): key is SettingKey {
+  return Object.hasOwn(SETTINGS, key)
+}
+
+export function defaultSettings(): Settings {
+  return Object.fromEntries(
+    SETTING_KEYS.map((key) => [key, structuredClone(SETTINGS[key].default)]),
+  ) as Settings
+}
+
+/** The search engine a `search.engine` setting selects. */
+export function resolveSearchEngine(setting: SearchEngineSetting): SearchEngine {
+  return setting.kind === 'preset'
+    ? SEARCH_ENGINES[setting.id]
+    : { id: 'custom', name: setting.name, template: setting.template }
+}

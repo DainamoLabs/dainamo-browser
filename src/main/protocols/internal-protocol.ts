@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
 import { PRODUCTION_CSP } from '@shared/security/csp'
 import type { Logger } from '../logging'
+import type { FaviconStore } from '../storage/favicon-store'
 import {
   mimeTypeFor,
   resolveDevProxyUrl,
+  resolveFaviconRequest,
   resolveInternalRoute,
   type ProtocolZone,
 } from './internal-routes'
@@ -37,7 +39,15 @@ export interface ServeOptions {
   /** Set in development only: internal pages are proxied to the Vite dev server. */
   readonly devServerOrigin: string | undefined
   readonly log: Logger
+  /** Serves `/_favicon?url=…` on internal page hosts. */
+  readonly favicons: Pick<FaviconStore, 'iconForPage'>
 }
+
+/**
+ * Favicon bytes come from websites. If one is opened as a document (an SVG can script), the
+ * sandbox directive gives it an opaque origin and the CSP blocks everything but its styles.
+ */
+const FAVICON_CSP = `default-src 'none'; style-src 'unsafe-inline'; sandbox`
 
 const plain = (status: number, text: string) =>
   new Response(text, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
@@ -51,6 +61,9 @@ export function serveInternalProtocol(
   target.protocol.handle(INTERNAL_SCHEME, async (request) => {
     if (request.method !== 'GET' && request.method !== 'HEAD')
       return plain(405, 'Method not allowed')
+
+    const faviconPage = resolveFaviconRequest(request.url, zone)
+    if (faviconPage !== null) return serveFavicon(faviconPage, request.method, options)
 
     if (options.devServerOrigin !== undefined) {
       // In development the browser UI loads straight from the dev server, so the `ui` zone
@@ -88,6 +101,29 @@ export function serveInternalProtocol(
   return () => {
     target.protocol.unhandle(INTERNAL_SCHEME)
   }
+}
+
+async function serveFavicon(
+  pageUrl: string,
+  method: string,
+  options: ServeOptions,
+): Promise<Response> {
+  let icon
+  try {
+    icon = await options.favicons.iconForPage(pageUrl)
+  } catch (error) {
+    options.log.error('failed to read favicon', { error })
+    return plain(500, 'Internal error')
+  }
+  if (icon === null) return plain(404, 'Not found')
+  return new Response(method === 'HEAD' ? null : new Uint8Array(icon.data), {
+    headers: {
+      ...SECURITY_HEADERS,
+      'Content-Security-Policy': FAVICON_CSP,
+      'Content-Type': icon.mimeType,
+      'Cache-Control': 'private, max-age=300',
+    },
+  })
 }
 
 function isNotFound(error: unknown): boolean {

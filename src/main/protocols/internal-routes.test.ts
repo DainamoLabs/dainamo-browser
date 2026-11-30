@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { mimeTypeFor, resolveDevProxyUrl, resolveInternalRoute } from './internal-routes'
+import {
+  mimeTypeFor,
+  resolveDevProxyUrl,
+  resolveFaviconRequest,
+  resolveInternalRoute,
+} from './internal-routes'
 
 describe('resolveInternalRoute — ui zone', () => {
   it('serves the browser UI document and assets', () => {
@@ -110,5 +115,27 @@ describe('mimeTypeFor', () => {
     expect(mimeTypeFor('assets/logo.svg')).toBe('image/svg+xml')
     expect(mimeTypeFor('assets/file.exe')).toBeNull()
     expect(mimeTypeFor('assets/noext')).toBeNull()
+  })
+})
+
+describe('resolveFaviconRequest', () => {
+  it('reads the page URL on internal page hosts', () => {
+    const page = 'https://a.example/x?y=1'
+    expect(
+      resolveFaviconRequest(`dainamo://history/_favicon?url=${encodeURIComponent(page)}`, 'pages'),
+    ).toBe(page)
+  })
+
+  it.each([
+    ['dainamo://ui/_favicon?url=https%3A%2F%2Fa.example%2F', 'ui'],
+    ['dainamo://ui/_favicon?url=https%3A%2F%2Fa.example%2F', 'pages'],
+    ['dainamo://evil/_favicon?url=https%3A%2F%2Fa.example%2F', 'pages'],
+    ['dainamo://history/_favicon', 'pages'],
+    ['dainamo://history/_favicon?url=', 'pages'],
+    ['dainamo://history/_favicon/x?url=https%3A%2F%2Fa.example%2F', 'pages'],
+    ['dainamo://user@history/_favicon?url=https%3A%2F%2Fa.example%2F', 'pages'],
+    ['https://history/_favicon?url=https%3A%2F%2Fa.example%2F', 'pages'],
+  ] as const)('ignores %s in the %s zone', (url, zone) => {
+    expect(resolveFaviconRequest(url, zone)).toBeNull()
   })
 })

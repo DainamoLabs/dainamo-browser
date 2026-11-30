@@ -11,10 +11,23 @@ export interface LaunchedApp {
   close(): Promise<void>
 }
 
-/** Launches the built app (`out/`) with a throwaway profile directory. */
-export async function launchApp(): Promise<LaunchedApp> {
-  // realpath: on macOS the temp dir is a symlink (/var → /private/var).
-  const userDataDir = await realpath(await mkdtemp(join(tmpdir(), 'dainamo-e2e-')))
+export interface LaunchOptions {
+  /**
+   * An existing profile directory to launch with, e.g. to relaunch with the same profile.
+   * The caller owns it: close() leaves it in place.
+   */
+  readonly userDataDir?: string
+}
+
+/** A fresh, empty profile directory (realpath: on macOS /var is a symlink to /private/var). */
+export async function createProfileDir(): Promise<string> {
+  return realpath(await mkdtemp(join(tmpdir(), 'dainamo-e2e-')))
+}
+
+/** Launches the built app (`out/`), by default with a throwaway profile directory. */
+export async function launchApp(options: LaunchOptions = {}): Promise<LaunchedApp> {
+  const ownsProfile = options.userDataDir === undefined
+  const userDataDir = options.userDataDir ?? (await createProfileDir())
   const app = await electron.launch({
     args: [projectRoot, `--user-data-dir=${userDataDir}`],
     cwd: projectRoot,
@@ -24,7 +37,7 @@ export async function launchApp(): Promise<LaunchedApp> {
     userDataDir,
     async close() {
       await app.close()
-      await rm(userDataDir, { recursive: true, force: true })
+      if (ownsProfile) await rm(userDataDir, { recursive: true, force: true })
     },
   }
 }

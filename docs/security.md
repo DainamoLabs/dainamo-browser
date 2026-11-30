@@ -81,6 +81,22 @@ as possible:
   - Only definitive results are cached; network errors are not.
 - **Delivery:** results reach the browser UI as `data:` URLs. SVG in an `<img>` cannot run
   script.
+- **Storage:**
+  - Icons are stored in the profile database with their type, which is checked again when
+    served.
+  - Page keys drop credentials and fragments but keep query strings, as Chrome does. They
+    are browsing history and are cleared with it from M5 on.
+  - A page cannot fill the disk by cycling its icon. Writes are capped at 30 / 2 MB a
+    minute across tabs, and the store at 32 MB / 5,000 pages. An e2e test floods icons and
+    checks this.
+- **Serving to internal pages:** `dainamo://<internal host>/_favicon?url=…` exists only on
+  internal page hosts, in the tabs' session.
+  - Web pages can't read it: the internal request gate blocks web → `dainamo:` requests,
+    and the response is `Cross-Origin-Resource-Policy: same-origin`. An e2e test covers
+    this.
+  - Opened directly as a document, an icon gets
+    `default-src 'none'; style-src 'unsafe-inline'; sandbox`, so an SVG can't run script
+    and has an opaque origin.
 
 ### TLS and certificates
 
