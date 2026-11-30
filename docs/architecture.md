@@ -120,18 +120,62 @@ Unit tests sit next to the code they cover (`*.test.ts`).
 
 ### TabManager (`src/main/tabs`)
 
-- Owns the ordered tab list and the active tab of each window. It emits immutable
-  `TabState` snapshots: `id, url, displayUrl, title, faviconUrl, loading, progress,
-canGoBack, canGoForward, error, audible, muted, crashed`.
-- Creates each `WebContentsView` with `sandbox: true`, `contextIsolation: true`,
-  `nodeIntegration: false`, `webSecurity: true` and the internal preload, in the
-  `persist:browsing` session.
-- Subscribes to webContents events (`did-start-loading`, `did-stop-loading`,
-  `did-navigate`, `did-navigate-in-page`, `page-title-updated`, `page-favicon-updated`,
-  `did-fail-load`, `render-process-gone`, `unresponsive`). It then updates state and
-  publishes a **coalesced** batch to the browser UI, at most one batch per frame per window.
-- On close it detaches the view, removes all listeners and calls `webContents.close()`.
-  Recently closed tabs keep their serialized navigation history so they can be reopened.
+- **One manager per window.** It owns the window's ordered tab list and its active tab.
+  - The browser UI's tab IPC calls find their manager by the sender's webContents id.
+  - Tab ids are process-wide, so a tab can later move between windows.
+- **Snapshots:** it publishes immutable `TabState` snapshots (`id, url, title, favicon,
+isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most one
+  batch every 16 ms per window.
+  - M3 adds `displayUrl` and an error state; M9 adds `muted`.
+  - Electron exposes no load-progress event, so the UI shows a spinner, not a progress bar.
+- **Creating tabs:** each `WebContentsView` gets `secureWebPreferences()` with the internal
+  preload, in the `persist:browsing` session.
+  - Only `isOpenableUrl()` targets can be opened: http(s), `about:blank` and known internal
+    pages.
+- **State updates:** each `Tab` (`tab.ts`) subscribes to `did-start-loading`,
+  `did-stop-loading`, `did-start-navigation`, `did-navigate`, `did-navigate-in-page`,
+  `page-title-updated`, `page-favicon-updated`, `audio-state-changed`, `did-fail-load` and
+  `render-process-gone`, and updates its state from them.
+- **Attaching views:** only the active tab's view is attached to the window. A crashed tab's
+  view is detached, and the browser UI shows the crash panel in its place.
+  - Reload re-attaches it.
+- **Closing:**
+  - Closing a tab detaches its view and calls `webContents.close()`; its listeners go away
+    with the webContents.
+  - If the closed tab was active, the next tab is:
+    - the tab that opened it, if nothing else was activated since;
+    - otherwise the tab to the right, else the tab to the left.
+  - **Closing the last tab closes the window** (D-015).
+  - When a window closes, its manager closes every remaining tab.
+- **Favicons:** fetched by the main process (`favicon-loader.ts`) and delivered to the UI as
+  `data:` URLs, which its CSP allows. The security constraints are in
+  [security.md](security.md#favicons). The cache is in memory until the M4 favicon store.
+- **Titles:** truncated to 1024 characters.
+- **Window title:** follows the active tab's title. The UI document's title is ignored.
+
+#### Popups
+
+`window.open` and `target=_blank` open tabs, never native windows (D-014):
+
+- **Allowed targets:** http(s) and `about:blank`.
+- **Rate limits:** Electron has no popup blocker and does not report user gestures, so popups
+  from web pages are rate-limited (`popup-limiter.ts`):
+  - **Per popup chain:** at most 2 per second and 6 per 30 seconds. A popup spends its root
+    opener's budget, so popups that open popups cannot multiply it.
+  - **Per window:** at most 4 per second and 20 per minute across all its tabs.
+  - **Internal pages** are exempt.
+- **Placement:** the new tab goes after the opener and after the opener's earlier children.
+  `background-tab` dispositions open inactive.
+- **Popups from web pages** keep their `window.opener`, which OAuth and payment flows need.
+  - The Chromium-created guest webContents is adopted into a new tab view through
+    `createWindow`, in the opener's session.
+  - `secureWebPreferences()` (with the internal preload) is passed both as the override and
+    to the adopting `WebContentsView`. Electron applies Blink-level preferences from the
+    override, but Electron-level ones such as `preload` and `safeDialogs` only from the
+    view. The page's `window.open` features string is never used.
+  - If adoption fails, the guest is closed rather than left running without a tab.
+- **Links on internal pages** open as plain new tabs without an opener, so no website ever
+  holds a reference to a privileged page.
 
 ### Layout
 

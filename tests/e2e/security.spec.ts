@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { ChromeBridge } from '../../src/shared/bridge/chrome-bridge'
 import { FixtureServer } from './support/fixture-server'
-import { launchApp, projectRoot, type LaunchedApp } from './support/launch'
+import { browserUi, launchApp, projectRoot, type LaunchedApp } from './support/launch'
 import { ProbeWindow } from './support/probe-window'
 
 let launched: LaunchedApp
@@ -20,7 +20,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 500))
 
 test.describe('browser UI renderer', () => {
   test('is context-isolated with no Node access', async () => {
-    const page = await launched.app.firstWindow()
+    const page = await browserUi(launched.app)
     const globals = await page.evaluate(() => {
       const bridge = (window as unknown as { dainamo: ChromeBridge }).dainamo
       return {
@@ -35,7 +35,7 @@ test.describe('browser UI renderer', () => {
       require: 'undefined',
       process: 'undefined',
       bridgeFrozen: true,
-      bridgeKeys: ['app', 'platform', 'versions', 'window'],
+      bridgeKeys: ['app', 'layout', 'platform', 'tabs', 'versions', 'window'],
     })
   })
 
@@ -44,7 +44,7 @@ test.describe('browser UI renderer', () => {
       process.platform === 'linux',
       'ProcessMetric.sandboxed is only reported on macOS/Windows',
     )
-    await launched.app.firstWindow()
+    await browserUi(launched.app)
     const renderers = await launched.app.evaluate(({ app }) =>
       app.getAppMetrics().filter((metric) => metric.type === 'Tab'),
     )
@@ -53,7 +53,7 @@ test.describe('browser UI renderer', () => {
   })
 
   test('enforces the production CSP from the protocol response header', async () => {
-    const page = await launched.app.firstWindow()
+    const page = await browserUi(launched.app)
     const headers = await launched.app.evaluate(async ({ session }) => {
       const response = await session.defaultSession.fetch('dainamo://ui/')
       return Object.fromEntries(response.headers.entries())
@@ -74,7 +74,7 @@ test.describe('browser UI renderer', () => {
   })
 
   test('rejects HTML injection sinks via Trusted Types', async () => {
-    const page = await launched.app.firstWindow()
+    const page = await browserUi(launched.app)
     const outcome = await page.evaluate(() => {
       const probe = document.createElement('div')
       try {
@@ -88,7 +88,7 @@ test.describe('browser UI renderer', () => {
   })
 
   test('cannot navigate away or open windows', async () => {
-    const page = await launched.app.firstWindow()
+    const page = await browserUi(launched.app)
     await page.evaluate(() => {
       window.location.href = 'dainamo://newtab/'
     })
@@ -135,7 +135,7 @@ test.describe('dainamo:// protocol', () => {
     )
 
   test('serves each zone only from its own session', async () => {
-    await launched.app.firstWindow()
+    await browserUi(launched.app)
     expect(await loadIn('browsing', 'dainamo://newtab/')).toEqual({ hasApp: true, notFound: false })
     expect(await loadIn('browsing', 'dainamo://settings/search')).toEqual({
       hasApp: true,
@@ -150,7 +150,7 @@ test.describe('dainamo:// protocol', () => {
   })
 
   test('refuses path traversal', async () => {
-    await launched.app.firstWindow()
+    await browserUi(launched.app)
     for (const url of [
       'dainamo://ui/assets/../../main/index.js',
       'dainamo://ui/assets/%2e%2e%2f%2e%2e%2fmain%2findex.js',
@@ -166,7 +166,7 @@ test.describe('dainamo:// protocol', () => {
   })
 
   test('main-process requests to internal pages in the browsing session are gated too', async () => {
-    await launched.app.firstWindow()
+    await browserUi(launched.app)
     const outcome = await launched.app.evaluate(async ({ session }) => {
       try {
         await session.fromPartition('persist:browsing').fetch('dainamo://newtab/')
@@ -182,7 +182,7 @@ test.describe('dainamo:// protocol', () => {
 
 test.describe('internal pages and IPC sender policy', () => {
   test('internal preload exposes an API only on dainamo:// pages', async () => {
-    await launched.app.firstWindow()
+    await browserUi(launched.app)
     const probe = await ProbeWindow.open(launched.app)
 
     await probe.load('dainamo://settings/')
@@ -193,7 +193,7 @@ test.describe('internal pages and IPC sender policy', () => {
   })
 
   test('main process rejects IPC from contents that are not registered tabs', async () => {
-    await launched.app.firstWindow()
+    await browserUi(launched.app)
     const probe = await ProbeWindow.open(launched.app)
     await probe.load('dainamo://settings/')
 
@@ -204,7 +204,7 @@ test.describe('internal pages and IPC sender policy', () => {
   })
 
   test('web content cannot navigate to internal pages or local files', async () => {
-    await launched.app.firstWindow()
+    await browserUi(launched.app)
     const probe = await ProbeWindow.open(launched.app)
     const webPage = 'data:text/html,<p>web content</p>'
 
@@ -234,7 +234,7 @@ test.describe('web content and internal resources', () => {
     if (stylesheet === undefined || script === undefined) throw new Error('built assets not found')
 
     fixtures = await FixtureServer.start({ '/': '<!doctype html><title>web</title><p>web</p>' })
-    await launched.app.firstWindow()
+    await browserUi(launched.app)
     const probe = await ProbeWindow.open(launched.app)
     await probe.load(fixtures.url('/'))
 

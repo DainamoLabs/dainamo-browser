@@ -7,6 +7,7 @@ import { installShutdownSequence, onShutdown } from './app/lifecycle'
 import { buildPaths, devServerOrigin } from './app/paths'
 import { browsingSession } from './app/sessions'
 import { registerAppHandlers } from './ipc/handlers/app'
+import { registerTabHandlers } from './ipc/handlers/tabs'
 import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
 import { createSurfaceResolver } from './ipc/surface-resolver'
@@ -16,6 +17,8 @@ import { registerInternalScheme, serveInternalProtocol } from './protocols/inter
 import { BROWSER_UI_URL } from './protocols/internal-routes'
 import { installSecurityHardening } from './security/hardening'
 import { applyPermissionPolicy } from './security/permissions'
+import { createFaviconLoader } from './tabs/favicon-loader'
+import type { TabManager } from './tabs/tab-manager'
 import { createMainWindow } from './windows/main-window'
 
 const log = createLogger('app')
@@ -76,6 +79,9 @@ function start(): void {
       })
       registerAppHandlers(router)
       registerWindowHandlers(router)
+      const tabManagers = new Map<number, TabManager>()
+      registerTabHandlers(router, (id) => tabManagers.get(id))
+      const favicons = createFaviconLoader({ log: createLogger('favicons') })
       onShutdown('ipc', () => {
         router.dispose()
       })
@@ -86,6 +92,8 @@ function start(): void {
           router,
           log: createLogger('window'),
           devServerOrigin: devOrigin,
+          favicons,
+          tabManagers,
         })
 
       app.on('second-instance', () => {

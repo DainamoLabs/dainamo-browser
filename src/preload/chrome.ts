@@ -17,6 +17,21 @@ const bridge: ChromeBridge = Object.freeze({
     onStateChanged: (listener: Parameters<ChromeBridge['window']['onStateChanged']>[0]) =>
       subscribe('window:state-changed', listener),
   }),
+  tabs: Object.freeze({
+    getState: () => invoke('tabs:get-state'),
+    create: (options?: { readonly url?: string; readonly active?: boolean }) =>
+      invoke('tabs:create', options === undefined ? undefined : { ...options }),
+    activate: (tabId: number) => invoke('tabs:activate', { tabId }),
+    close: (tabId: number) => invoke('tabs:close', { tabId }),
+    reload: (tabId: number) => invoke('tabs:reload', { tabId }),
+    move: (tabId: number, toIndex: number) => invoke('tabs:move', { tabId, toIndex }),
+    onStateChanged: (listener: Parameters<ChromeBridge['tabs']['onStateChanged']>[0]) =>
+      subscribe('tabs:state-changed', listener),
+  }),
+  layout: Object.freeze({
+    setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>
+      invoke('layout:set-content-insets', { ...insets }),
+  }),
 })
 
 contextBridge.exposeInMainWorld('dainamo', bridge)

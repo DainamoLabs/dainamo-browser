@@ -128,6 +128,47 @@ behavior (packaging arrives in M10).
   for a popup opening a tab. Resizing doesn't leave gaps. Profiling shows no leaked views
   or listeners after 50 open/close cycles.
 
+**Status: done (2026-11-30).** Verified results:
+
+- **Checks:** `npm run check` passes (255 unit tests), and `npm run test:e2e` passes (29
+  tests: 4 smoke, 12 security, 13 tabs).
+- **Tab e2e coverage:**
+  - create, switch and close, including closing the last tab (the window closes) and pages
+    calling `window.close()` in background and last tabs
+  - reorder through `tabs.move`
+  - only the active view is attached
+  - after three window resizes, the view fills the content area with no gaps
+  - `window.open` and `target=_blank` open tabs next to the opener, keep `window.opener`,
+    and return to the opener on close
+  - popup floods and self-replicating popup chains stay within budget
+  - popup tabs get the secure webPreferences, even with a hostile features string, plus the
+    internal preload
+  - favicons are fetched without cookies or referrer
+  - a crashed tab shows the crash panel and recovers on reload
+  - 50 open/close cycles return to the baseline count of webContents, window listeners and
+    child views. A mutation test confirmed the check fails when tabs are not disposed.
+- **Visual check** on macOS: tab strip with favicons, title fade, internal-page mark, and
+  narrow tabs with 25 open. Dev mode works with HMR.
+- **Independent review (sub-agent).** Its findings were fixed and covered by tests:
+  - a crash when a page closed its own tab
+  - credentialed, SameSite-bypassing favicon requests
+  - unbounded favicon buffering, a main-process out-of-memory risk
+  - popup chains multiplying the rate limit
+  - popups missing `safeDialogs` and the preload
+  - transient favicon failures being cached
+  - unbounded titles
+
+Limitations:
+
+- **No progress bar:** Electron exposes no load-progress event, so tabs show a spinner.
+- **Popup rate limit:** it also applies to user modifier-clicks, because Electron reports no
+  user gesture.
+- **Drag to reorder** is verified through the `tabs.move` IPC call and the pure drop-index
+  tests, not by an e2e pointer-drag test.
+- **Windows and Linux** are not verified.
+- **COOP severing `window.opener`** when an opener tab navigates to a `dainamo://` page is
+  only reachable from M3 (address bar). An e2e test is planned there.
+
 ### M3 — Navigation and address bar
 
 - Back, forward, reload, stop and hard reload.
@@ -140,6 +181,8 @@ behavior (packaging arrives in M10).
 - **Validate:** unit tests for the classifier, including edge cases (`localhost:3000`, IPv6,
   `foo.local`, `what is 2+2`). e2e tests navigate against a local fixture server, cover
   back and forward, and check that the failure panel appears.
+- **Also validate (carried over from M2):** an e2e test that a popup loses its
+  `window.opener` once its opener tab navigates to a `dainamo://` page (COOP).
 
 ### M4 — Storage
 

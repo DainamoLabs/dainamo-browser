@@ -1,0 +1,116 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Surface } from '@shared/ipc/surface'
+import type { TabManager } from '../../tabs/tab-manager'
+import { createIpcRouter, type IpcMainLike } from '../router'
+import type { IpcSenderInfo } from '../surface-resolver'
+import { registerTabHandlers } from './tabs'
+
+type Listener = (event: IpcSenderInfo, ...args: unknown[]) => unknown
+
+const CHROME_ID = 1
+const SETTINGS_ID = 2
+const surfaces = new Map<number, Surface>([
+  [CHROME_ID, { kind: 'chrome' }],
+  [SETTINGS_ID, { kind: 'internal', host: 'settings' }],
+])
+
+const fakeManager = () => ({
+  snapshot: vi.fn(() => ({ tabs: [], activeTabId: null })),
+  create: vi.fn(() => 7),
+  activate: vi.fn(),
+  close: vi.fn(),
+  reload: vi.fn(),
+  move: vi.fn(),
+  setInsets: vi.fn(),
+})
+
+let listeners: Map<string, Listener>
+let manager: ReturnType<typeof fakeManager>
+
+beforeEach(() => {
+  listeners = new Map()
+  const ipcMain: IpcMainLike = {
+    handle: (channel, listener) => listeners.set(channel, listener),
+    removeHandler: (channel) => listeners.delete(channel),
+  }
+  const router = createIpcRouter({
+    ipcMain,
+    resolveSurface: (event) => surfaces.get(event.sender.id) ?? null,
+    log: { warn: vi.fn(), error: vi.fn() },
+  })
+  manager = fakeManager()
+  // The handlers only use the methods faked above.
+  const asManager = manager as unknown as TabManager
+  registerTabHandlers(router, (id) => (id === CHROME_ID ? asManager : undefined))
+})
+
+const call = (channel: string, senderId: number, ...args: unknown[]) => {
+  const listener = listeners.get(channel)
+  if (listener === undefined) throw new Error(`no listener for ${channel}`)
+  const mainFrame = { url: 'irrelevant', parent: null }
+  return listener({ sender: { id: senderId, mainFrame }, senderFrame: mainFrame }, ...args)
+}
+
+describe('tab IPC handlers', () => {
+  it('forwards valid intents to the window tab manager', async () => {
+    await expect(call('tabs:create', CHROME_ID)).resolves.toEqual({ ok: true, value: 7 })
+    await expect(
+      call('tabs:create', CHROME_ID, { url: 'https://example.com/', active: false }),
+    ).resolves.toEqual({ ok: true, value: 7 })
+    expect(manager.create).toHaveBeenLastCalledWith({ url: 'https://example.com/', active: false })
+
+    await call('tabs:activate', CHROME_ID, { tabId: 3 })
+    await call('tabs:close', CHROME_ID, { tabId: 3 })
+    await call('tabs:reload', CHROME_ID, { tabId: 3 })
+    await call('tabs:move', CHROME_ID, { tabId: 3, toIndex: 0 })
+    await call('layout:set-content-insets', CHROME_ID, { top: 80, right: 0, bottom: 0, left: 0 })
+    expect(manager.activate).toHaveBeenCalledWith(3)
+    expect(manager.close).toHaveBeenCalledWith(3)
+    expect(manager.reload).toHaveBeenCalledWith(3)
+    expect(manager.move).toHaveBeenCalledWith(3, 0)
+    expect(manager.setInsets).toHaveBeenCalledWith({ top: 80, right: 0, bottom: 0, left: 0 })
+    await expect(call('tabs:get-state', CHROME_ID)).resolves.toEqual({
+      ok: true,
+      value: { tabs: [], activeTabId: null },
+    })
+  })
+
+  it.each([
+    ['tabs:activate', { tabId: 0 }],
+    ['tabs:close', { tabId: '3' }],
+    ['tabs:move', { tabId: 1, toIndex: -1 }],
+    ['tabs:create', { url: 'https://a.example/', extra: true }],
+    ['layout:set-content-insets', { top: -1, right: 0, bottom: 0, left: 0 }],
+    ['layout:set-content-insets', { top: 1.5, right: 0, bottom: 0, left: 0 }],
+  ])('rejects malformed %s payloads', async (channel, payload) => {
+    await expect(call(channel, CHROME_ID, payload)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid-request' },
+    })
+  })
+
+  it.each(['file:///etc/passwd', 'javascript:alert(1)', 'dainamo://ui/', 'data:text/html,x'])(
+    'refuses to open %s',
+    async (url) => {
+      await expect(call('tabs:create', CHROME_ID, { url })).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'invalid-request' },
+      })
+      expect(manager.create).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rejects internal pages and unknown senders', async () => {
+    for (const channel of ['tabs:create', 'tabs:get-state', 'layout:set-content-insets']) {
+      await expect(call(channel, SETTINGS_ID)).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'forbidden' },
+      })
+      await expect(call(channel, 99)).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'forbidden' },
+      })
+    }
+    expect(manager.create).not.toHaveBeenCalled()
+  })
+})

@@ -43,10 +43,34 @@ is a foundational constraint. These invariants apply to every change.
   - Everything else is denied.
   - Server redirects may only lead to `http(s)`.
 - The browser UI webContents can never navigate away from itself.
-- `window.open` and `target=_blank` open a **tab**, never a new native window. Only
-  `http(s)` targets are allowed.
+- `window.open` and `target=_blank` open a **tab**, never a new native window.
+  - Only `http(s)` and `about:blank` targets are allowed.
+  - Popups are rate-limited per popup chain and per window. The features string is ignored.
+  - Popup tabs get `secureWebPreferences()`, verified by e2e test.
+  - Popups opened from internal pages get no `window.opener`.
+- The browser UI can only open tabs on `isOpenableUrl()` targets: http(s),
+  `about:blank` and known internal pages. It can never open `file:`, `javascript:`,
+  `data:` or `dainamo://ui`.
 - External protocols (`mailto:`, `tel:`, app links) need user confirmation before
   `shell.openExternal`, which only accepts allowlisted schemes.
+
+### Favicons
+
+Electron does not fetch favicons. `src/main/tabs/favicon-loader.ts` fetches the URLs a page
+declares, from the main process, so a page chooses these requests. They are made as weak
+as possible:
+
+- **No cookies and no referrer:** `credentials: 'omit'`, `referrerPolicy: 'no-referrer'`.
+  Otherwise a page could make credentialed requests to any site, bypassing SameSite.
+- **No private-network targets:** loopback, private, link-local and `.local` hosts are only
+  fetched when the page itself is on such a host. Hostnames are not resolved, so this
+  narrows what a page can reach but is not a network boundary (DNS rebinding).
+- **Size and type limits:** images of at most 100 KB, enforced while streaming the body,
+  with at most 4 candidates per page and a 5 s timeout.
+  - A page changing its icon cancels the previous fetch.
+  - Only definitive results are cached; network errors are not.
+- **Delivery:** results reach the browser UI as `data:` URLs. SVG in an `<img>` cannot run
+  script.
 
 ### TLS and certificates
 

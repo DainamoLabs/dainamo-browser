@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { ChromeBridge } from '../../src/shared/bridge/chrome-bridge'
-import { launchApp, type LaunchedApp } from './support/launch'
+import { browserUi, launchApp, type LaunchedApp } from './support/launch'
 
 let launched: LaunchedApp
 
@@ -15,10 +15,10 @@ test.afterEach(async () => {
 })
 
 test('opens the browser window with the UI served from dainamo://ui', async () => {
-  const page = await launched.app.firstWindow()
+  const page = await browserUi(launched.app)
   await expect(page).toHaveTitle('Dainamo Browser')
   expect(page.url()).toBe('dainamo://ui/')
-  await expect(page.getByTestId('build-info')).toContainText('Electron')
+  await expect(page.getByTestId('tab-strip')).toBeVisible()
   await expect(page.getByTestId('title-bar')).toBeVisible()
 })
 
@@ -28,7 +28,7 @@ test('uses the isolated profile directory', async () => {
 })
 
 test('talks to the main process over typed IPC', async () => {
-  const page = await launched.app.firstWindow()
+  const page = await browserUi(launched.app)
   const { info, state } = await page.evaluate(async () => {
     const bridge = (window as unknown as { dainamo: ChromeBridge }).dainamo
     return { info: await bridge.app.getInfo(), state: await bridge.window.getState() }
@@ -40,7 +40,7 @@ test('talks to the main process over typed IPC', async () => {
 })
 
 test('writes a log file in the profile directory and flushes it during shutdown', async () => {
-  await launched.app.firstWindow()
+  await browserUi(launched.app)
   await launched.app.close()
   const log = await readFile(join(launched.userDataDir, 'logs', 'main.log'), 'utf8')
   const entries = log

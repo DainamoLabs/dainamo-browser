@@ -1,15 +1,14 @@
 import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
-import { DainamoMark } from '../../ui/brand/DainamoMark'
 import { useWindowState } from '../state/window-state'
+import { TabStrip } from './TabStrip'
 
 /**
  * The window's top strip. It is a drag region laid out around the native window controls
  * using the Window Controls Overlay rectangle: on macOS it starts after the traffic lights,
- * on Windows/Linux it ends before the caption buttons.
- * The tab strip moves in here in M2.
+ * on Windows/Linux it ends before the caption buttons. It holds the tab strip; tabs and
+ * buttons opt out of dragging, empty space keeps moving the window.
  */
 export function TitleBar() {
-  const isFocused = useWindowState((s) => s.isFocused)
   const isFullScreen = useWindowState((s) => s.isFullScreen)
 
   return (
@@ -21,7 +20,7 @@ export function TitleBar() {
       {/* The usable strip between the native controls (the titlebar-area rectangle). */}
       <div
         data-testid="title-bar-area"
-        className="flex h-full items-center gap-2 px-3"
+        className="flex h-full min-w-0 items-center px-2"
         style={
           isFullScreen
             ? { width: '100%' }
@@ -31,8 +30,7 @@ export function TitleBar() {
               }
         }
       >
-        <DainamoMark size={18} className={isFocused ? '' : 'opacity-60'} />
-        <span className={isFocused ? 'text-text-muted' : 'text-text-subtle'}>Dainamo Browser</span>
+        <TabStrip />
       </div>
     </header>
   )

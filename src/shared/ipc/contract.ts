@@ -26,7 +26,40 @@ export const windowStateSchema = z.object({
   isFocused: z.boolean(),
 })
 
+export const tabIdSchema = z.number().int().positive()
+
+export const tabStateSchema = z.object({
+  id: tabIdSchema,
+  /** Committed URL ('' before the first navigation commits). */
+  url: z.string(),
+  title: z.string().max(1024),
+  /** Favicon as a data: URL (fetched by the main process, at most 100 KB decoded), or null. */
+  favicon: z.string().max(140_000).nullable(),
+  isLoading: z.boolean(),
+  canGoBack: z.boolean(),
+  canGoForward: z.boolean(),
+  isCrashed: z.boolean(),
+  isAudible: z.boolean(),
+})
+
+export const tabsSnapshotSchema = z.object({
+  tabs: z.array(tabStateSchema),
+  activeTabId: tabIdSchema.nullable(),
+})
+
+const inset = z.number().int().min(0).max(10_000)
+
+/** Space the browser UI occupies around the web content area, in CSS px. */
+export const contentInsetsSchema = z.strictObject({
+  top: inset,
+  right: inset,
+  bottom: inset,
+  left: inset,
+})
+
 const noRequest = z.undefined()
+const noResponse = z.void()
+const tabRequest = z.strictObject({ tabId: tabIdSchema })
 
 export const invokeContract = {
   'app:get-info': {
@@ -39,11 +72,45 @@ export const invokeContract = {
     response: windowStateSchema,
     access: { chrome: true },
   },
+  'tabs:get-state': {
+    request: noRequest,
+    response: tabsSnapshotSchema,
+    access: { chrome: true },
+  },
+  'tabs:create': {
+    request: z
+      .strictObject({
+        /** Defaults to the new-tab page. Only web and internal page URLs are accepted. */
+        url: z.string().max(8192).optional(),
+        /** Defaults to true. */
+        active: z.boolean().optional(),
+      })
+      .optional(),
+    response: tabIdSchema,
+    access: { chrome: true },
+  },
+  'tabs:activate': { request: tabRequest, response: noResponse, access: { chrome: true } },
+  'tabs:close': { request: tabRequest, response: noResponse, access: { chrome: true } },
+  'tabs:reload': { request: tabRequest, response: noResponse, access: { chrome: true } },
+  'tabs:move': {
+    request: z.strictObject({ tabId: tabIdSchema, toIndex: z.number().int().min(0) }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  'layout:set-content-insets': {
+    request: contentInsetsSchema,
+    response: noResponse,
+    access: { chrome: true },
+  },
 } as const satisfies Record<string, InvokeSpec>
 
 export const eventContract = {
   'window:state-changed': {
     payload: windowStateSchema,
+    access: { chrome: true },
+  },
+  'tabs:state-changed': {
+    payload: tabsSnapshotSchema,
     access: { chrome: true },
   },
 } as const satisfies Record<string, EventSpec>
@@ -69,3 +136,7 @@ export type EventPayload<C extends EventChannel> = z.output<(typeof eventContrac
 
 export type AppInfo = z.output<typeof appInfoSchema>
 export type WindowState = z.output<typeof windowStateSchema>
+export type TabId = z.output<typeof tabIdSchema>
+export type TabState = z.output<typeof tabStateSchema>
+export type TabsSnapshot = z.output<typeof tabsSnapshotSchema>
+export type ContentInsets = z.output<typeof contentInsetsSchema>

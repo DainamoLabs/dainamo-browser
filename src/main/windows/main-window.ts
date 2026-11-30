@@ -1,4 +1,4 @@
-import { BrowserWindow, type BrowserWindowConstructorOptions } from 'electron'
+import { app, BrowserWindow, type BrowserWindowConstructorOptions } from 'electron'
 import type { Platform } from '@shared/platform'
 import { parsePlatform } from '@shared/platform'
 import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
@@ -9,6 +9,8 @@ import type { IpcRouter } from '../ipc/router'
 import type { Logger } from '../logging'
 import { BROWSER_UI_URL } from '../protocols/internal-routes'
 import { secureWebPreferences } from '../security/web-preferences'
+import type { FaviconLoader } from '../tabs/favicon-loader'
+import { TabManager } from '../tabs/tab-manager'
 
 /** Mirrors --surface-0 and --text-muted in src/renderer/ui/styles/theme.css. */
 const FRAME_COLOR = '#0b0b0d'
@@ -43,6 +45,9 @@ export interface MainWindowDeps {
   readonly router: IpcRouter
   readonly log: Logger
   readonly devServerOrigin: string | undefined
+  readonly favicons: FaviconLoader
+  /** Tab managers by browser UI webContents id, for the tab IPC handlers. */
+  readonly tabManagers: Map<number, TabManager>
 }
 
 /** Creates a browser window hosting the trusted browser UI. */
@@ -51,6 +56,8 @@ export function createMainWindow({
   router,
   log,
   devServerOrigin,
+  favicons,
+  tabManagers,
 }: MainWindowDeps): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -64,6 +71,33 @@ export function createMainWindow({
     webPreferences: secureWebPreferences({ preload: buildPaths.preload.chrome }),
   })
   registry.register(win.webContents, 'browser-ui')
+  // The window title follows the active tab, not the browser UI document.
+  win.on('page-title-updated', (event) => {
+    event.preventDefault()
+  })
+
+  const uiContentsId = win.webContents.id
+  const tabs = new TabManager({
+    window: win,
+    registry,
+    favicons,
+    log,
+    appName: app.getName(),
+    publish: (snapshot) => {
+      if (!win.isDestroyed()) {
+        router.emit(win.webContents, { kind: 'chrome' }, 'tabs:state-changed', snapshot)
+      }
+    },
+    onEmpty: () => {
+      // Closing the last tab closes the window, as in other desktop browsers.
+      win.close()
+    },
+  })
+  tabManagers.set(uiContentsId, tabs)
+  win.once('closed', () => {
+    tabManagers.delete(uiContentsId)
+    tabs.dispose()
+  })
 
   const emitState = () => {
     router.emit(win.webContents, { kind: 'chrome' }, 'window:state-changed', windowStateOf(win))
@@ -89,5 +123,6 @@ export function createMainWindow({
     log.error('failed to load browser UI', { url, error })
   })
 
+  tabs.create()
   return win
 }

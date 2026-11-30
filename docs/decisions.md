@@ -199,3 +199,43 @@ same path reached the Vite dev server's middleware.
   It has no need to.
 - Future features that need `webRequest.onBeforeRequest` on that session must compose
   with this gate rather than replace it. Electron allows one listener per session.
+
+---
+
+### D-014 — Popups are adopted into tabs, keeping `window.opener` (2026-11-30)
+
+**Context:** Sign-in and payment flows open a popup and talk to it through
+`window.opener` / `postMessage`. If a popup were opened as a fresh tab loading the same URL,
+that link would break. A native popup window would break the one-window-many-tabs model and
+the inset layout.
+
+**Decision:**
+
+- For web pages, the window-open handler returns `allow` with `createWindow`, which wraps
+  the Chromium-created guest webContents in a new `WebContentsView` tab. The view is created
+  with `secureWebPreferences()`, because Electron applies `preload` and `safeDialogs` from
+  the adopting view and not from `overrideBrowserWindowOptions` (verified experimentally in
+  Electron 45).
+- Popups from internal pages are denied, and their http(s) targets reopened as plain tabs
+  with no opener.
+- Popups are rate-limited per popup chain and per window, because Electron offers no popup
+  blocker or user-gesture signal.
+
+**Consequences:**
+
+- `createWindow`'s `webContents` option is untyped in Electron's typings, so it is narrowed
+  at runtime.
+- Without a user-gesture signal, the rate limit also applies to user modifier-clicks. A
+  burst of more than two link opens in a second is dropped and logged.
+- Sizing features (`width=`, `height=`) are ignored.
+
+---
+
+### D-015 — Closing the last tab closes the window (2026-11-30)
+
+**Context:** The window either closes with its last tab or replaces it with a new tab.
+
+**Decision:** Close the window, as Chrome, Edge and Firefox do by default. On macOS the app
+keeps running, and the Dock icon reopens a window.
+
+**Consequences:** "Reopen closed window" belongs with session restore (M7).

@@ -56,7 +56,8 @@ export interface RouterOptions {
   readonly log: RouterLogger
 }
 
-class IpcRejection extends Error {
+/** Thrown by handlers to reject a call with a specific, user-safe error. */
+export class IpcRejection extends Error {
   constructor(
     readonly code: IpcErrorCode,
     message: string,

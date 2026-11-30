@@ -1,21 +1,22 @@
 import { useEffect } from 'react'
+import { ContentArea } from './components/ContentArea'
 import { TitleBar } from './components/TitleBar'
+import { syncTabs } from './state/tabs'
 import { syncWindowState } from './state/window-state'
-import { bridge } from './bridge'
 
-/** Browser UI shell. Tabs (M2) and navigation controls (M3) are added next. */
+/**
+ * Browser UI shell: title bar (with the tab strip) above the web content area.
+ * Navigation controls (M3) go between the two as a toolbar row; the content area measures
+ * itself, so its reported insets follow automatically.
+ */
 export function App() {
   useEffect(() => syncWindowState(), [])
-  const { platform, versions } = bridge
+  useEffect(() => syncTabs(), [])
 
   return (
     <div className="flex h-full flex-col">
       <TitleBar />
-      <main className="flex flex-1 items-center justify-center bg-surface-1">
-        <p className="text-text-subtle" data-testid="build-info">
-          {platform} · Electron {versions.electron} · Chromium {versions.chrome}
-        </p>
-      </main>
+      <ContentArea />
     </div>
   )
 }

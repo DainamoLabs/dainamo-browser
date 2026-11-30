@@ -1,0 +1,371 @@
+import {
+  webContents as webContentsModule,
+  WebContentsView,
+  type BaseWindow,
+  type BrowserWindowConstructorOptions,
+  type HandlerDetails,
+  type WebContents,
+  type WindowOpenHandlerResponse,
+} from 'electron'
+import { NEW_TAB_URL, parseInternalUrl } from '@shared/internal-url'
+import type { ContentInsets, TabId, TabsSnapshot } from '@shared/ipc/contract'
+import { isOpenableUrl } from '@shared/security/openable-url'
+import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
+import type { ContentsRegistry } from '../app/contents-registry'
+import { buildPaths } from '../app/paths'
+import { BROWSING_PARTITION } from '../app/sessions'
+import { urlForLog, type Logger } from '../logging'
+import { secureWebPreferences } from '../security/web-preferences'
+import type { FaviconLoader } from './favicon-loader'
+import { computeViewBounds } from './layout'
+import { createPopupLimiter, WINDOW_POPUP_LIMITS } from './popup-limiter'
+import { Tab } from './tab'
+import { insertAt, insertionIndexForChild, moveTo, successorOf } from './tab-order'
+
+/** The window a TabManager lays its views out in. */
+export type TabHostWindow = Pick<
+  BaseWindow,
+  'contentView' | 'getContentSize' | 'isDestroyed' | 'isFocused' | 'setTitle' | 'on' | 'off'
+>
+
+export interface TabManagerOptions {
+  readonly window: TabHostWindow
+  readonly registry: ContentsRegistry
+  readonly favicons: FaviconLoader
+  readonly log: Logger
+  /** Receives coalesced snapshots for the browser UI. */
+  readonly publish: (snapshot: TabsSnapshot) => void
+  /** Called when the last tab closes (the window should close). */
+  readonly onEmpty: () => void
+  /** Window title suffix. */
+  readonly appName: string
+  readonly coalesceMs?: number
+}
+
+export interface CreateTabOptions {
+  readonly url?: string
+  readonly active?: boolean
+  readonly index?: number
+  /** The tab this one was opened from (placement and return-on-close). */
+  readonly openerId?: TabId
+}
+
+/** Key of the whole-window popup budget in `windowPopups`. */
+const WINDOW_BUDGET = 0
+
+/** Process-wide, so ids stay unique across windows (tabs will later move between them). */
+let nextTabId = 1
+
+/**
+ * Owns the tabs of one window (docs/architecture.md, "Tabs"): one WebContentsView per tab,
+ * only the active one attached, laid out from the insets the browser UI reports.
+ */
+export class TabManager {
+  private readonly tabs = new Map<TabId, Tab>()
+  private order: readonly TabId[] = []
+  private activeId: TabId | null = null
+  /** Tab that opened each tab, for placement. */
+  private readonly openers = new Map<TabId, TabId>()
+  /**
+   * The tab whose popup budget each popup-created tab spends: the root of its popup chain,
+   * so a page cannot multiply its budget by opening popups that open popups.
+   */
+  private readonly popupBudgetOf = new Map<TabId, TabId>()
+  private readonly popups = createPopupLimiter()
+  private readonly windowPopups = createPopupLimiter(WINDOW_POPUP_LIMITS)
+  /** Tab to return to if the active tab closes before anything else is activated. */
+  private returnTo: TabId | undefined
+  private insets: ContentInsets = { top: TITLE_BAR_HEIGHT, right: 0, bottom: 0, left: 0 }
+  private attachedId: TabId | null = null
+  private publishTimer: NodeJS.Timeout | undefined
+  private disposed = false
+  private readonly coalesceMs: number
+
+  private readonly onResize = () => {
+    this.layout()
+  }
+
+  constructor(private readonly options: TabManagerOptions) {
+    this.coalesceMs = options.coalesceMs ?? 16
+    options.window.on('resize', this.onResize)
+    options.window.on('enter-full-screen', this.onResize)
+    options.window.on('leave-full-screen', this.onResize)
+  }
+
+  get activeTabId(): TabId | null {
+    return this.activeId
+  }
+
+  get size(): number {
+    return this.tabs.size
+  }
+
+  snapshot(): TabsSnapshot {
+    return {
+      tabs: this.order.flatMap((id) => {
+        const tab = this.tabs.get(id)
+        return tab === undefined ? [] : [tab.snapshot()]
+      }),
+      activeTabId: this.activeId,
+    }
+  }
+
+  has(id: TabId): boolean {
+    return this.tabs.has(id)
+  }
+
+  /** Opens a tab. Throws for URLs the browser must not load (see isOpenableUrl). */
+  create({ url = NEW_TAB_URL, active = true, index, openerId }: CreateTabOptions = {}): TabId {
+    if (!isOpenableUrl(url)) throw new Error(`refusing to open ${urlForLog(url)}`)
+    const view = new WebContentsView({
+      webPreferences: secureWebPreferences({
+        preload: buildPaths.preload.internal,
+        partition: BROWSING_PARTITION,
+      }),
+    })
+    const tab = this.adopt(view, { index: index ?? this.order.length, active, openerId })
+    tab.load(url)
+    return tab.id
+  }
+
+  activate(id: TabId): void {
+    if (!this.tabs.has(id) || this.activeId === id) return
+    this.returnTo = undefined
+    this.setActive(id)
+  }
+
+  close(id: TabId): void {
+    const tab = this.tabs.get(id)
+    if (tab === undefined) return
+
+    if (this.activeId === id) {
+      const next = successorOf(this.order, id, this.returnTo)
+      this.returnTo = undefined
+      if (next !== null) this.setActive(next)
+      else this.activeId = null
+    }
+    if (this.attachedId === id) this.detach()
+
+    this.order = this.order.filter((other) => other !== id)
+    this.tabs.delete(id)
+    this.openers.delete(id)
+    for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
+    this.popupBudgetOf.delete(id)
+    if (![...this.popupBudgetOf.values()].includes(id)) this.popups.forget(id)
+    tab.dispose()
+    this.schedulePublish()
+
+    if (this.tabs.size === 0 && !this.disposed) this.options.onEmpty()
+  }
+
+  reload(id: TabId): void {
+    const tab = this.tabs.get(id)
+    if (tab === undefined) return
+    tab.reload()
+    // A crashed tab's view was hidden; show it again while the page reloads.
+    if (id === this.activeId) this.layout()
+  }
+
+  move(id: TabId, toIndex: number): void {
+    this.order = moveTo(this.order, id, toIndex)
+    // Publish even for a no-op so the UI drops its optimistic drag preview.
+    this.schedulePublish()
+  }
+
+  setInsets(insets: ContentInsets): void {
+    this.insets = insets
+    this.layout()
+  }
+
+  /** Closes every tab without triggering onEmpty. Call when the window closes. */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    clearTimeout(this.publishTimer)
+    this.options.window.off('resize', this.onResize)
+    this.options.window.off('enter-full-screen', this.onResize)
+    this.options.window.off('leave-full-screen', this.onResize)
+    if (!this.options.window.isDestroyed()) this.detach()
+    for (const tab of this.tabs.values()) tab.dispose()
+    this.tabs.clear()
+    this.openers.clear()
+    this.order = []
+    this.activeId = null
+  }
+
+  private adopt(
+    view: WebContentsView,
+    { index, active, openerId }: { index: number; active: boolean; openerId: TabId | undefined },
+  ): Tab {
+    const id = nextTabId++
+    this.options.registry.register(view.webContents, 'tab')
+    const tab = new Tab({
+      id,
+      view,
+      favicons: this.options.favicons,
+      log: this.options.log,
+      hooks: {
+        onChange: (changed) => {
+          this.onTabChanged(changed)
+        },
+        onWindowOpen: (opener, details) => this.onWindowOpen(opener, details),
+      },
+    })
+    // The tab can be destroyed from outside (e.g. window.close() in the page).
+    tab.contents.once('destroyed', () => {
+      if (this.tabs.has(id) && !this.disposed) this.close(id)
+    })
+    this.tabs.set(id, tab)
+    this.order = insertAt(this.order, id, index)
+    const knownOpener = openerId !== undefined && this.tabs.has(openerId) ? openerId : undefined
+    if (knownOpener !== undefined) this.openers.set(id, knownOpener)
+    if (active || this.activeId === null) {
+      this.returnTo = knownOpener
+      this.setActive(id)
+    }
+    this.schedulePublish()
+    return tab
+  }
+
+  private setActive(id: TabId): void {
+    this.activeId = id
+    this.layout()
+    this.tabs.get(id)?.focus()
+    this.updateWindowTitle()
+    this.schedulePublish()
+  }
+
+  /** Attaches the active tab's view (unless it crashed) and sizes it to the content area. */
+  private layout(): void {
+    if (this.disposed || this.options.window.isDestroyed()) return
+    const active = this.activeId === null ? undefined : this.tabs.get(this.activeId)
+    const wanted = active === undefined || active.isCrashed ? null : active
+
+    if (this.attachedId !== (wanted?.id ?? null)) {
+      this.detach()
+      if (wanted !== null) {
+        this.options.window.contentView.addChildView(wanted.view)
+        this.attachedId = wanted.id
+      }
+    }
+    if (wanted !== null) {
+      const [width = 0, height = 0] = this.options.window.getContentSize()
+      wanted.view.setBounds(computeViewBounds({ width, height }, this.insets))
+    }
+  }
+
+  private detach(): void {
+    if (this.attachedId === null) return
+    const attached = this.tabs.get(this.attachedId)
+    if (attached !== undefined) this.options.window.contentView.removeChildView(attached.view)
+    this.attachedId = null
+  }
+
+  private onTabChanged(tab: Tab): void {
+    if (tab.id === this.activeId) {
+      this.layout() // crash state may have changed
+      this.updateWindowTitle()
+    }
+    this.schedulePublish()
+  }
+
+  private onWindowOpen(opener: Tab, details: HandlerDetails): WindowOpenHandlerResponse {
+    const { url, disposition } = details
+    const active = disposition !== 'background-tab'
+    const allowedTarget = url === 'about:blank' || /^https?:\/\//i.test(url)
+    if (!allowedTarget || !isOpenableUrl(url)) {
+      this.options.log.info('blocked popup target', { tabId: opener.id, url: urlForLog(url) })
+      return { action: 'deny' }
+    }
+
+    // Internal pages are trusted and only open links the user clicked. They open plain new
+    // tabs: a website must never hold a window.opener reference to a privileged page.
+    if (parseInternalUrl(opener.contents.getURL()) !== null) {
+      if (url !== 'about:blank') this.openChild(opener.id, url, active)
+      return { action: 'deny' }
+    }
+
+    // Electron has no popup blocker and reports no user gesture, so web pages get a budget
+    // per popup chain and per window.
+    const now = Date.now()
+    const budget = this.popupBudgetOf.get(opener.id) ?? opener.id
+    if (!this.popups.tryAcquire(budget, now) || !this.windowPopups.tryAcquire(WINDOW_BUDGET, now)) {
+      this.options.log.info('blocked popup (rate limit)', { tabId: opener.id })
+      return { action: 'deny' }
+    }
+
+    // Web pages keep their opener relationship (OAuth and payment popups rely on it): the
+    // popup's webContents is created by Chromium in the opener's session and adopted into a
+    // tab view. Electron applies the override's Blink-level preferences when it creates the
+    // guest, but Electron-level ones (preload, safeDialogs) only take effect when passed to
+    // the adopting view, so both get the secure defaults (D-014). The features string the
+    // page passed to window.open is never used.
+    const webPreferences = secureWebPreferences({ preload: buildPaths.preload.internal })
+    return {
+      action: 'allow',
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: { webPreferences },
+      createWindow: (popupOptions) => {
+        const guest = guestContentsOf(popupOptions)
+        try {
+          if (guest === undefined) {
+            // Browser-side opens (e.g. modifier-clicks) come without a Chromium guest.
+            const tab = this.tabs.get(this.openChild(opener.id, url, active))
+            if (tab === undefined) throw new Error('popup tab vanished')
+            this.popupBudgetOf.set(tab.id, budget)
+            return tab.contents
+          }
+          const tab = this.adopt(new WebContentsView({ webContents: guest, webPreferences }), {
+            index: this.childIndex(opener.id),
+            active,
+            openerId: opener.id,
+          })
+          this.popupBudgetOf.set(tab.id, budget)
+          return tab.contents
+        } catch (error) {
+          // Don't leave a Chromium-created page running without a tab.
+          this.options.log.error('failed to open popup as a tab', { tabId: opener.id, error })
+          if (guest !== undefined && !guest.isDestroyed()) guest.close()
+          throw error
+        }
+      },
+    }
+  }
+
+  /** Opens `url` in a new tab placed as a child of `openerId`. */
+  private openChild(openerId: TabId, url: string, active: boolean): TabId {
+    return this.create({ url, active, index: this.childIndex(openerId), openerId })
+  }
+
+  private childIndex(openerId: TabId): number {
+    return insertionIndexForChild(this.order, openerId, (id) => this.openers.get(id))
+  }
+
+  private updateWindowTitle(): void {
+    if (this.options.window.isDestroyed()) return
+    const active = this.activeId === null ? undefined : this.tabs.get(this.activeId)
+    const title = active?.snapshot().title ?? ''
+    this.options.window.setTitle(
+      title === '' ? this.options.appName : `${title} — ${this.options.appName}`,
+    )
+  }
+
+  private schedulePublish(): void {
+    if (this.disposed || this.publishTimer !== undefined) return
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = undefined
+      if (!this.disposed) this.options.publish(this.snapshot())
+    }, this.coalesceMs)
+  }
+}
+
+/**
+ * Electron passes the Chromium-created popup webContents to `createWindow` in the options
+ * object, but the typings omit it. Narrow it structurally and look it up by id.
+ */
+function guestContentsOf(options: BrowserWindowConstructorOptions): WebContents | undefined {
+  const candidate: unknown = (options as { webContents?: unknown }).webContents
+  if (typeof candidate !== 'object' || candidate === null || !('id' in candidate)) return undefined
+  const { id } = candidate
+  return typeof id === 'number' ? webContentsModule.fromId(id) : undefined
+}
