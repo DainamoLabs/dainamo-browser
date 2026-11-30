@@ -28,11 +28,25 @@ for (const file of preloads) {
   if (/^\s*(import|export)\s/m.test(code)) failures.push(`${file} contains ES module syntax`)
 }
 
-// 2. Every bundled UI page carries the production CSP.
+// 2. Preloads must not bundle the IPC contract's runtime (zod): they import types only.
+for (const file of preloads.filter((f) => f.endsWith('.cjs'))) {
+  const code = await readFile(join(preloadDir, file), 'utf8')
+  if (/\bZodError\b|\bzod\b/.test(code))
+    failures.push(`${file} bundles zod; import the contract with "import type"`)
+}
+
+// 3. Pages are served from dainamo://<host>/<route>, so asset URLs must be absolute.
 for (const page of ['chrome', 'internal']) {
   const html = await readFile(join(out, 'renderer', page, 'index.html'), 'utf8')
-  if (!html.includes('http-equiv="Content-Security-Policy"')) {
-    failures.push(`renderer/${page}/index.html has no Content-Security-Policy`)
+  const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1] ?? '')
+  const relative = refs.filter((ref) => !ref.startsWith('/assets/'))
+  if (relative.length > 0) {
+    failures.push(`renderer/${page}/index.html has non-absolute asset URLs: ${relative.join(', ')}`)
+  }
+  if (html.includes('http-equiv="Content-Security-Policy"')) {
+    failures.push(
+      `renderer/${page}/index.html has a CSP meta tag; production CSP is a response header`,
+    )
   }
 }
 

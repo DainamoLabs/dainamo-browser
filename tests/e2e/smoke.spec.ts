@@ -1,4 +1,7 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
+import type { ChromeBridge } from '../../src/shared/bridge/chrome-bridge'
 import { launchApp, type LaunchedApp } from './support/launch'
 
 let launched: LaunchedApp
@@ -11,10 +14,12 @@ test.afterEach(async () => {
   await launched.close()
 })
 
-test('opens the browser window with the UI loaded', async () => {
+test('opens the browser window with the UI served from dainamo://ui', async () => {
   const page = await launched.app.firstWindow()
   await expect(page).toHaveTitle('Dainamo Browser')
+  expect(page.url()).toBe('dainamo://ui/')
   await expect(page.getByTestId('build-info')).toContainText('Electron')
+  await expect(page.getByTestId('title-bar')).toBeVisible()
 })
 
 test('uses the isolated profile directory', async () => {
@@ -22,41 +27,29 @@ test('uses the isolated profile directory', async () => {
   expect(userData).toBe(launched.userDataDir)
 })
 
-test('browser UI is context-isolated with no Node access', async () => {
+test('talks to the main process over typed IPC', async () => {
   const page = await launched.app.firstWindow()
-  const globals = await page.evaluate(() => ({
-    require: typeof (globalThis as Record<string, unknown>).require,
-    process: typeof (globalThis as Record<string, unknown>).process,
-    // contextBridge throws unless contextIsolation is on, so a bridge proves isolation.
-    bridgeFrozen: Object.isFrozen(window.dainamo),
-    bridgeKeys: Object.keys(window.dainamo).sort(),
-  }))
-  expect(globals).toEqual({
-    require: 'undefined',
-    process: 'undefined',
-    bridgeFrozen: true,
-    bridgeKeys: ['platform', 'versions'],
+  const { info, state } = await page.evaluate(async () => {
+    const bridge = (window as unknown as { dainamo: ChromeBridge }).dainamo
+    return { info: await bridge.app.getInfo(), state: await bridge.window.getState() }
   })
+  expect(info.name).toBe('Dainamo Browser')
+  expect(info.platform).toBe(process.platform)
+  expect(typeof state.isFocused).toBe('boolean')
+  expect(state.isFullScreen).toBe(false)
 })
 
-test('renderer processes are sandboxed by the OS', async () => {
-  test.skip(
-    process.platform === 'linux',
-    'ProcessMetric.sandboxed is only reported on macOS/Windows',
-  )
+test('writes a log file in the profile directory and flushes it during shutdown', async () => {
   await launched.app.firstWindow()
-  const renderers = await launched.app.evaluate(({ app }) =>
-    app.getAppMetrics().filter((metric) => metric.type === 'Tab'),
+  await launched.app.close()
+  const log = await readFile(join(launched.userDataDir, 'logs', 'main.log'), 'utf8')
+  const entries = log
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { scope: string; message: string })
+  expect(entries).toContainEqual(expect.objectContaining({ scope: 'app', message: 'starting' }))
+  // Written during the quit sequence, so it proves shutdown ran and flushed the log.
+  expect(entries).toContainEqual(
+    expect.objectContaining({ scope: 'app', message: 'shutting down' }),
   )
-  expect(renderers.length).toBeGreaterThan(0)
-  for (const renderer of renderers) expect(renderer.sandboxed).toBe(true)
-})
-
-test('browser UI carries the production Content-Security-Policy', async () => {
-  const page = await launched.app.firstWindow()
-  const csp = await page
-    .locator('meta[http-equiv="Content-Security-Policy"]')
-    .getAttribute('content')
-  expect(csp).toContain("default-src 'none'")
-  expect(csp).toContain("script-src 'self'")
 })

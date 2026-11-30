@@ -3,35 +3,33 @@ import { defineConfig } from 'electron-vite'
 import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { developmentCsp } from './src/shared/security/csp'
 
 const root = import.meta.dirname
 
-/**
- * Production CSP for bundled UI pages (docs/security.md). Directives that only work as
- * response headers (frame-ancestors) are added by the dainamo:// protocol handler in M1.
- */
-export const PRODUCTION_CSP = [
-  "default-src 'none'",
-  "script-src 'self'",
-  "style-src 'self'",
-  "img-src 'self' data:",
-  "font-src 'self'",
-  "connect-src 'self'",
-  "base-uri 'none'",
-  "form-action 'none'",
-].join('; ')
+const DEV_SERVER_PORT = 5173
 
-function productionCspPlugin(): Plugin {
+/**
+ * Renderer adjustments for the dainamo:// protocol (docs/architecture.md, "Internal pages"):
+ * - production builds use absolute `/assets/…` URLs, so pages work at any route depth
+ *   (electron-vite forces a relative base, which breaks nested routes);
+ * - the dev server injects a development CSP; production CSP is a response header set by
+ *   the protocol handler.
+ */
+function dainamoRendererPlugin(): Plugin {
   return {
-    name: 'dainamo:production-csp',
-    apply: 'build',
+    name: 'dainamo:renderer',
+    config: (_config, env) => (env.command === 'build' ? { base: '/' } : {}),
     transformIndexHtml: {
       order: 'post',
-      handler: (html) =>
-        html.replace(
+      handler: (html, ctx) => {
+        if (ctx.server === undefined) return html
+        const csp = developmentCsp(`http://localhost:${DEV_SERVER_PORT}`)
+        return html.replace(
           '<meta charset="UTF-8" />',
-          `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${PRODUCTION_CSP}" />`,
-        ),
+          `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />`,
+        )
+      },
     },
   }
 }
@@ -72,7 +70,14 @@ export default defineConfig({
   renderer: {
     root: resolve(root, 'src/renderer'),
     resolve: { alias },
-    plugins: [react(), tailwindcss(), productionCspPlugin()],
+    plugins: [react(), tailwindcss(), dainamoRendererPlugin()],
+    server: {
+      port: DEV_SERVER_PORT,
+      strictPort: true,
+      // Internal pages run on dainamo:// origins, so the HMR client must be told where the
+      // dev server's websocket is.
+      ws: { protocol: 'ws', host: 'localhost', clientPort: DEV_SERVER_PORT },
+    },
     build: {
       rolldownOptions: {
         input: {

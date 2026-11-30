@@ -84,6 +84,11 @@ change touches windows, tabs, navigation, IPC, preloads or internal pages.
   (`src/main/security/web-preferences.ts`). Never build `webPreferences` by hand.
 - **Every tab is one WebContentsView.** Never use `<webview>`, iframes for sites, or
   `BrowserView`.
+- **Logging and cleanup in main:** log through `createLogger('<scope>')` from
+  `src/main/logging`, which redacts secrets. Don't use `console.*`. Register cleanup with
+  `onShutdown()` from `src/main/app/lifecycle.ts`.
+- **Renderer bridges:** renderers use their app's `bridge.ts` accessor, never
+  `window.dainamo` directly and never a global `Window` augmentation.
 - Keep `src/main/index.ts` to bootstrap code only. Each feature lives in its own module
   with explicit setup and dispose functions.
 

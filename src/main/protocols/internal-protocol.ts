@@ -1,0 +1,99 @@
+import { net, protocol, type Session } from 'electron'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { INTERNAL_SCHEME } from '@shared/internal-url'
+import { PRODUCTION_CSP } from '@shared/security/csp'
+import type { Logger } from '../logging'
+import {
+  mimeTypeFor,
+  resolveDevProxyUrl,
+  resolveInternalRoute,
+  type ProtocolZone,
+} from './internal-routes'
+
+/** Must run before the app is ready. */
+export function registerInternalScheme(): void {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: INTERNAL_SCHEME,
+      // No bypassCSP, no corsEnabled, no service workers: internal pages get the same
+      // restrictions as a strict https origin.
+      privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true },
+    },
+  ])
+}
+
+const SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'Content-Security-Policy': PRODUCTION_CSP,
+  'X-Content-Type-Options': 'nosniff',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  // Keeps web pages from loading internal resources (e.g. probing future favicon endpoints).
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Referrer-Policy': 'no-referrer',
+}
+
+export interface ServeOptions {
+  readonly rendererDir: string
+  /** Set in development only: internal pages are proxied to the Vite dev server. */
+  readonly devServerOrigin: string | undefined
+  readonly log: Logger
+}
+
+const plain = (status: number, text: string) =>
+  new Response(text, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+
+/** Serves the dainamo:// scheme for one session and zone. Returns an unregister function. */
+export function serveInternalProtocol(
+  target: Session,
+  zone: ProtocolZone,
+  options: ServeOptions,
+): () => void {
+  target.protocol.handle(INTERNAL_SCHEME, async (request) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD')
+      return plain(405, 'Method not allowed')
+
+    if (options.devServerOrigin !== undefined) {
+      // In development the browser UI loads straight from the dev server, so the `ui` zone
+      // serves nothing here.
+      const proxied =
+        zone === 'pages' ? resolveDevProxyUrl(request.url, options.devServerOrigin) : null
+      if (proxied === null) return plain(404, 'Not found')
+      return net.fetch(proxied)
+    }
+
+    const route = resolveInternalRoute(request.url, zone)
+    if (route.kind === 'not-found') return plain(404, 'Not found')
+    const contentType = mimeTypeFor(route.file)
+    if (contentType === null) return plain(404, 'Not found')
+
+    let body: Buffer
+    try {
+      body = await readFile(join(options.rendererDir, route.file))
+    } catch (error) {
+      if (isNotFound(error)) return plain(404, 'Not found')
+      options.log.error('failed to read internal resource', { url: request.url, error })
+      return plain(500, 'Internal error')
+    }
+
+    return new Response(request.method === 'HEAD' ? null : new Uint8Array(body), {
+      headers: {
+        ...SECURITY_HEADERS,
+        'Content-Type': contentType,
+        'Cache-Control':
+          route.kind === 'asset' ? 'public, max-age=31536000, immutable' : 'no-cache',
+      },
+    })
+  })
+
+  return () => {
+    target.protocol.unhandle(INTERNAL_SCHEME)
+  }
+}
+
+function isNotFound(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'EISDIR')
+  )
+}

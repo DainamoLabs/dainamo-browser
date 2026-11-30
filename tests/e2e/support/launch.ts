@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, type ElectronApplication } from '@playwright/test'
 
-const projectRoot = join(import.meta.dirname, '..', '..', '..')
+export const projectRoot = join(import.meta.dirname, '..', '..', '..')
 
 export interface LaunchedApp {
   readonly app: ElectronApplication

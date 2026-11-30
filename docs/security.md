@@ -34,7 +34,15 @@ is a foundational constraint. These invariants apply to every change.
 ### Navigation
 
 - Web content cannot navigate, redirect, open popups or frame into `dainamo://` or
-  `file://`.
+  `file://`. `src/shared/security/navigation-policy.ts` is a pure, tested policy:
+  - Renderer-initiated navigations may go to `http(s)`.
+  - Main-frame `dainamo://` is allowed only from another internal page.
+  - `about:blank` and `about:srcdoc` are allowed.
+  - `data:` is allowed only in subframes.
+  - Known external schemes are handed to the confirmation flow (M3).
+  - Everything else is denied.
+  - Server redirects may only lead to `http(s)`.
+- The browser UI webContents can never navigate away from itself.
 - `window.open` and `target=_blank` open a **tab**, never a new native window. Only
   `http(s)` targets are allowed.
 - External protocols (`mailto:`, `tel:`, app links) need user confirmation before
@@ -42,6 +50,9 @@ is a foundational constraint. These invariants apply to every change.
 
 ### TLS and certificates
 
+- TLS client certificates are never sent automatically. `select-client-certificate`
+  declines until a picker exists. Electron's default would silently send the first
+  certificate in the store to any site that asks.
 - No `certificate-error` handler ever accepts an invalid certificate.
 - No `--ignore-certificate-errors` flag or equivalent.
 
@@ -56,14 +67,46 @@ Files are never opened automatically. The save location is explicit.
 
 ### Content Security Policy (internal pages and browser UI)
 
-The production CSP is sent as a response header from the protocol handler:
+The production CSP is sent as a response header by the `dainamo://` protocol handler. It
+is defined in `src/shared/security/csp.ts`:
 
 ```
 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
-font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none';
+frame-ancestors 'none'; object-src 'none'
 ```
 
-The dev server CSP adds only the Vite HMR origin.
+It also requires Trusted Types for scripts (`require-trusted-types-for 'script'`), so
+HTML-injection sinks such as `innerHTML` throw.
+
+Internal responses also carry these headers:
+
+- `X-Content-Type-Options: nosniff`
+- `Cross-Origin-Opener-Policy: same-origin`
+- `Cross-Origin-Resource-Policy: same-origin`. This is defense in depth only: Chromium does
+  not enforce CORP for custom schemes.
+
+**Internal request gate:** `src/main/protocols/internal-request-gate.ts` is the actual
+control. On the browsing session, a `webRequest` hook cancels every `dainamo://` request
+except two kinds:
+
+- top-level documents, which the navigation policy already governs;
+- subresources requested by a frame that is itself a `dainamo://` page.
+
+The protocol handler cannot tell who is asking, so without this gate any website could:
+
+- embed internal assets, fingerprinting the exact build;
+- probe future history-derived endpoints;
+- in development, reach the Vite dev server through the proxy (including its
+  `/__open-in-editor` endpoint).
+
+Frameless requests are refused as well, because worker-initiated fetches from websites
+have no frame. The dev proxy also only forwards an allowlist of path prefixes.
+
+- `Referrer-Policy: no-referrer`
+
+Development uses a looser policy, injected as a `<meta>` tag by the Vite dev server only.
+It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websocket.
 
 ### Untrusted strings
 
@@ -85,7 +128,19 @@ Playwright e2e tests use their own launch flags, and only in tests.
   key-like values.
 - Secrets are refused on Linux when the backend is `basic_text`.
 
-### Packaged builds
+### Application menu
+
+The application menu is set explicitly. Electron's default menu offers Reload and
+DevTools for the trusted browser UI. Developer tools are available only in unpackaged
+builds.
+
+### Logging URLs
+
+Logs record URLs via `urlForLog()`, which keeps only origin and path, never query strings
+or fragments. Redaction (`src/main/logging/redact.ts`) also scrubs tokens from free text,
+including OAuth `#access_token=` fragments and `code`, `session` and `otp` parameters.
+
+### Packaged builds (applied in M10, not yet implemented)
 
 `@electron/fuses` settings:
 

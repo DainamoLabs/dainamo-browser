@@ -1,14 +1,16 @@
-/**
- * M0 placeholder for the browser UI. The tab strip, toolbar and sidebar arrive in M1–M2.
- */
+import { useEffect } from 'react'
+import { TitleBar } from './components/TitleBar'
+import { syncWindowState } from './state/window-state'
+import { bridge } from './bridge'
+
+/** Browser UI shell. Tabs (M2) and navigation controls (M3) are added next. */
 export function App() {
-  const { platform, versions } = window.dainamo
+  useEffect(() => syncWindowState(), [])
+  const { platform, versions } = bridge
 
   return (
     <div className="flex h-full flex-col">
-      <header className="flex h-10 items-center border-b border-border bg-surface-0 px-3 text-text-muted">
-        Dainamo Browser
-      </header>
+      <TitleBar />
       <main className="flex flex-1 items-center justify-center bg-surface-1">
         <p className="text-text-subtle" data-testid="build-info">
           {platform} · Electron {versions.electron} · Chromium {versions.chrome}

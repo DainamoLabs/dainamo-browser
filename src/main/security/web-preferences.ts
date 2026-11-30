@@ -21,6 +21,8 @@ export function secureWebPreferences(
     experimentalFeatures: false,
     webviewTag: false,
     navigateOnDragDrop: false,
+    // Lets users suppress dialog floods (alert/confirm loops) from a page.
+    safeDialogs: true,
     spellcheck: false,
   }
 }

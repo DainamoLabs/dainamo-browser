@@ -119,6 +119,11 @@ export default defineConfig(
   },
   {
     files: ['src/main/**/*.ts'],
+    ignores: ['src/main/logging/**', 'src/main/**/*.test.ts'],
+    rules: { 'no-console': 'error' },
+  },
+  {
+    files: ['src/main/**/*.ts'],
     rules: restrict(
       ['**/renderer/**', '**/preload/**'],
       'The main process must not import renderer or preload code.',

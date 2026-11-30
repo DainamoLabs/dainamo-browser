@@ -127,3 +127,75 @@ reviewed decision.
 
 **Why:** The source PNG has noise left over from background removal, and its pixels can't
 be scaled cleanly. A generator keeps the mark exact and reproducible.
+
+---
+
+### D-010 — Browser UI served from `dainamo://ui` in its own protocol zone (2026-11-29)
+
+**Decision:** In production the browser UI loads from `dainamo://ui/` in the default
+session, not from `file://`. The `dainamo` scheme is registered separately per session:
+
+- The default session serves only the `ui` host.
+- `persist:browsing` serves only internal page hosts.
+
+**Why:**
+
+- One protocol handler can set real response headers for every first-party page. That
+  includes `frame-ancestors` and CORP, which a `<meta>` CSP cannot express.
+- Splitting zones by session means tabs cannot load the browser UI document at all.
+
+**Rejected:** `loadFile` for the UI. It is simpler, but has no response headers and gives
+`file://` origin semantics.
+
+---
+
+### D-011 — IPC responses use a result envelope (2026-11-29)
+
+**Decision:** Every invoke handler returns `IpcResult<T>`. Preloads unwrap it, and failures
+reject in the renderer as `[code] message`.
+
+**Why:**
+
+- Errors thrown across `ipcMain.handle` arrive as opaque strings and can leak internal
+  details, such as file paths in messages.
+- The envelope gives renderers stable error codes. Main keeps the full error in its log.
+
+---
+
+### D-012 — Window Controls Overlay on every platform (2026-11-29)
+
+**Decision:**
+
+- Use `titleBarStyle: "hidden"` with `titleBarOverlay` on macOS, Windows and Linux.
+- Draw the strip inside the `env(titlebar-area-*)` rectangle.
+
+**Why:** One layout mechanism for all platforms instead of hard-coded traffic-light and
+caption-button insets. Verified on macOS (rectangle x = 88 px).
+
+**Not yet verified:** Linux desktop environments. A fallback to custom React window
+controls stays possible.
+
+---
+
+### D-013 — Gate `dainamo://` requests by requesting frame (2026-11-29)
+
+**Context:** The independent M1 security review showed that a web page could load
+`dainamo://` stylesheets and scripts, and could use load/error events as an existence
+oracle. Chromium does not enforce `Cross-Origin-Resource-Policy` for custom schemes, and
+the protocol handler receives no `Origin` or `Sec-Fetch-*` headers. In development, the
+same path reached the Vite dev server's middleware.
+
+**Decision:**
+
+- A `webRequest.onBeforeRequest` gate on the browsing session lets subresources through
+  only when the requesting frame is a `dainamo://` page.
+- Top-level documents pass through to the navigation policy.
+- Frameless requests are refused.
+- The dev proxy forwards only an allowlist of path prefixes.
+
+**Consequences:**
+
+- Main-process code cannot `session.fetch()` internal pages from the browsing session.
+  It has no need to.
+- Future features that need `webRequest.onBeforeRequest` on that session must compose
+  with this gate rather than replace it. Electron allows one listener per session.

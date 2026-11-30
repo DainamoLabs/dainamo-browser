@@ -1,0 +1,276 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { expect, test } from '@playwright/test'
+import type { ChromeBridge } from '../../src/shared/bridge/chrome-bridge'
+import { FixtureServer } from './support/fixture-server'
+import { launchApp, projectRoot, type LaunchedApp } from './support/launch'
+import { ProbeWindow } from './support/probe-window'
+
+let launched: LaunchedApp
+
+test.beforeEach(async () => {
+  launched = await launchApp()
+})
+
+test.afterEach(async () => {
+  await launched.close()
+})
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 500))
+
+test.describe('browser UI renderer', () => {
+  test('is context-isolated with no Node access', async () => {
+    const page = await launched.app.firstWindow()
+    const globals = await page.evaluate(() => {
+      const bridge = (window as unknown as { dainamo: ChromeBridge }).dainamo
+      return {
+        require: typeof (globalThis as Record<string, unknown>).require,
+        process: typeof (globalThis as Record<string, unknown>).process,
+        // contextBridge throws unless contextIsolation is on, so a bridge proves isolation.
+        bridgeFrozen: Object.isFrozen(bridge),
+        bridgeKeys: Object.keys(bridge).sort(),
+      }
+    })
+    expect(globals).toEqual({
+      require: 'undefined',
+      process: 'undefined',
+      bridgeFrozen: true,
+      bridgeKeys: ['app', 'platform', 'versions', 'window'],
+    })
+  })
+
+  test('runs in OS-sandboxed processes', async () => {
+    test.skip(
+      process.platform === 'linux',
+      'ProcessMetric.sandboxed is only reported on macOS/Windows',
+    )
+    await launched.app.firstWindow()
+    const renderers = await launched.app.evaluate(({ app }) =>
+      app.getAppMetrics().filter((metric) => metric.type === 'Tab'),
+    )
+    expect(renderers.length).toBeGreaterThan(0)
+    for (const renderer of renderers) expect(renderer.sandboxed).toBe(true)
+  })
+
+  test('enforces the production CSP from the protocol response header', async () => {
+    const page = await launched.app.firstWindow()
+    const headers = await launched.app.evaluate(async ({ session }) => {
+      const response = await session.defaultSession.fetch('dainamo://ui/')
+      return Object.fromEntries(response.headers.entries())
+    })
+    expect(headers['content-security-policy']).toContain("default-src 'none'")
+    expect(headers['content-security-policy']).toContain("frame-ancestors 'none'")
+    expect(headers['x-content-type-options']).toBe('nosniff')
+    expect(headers['cross-origin-resource-policy']).toBe('same-origin')
+
+    const inlineScriptRan = await page.evaluate(() => {
+      // A text node sidesteps the Trusted Types sink, so this checks script-src itself.
+      const script = document.createElement('script')
+      script.append(document.createTextNode('window.__inlineRan = true'))
+      document.head.append(script)
+      return (window as unknown as { __inlineRan?: boolean }).__inlineRan === true
+    })
+    expect(inlineScriptRan).toBe(false)
+  })
+
+  test('rejects HTML injection sinks via Trusted Types', async () => {
+    const page = await launched.app.firstWindow()
+    const outcome = await page.evaluate(() => {
+      const probe = document.createElement('div')
+      try {
+        probe.innerHTML = '<b>injected</b>'
+        return 'allowed'
+      } catch {
+        return 'blocked'
+      }
+    })
+    expect(outcome).toBe('blocked')
+  })
+
+  test('cannot navigate away or open windows', async () => {
+    const page = await launched.app.firstWindow()
+    await page.evaluate(() => {
+      window.location.href = 'dainamo://newtab/'
+    })
+    await settle()
+    expect(page.url()).toBe('dainamo://ui/')
+
+    const opened = await page.evaluate(() => window.open('about:blank') !== null)
+    expect(opened).toBe(false)
+    const windowCount = await launched.app.evaluate(
+      ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
+    )
+    expect(windowCount).toBe(1)
+  })
+})
+
+test.describe('dainamo:// protocol', () => {
+  /** Loads a URL as a top-level document in the given session and reports what rendered. */
+  const loadIn = (which: 'default' | 'browsing', url: string) =>
+    launched.app.evaluate(
+      async ({ BrowserWindow }, { which, url }) => {
+        const win = new BrowserWindow({
+          show: false,
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            ...(which === 'browsing' && { partition: 'persist:browsing' }),
+          },
+        })
+        try {
+          await win.loadURL(url).catch(() => undefined)
+          const body = (await win.webContents.executeJavaScript(
+            'document.body ? document.body.innerText.slice(0, 200) : ""',
+          )) as string
+          const hasApp = (await win.webContents.executeJavaScript(
+            // Rendered by React, so the page's scripts loaded through the request gate.
+            'document.querySelector("#root")?.textContent === "Dainamo"',
+          )) as boolean
+          return { hasApp, notFound: body.includes('Not found') }
+        } finally {
+          win.destroy()
+        }
+      },
+      { which, url },
+    )
+
+  test('serves each zone only from its own session', async () => {
+    await launched.app.firstWindow()
+    expect(await loadIn('browsing', 'dainamo://newtab/')).toEqual({ hasApp: true, notFound: false })
+    expect(await loadIn('browsing', 'dainamo://settings/search')).toEqual({
+      hasApp: true,
+      notFound: false,
+    })
+    expect(await loadIn('browsing', 'dainamo://ui/')).toEqual({ hasApp: false, notFound: true })
+    expect(await loadIn('default', 'dainamo://newtab/')).toEqual({ hasApp: false, notFound: true })
+    expect(await loadIn('browsing', 'dainamo://unknown/')).toEqual({
+      hasApp: false,
+      notFound: true,
+    })
+  })
+
+  test('refuses path traversal', async () => {
+    await launched.app.firstWindow()
+    for (const url of [
+      'dainamo://ui/assets/../../main/index.js',
+      'dainamo://ui/assets/%2e%2e%2f%2e%2e%2fmain%2findex.js',
+      'dainamo://ui/../package.json',
+    ]) {
+      const status = await launched.app.evaluate(async ({ session }, target) => {
+        // The default session has no request gate (it hosts no web content).
+        const response = await session.defaultSession.fetch(target)
+        return response.status
+      }, url)
+      expect(status, url).toBe(404)
+    }
+  })
+
+  test('main-process requests to internal pages in the browsing session are gated too', async () => {
+    await launched.app.firstWindow()
+    const outcome = await launched.app.evaluate(async ({ session }) => {
+      try {
+        await session.fromPartition('persist:browsing').fetch('dainamo://newtab/')
+        return 'served'
+      } catch (error) {
+        return String(error)
+      }
+    })
+    // Frameless requests (workers, net requests) are indistinguishable from web content.
+    expect(outcome).toContain('ERR_BLOCKED_BY_CLIENT')
+  })
+})
+
+test.describe('internal pages and IPC sender policy', () => {
+  test('internal preload exposes an API only on dainamo:// pages', async () => {
+    await launched.app.firstWindow()
+    const probe = await ProbeWindow.open(launched.app)
+
+    await probe.load('dainamo://settings/')
+    expect(await probe.run<string>('typeof window.dainamo')).toBe('object')
+
+    await probe.load('data:text/html,<p>web content</p>')
+    expect(await probe.run<string>('typeof window.dainamo')).toBe('undefined')
+  })
+
+  test('main process rejects IPC from contents that are not registered tabs', async () => {
+    await launched.app.firstWindow()
+    const probe = await ProbeWindow.open(launched.app)
+    await probe.load('dainamo://settings/')
+
+    const outcome = await probe.run<string>(
+      'window.dainamo.app.getInfo().then(() => "allowed", (error) => error.message)',
+    )
+    expect(outcome).toContain('[forbidden]')
+  })
+
+  test('web content cannot navigate to internal pages or local files', async () => {
+    await launched.app.firstWindow()
+    const probe = await ProbeWindow.open(launched.app)
+    const webPage = 'data:text/html,<p>web content</p>'
+
+    for (const target of ['dainamo://settings/', 'file:///etc/hosts']) {
+      await probe.load(webPage)
+      await probe.run(`location.href = ${JSON.stringify(target)}; null`)
+      await settle()
+      expect(await probe.url(), target).toBe(webPage)
+    }
+  })
+})
+
+test.describe('web content and internal resources', () => {
+  let fixtures: FixtureServer
+
+  test.afterEach(async () => {
+    await fixtures.stop()
+  })
+
+  test('a website cannot embed or probe dainamo:// resources', async () => {
+    const html = await readFile(
+      join(projectRoot, 'out', 'renderer', 'internal', 'index.html'),
+      'utf8',
+    )
+    const stylesheet = /href="(\/assets\/[^"]+\.css)"/.exec(html)?.[1]
+    const script = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1]
+    if (stylesheet === undefined || script === undefined) throw new Error('built assets not found')
+
+    fixtures = await FixtureServer.start({ '/': '<!doctype html><title>web</title><p>web</p>' })
+    await launched.app.firstWindow()
+    const probe = await ProbeWindow.open(launched.app)
+    await probe.load(fixtures.url('/'))
+
+    const results = await probe.run<Record<string, string>>(`
+      (async () => {
+        const attempt = (element) => new Promise((resolve) => {
+          element.onload = () => resolve('loaded')
+          element.onerror = () => resolve('blocked')
+          document.head.append(element)
+        })
+        const link = Object.assign(document.createElement('link'), {
+          rel: 'stylesheet', href: 'dainamo://newtab${stylesheet}' })
+        const existing = Object.assign(document.createElement('script'), {
+          src: 'dainamo://newtab${script}' })
+        const image = document.createElement('img')
+        const frame = Object.assign(document.createElement('iframe'), {
+          src: 'dainamo://settings/' })
+        document.body.append(frame)
+        await new Promise((r) => setTimeout(r, 300))
+        let frameUrl
+        try { frameUrl = frame.contentWindow.location.href } catch { frameUrl = 'cross-origin' }
+        return {
+          stylesheet: await attempt(link),
+          script: await attempt(existing),
+          image: await new Promise((resolve) => {
+            image.onload = () => resolve('loaded')
+            image.onerror = () => resolve('blocked')
+            image.src = 'dainamo://newtab${stylesheet}'
+          }),
+          frameUrl,
+        }
+      })()
+    `)
+    expect(results.stylesheet).toBe('blocked')
+    expect(results.script).toBe('blocked')
+    expect(results.image).toBe('blocked')
+    expect(results.frameUrl).not.toContain('dainamo://')
+  })
+})

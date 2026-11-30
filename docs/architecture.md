@@ -39,8 +39,9 @@ the implementation diverges. Individual decisions and their rationale live in
 ```
 
 - **Browser UI** (`src/renderer/chrome`): one React app per window, rendered in the
-  `BrowserWindow`'s own webContents. Includes the tab strip, the toolbar, the AI sidebar,
-  and the error and permission panels that cover the content area.
+  `BrowserWindow`'s own webContents and served from `dainamo://ui/` in the default session.
+  Includes the tab strip, the toolbar, the AI sidebar, and the error and permission panels
+  that cover the content area.
 - **Tabs**: each tab owns exactly one `WebContentsView`. Only the active tab's view is
   attached to the window. Inactive views are detached (Chromium throttles them) and stay alive.
   Tabs restored from a saved session are created **lazily**, so no webContents exists until
@@ -167,10 +168,54 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
 
 ### Sessions and storage partitioning
 
-| Session            | Used by    | Notes                                                                  |
-| ------------------ | ---------- | ---------------------------------------------------------------------- |
-| default            | browser UI | holds no website data                                                  |
-| `persist:browsing` | all tabs   | cookies, cache, permission and download handlers, `dainamo://` handler |
+| Session            | Used by    | `dainamo://` serves                    | Notes                                     |
+| ------------------ | ---------- | -------------------------------------- | ----------------------------------------- |
+| default            | browser UI | only `ui` (the browser UI document)    | holds no website data; denies permissions |
+| `persist:browsing` | all tabs   | only internal page hosts (`newtab`, …) | cookies, cache, permission handlers       |
+
+The scheme is registered separately on each session (`src/main/protocols`), so a tab cannot
+even load the browser UI document, and the browser UI's session serves no internal pages.
+
+### The `dainamo://` protocol
+
+- **Privileges:** registered as `standard` and `secure`, with `supportFetchAPI` and
+  `codeCache`. It does not get `bypassCSP`, `corsEnabled` or service workers.
+- **Routing** (`internal-routes.ts`, pure and unit-tested):
+  - `/assets/<file>` maps to Vite's flat, hashed assets.
+  - In the `ui` zone, `/` is the browser UI document.
+  - In the pages zone, client-side routes (`/`, `/search`, `/a/b`) all return the internal
+    entry document. The host tells the page which screen to render.
+  - Everything else is a 404, including traversal attempts, encoded characters, ports and
+    credentials.
+- **Response headers:**
+  - the production CSP (see [security.md](security.md))
+  - `X-Content-Type-Options: nosniff`
+  - `Cross-Origin-Opener-Policy: same-origin`
+  - `Cross-Origin-Resource-Policy: same-origin`, which stops web pages from embedding
+    internal resources
+  - `Referrer-Policy: no-referrer`
+- **Request gate:** on the browsing session, only top-level documents and requests from
+  `dainamo://` frames may load `dainamo://` resources. The details are in
+  [security.md](security.md#content-security-policy-internal-pages-and-browser-ui).
+  Main-process `session.fetch()` of internal pages in that session is refused as well.
+- **Builds:** production builds use absolute `/assets/` URLs, so a page works at any route
+  depth. `scripts/verify-build.ts` enforces this.
+- **Development:**
+  - Internal pages are proxied to the Vite dev server, with documents mapped to
+    `/internal/index.html`, so HMR works on `dainamo://` origins.
+  - The browser UI loads straight from the dev server.
+  - The dev server origin is read from `ELECTRON_RENDERER_URL` only when the app is not
+    packaged.
+
+### Shutdown
+
+`src/main/app/lifecycle.ts` defers `will-quit`:
+
+1. It runs the registered `onShutdown()` steps in reverse order, bounded to 3 s.
+2. It flushes the log.
+3. It quits again from a fresh task.
+
+Modules register their cleanup there.
 
 Both the window and every tab use the **same user agent string** with the `Electron/x` and
 app tokens removed. Some sites (notably Google sign-in) refuse to work in browsers that
@@ -195,13 +240,23 @@ Downloaded files are never opened automatically.
 
 ### Window chrome
 
-| Platform | Treatment                                                                                                                    |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| macOS    | `titleBarStyle: "hiddenInset"` style with native traffic lights positioned inside the tab strip                              |
-| Windows  | hidden title bar + `titleBarOverlay`, so the OS draws the min/max/close buttons in our colors                                |
-| Linux    | same as Windows where supported, checked per desktop environment and on Wayland and X11; custom React controls as a fallback |
+Every platform uses `titleBarStyle: "hidden"` plus `titleBarOverlay`, which turns on the
+Window Controls Overlay API.
 
-The tab strip doubles as the window drag region.
+| Platform | Native controls                                                                                       |
+| -------- | ----------------------------------------------------------------------------------------------------- |
+| macOS    | traffic lights, vertically centred in the 40 px strip (`trafficLightPosition`)                        |
+| Windows  | caption buttons drawn by the OS in our colors                                                         |
+| Linux    | same as Windows; untested so far. Behavior varies by desktop environment and between Wayland and X11. |
+
+**How the UI uses it:**
+
+- The browser UI places its strip content inside the `env(titlebar-area-x/width)`
+  rectangle. On macOS this measured x = 88 px, which clears the traffic lights. On
+  Windows/Linux the rectangle ends before the caption buttons.
+- In fullscreen it uses the full width.
+- The strip is the window drag region (`app-drag` utility); interactive controls opt out
+  with `app-no-drag`.
 
 ## IPC
 
@@ -219,10 +274,26 @@ The tab strip doubles as the window drag region.
 
   Unknown channels and invalid payloads are rejected and logged.
 
-- **Preloads** expose small typed façades (`window.dainamo.tabs.create(...)`), never
-  `ipcRenderer` itself and never a generic `invoke(channel, …)`.
-- Events from main → renderer are pushed only to the webContents that subscribed to them,
-  and only for surfaces allowed to receive them.
+- **Surfaces** are resolved in `surface-resolver.ts` from main-process facts only:
+  - the sender webContents' registered role (`browser-ui` or `tab`, from
+    `contents-registry.ts`)
+  - the URL of the sending frame, which must be the sender's current `mainFrame`
+
+  The browser UI must be on its own origin. Tabs only count as `internal:<host>` while
+  showing a valid `dainamo://<host>` page. Unregistered webContents are never trusted, even
+  on a `dainamo://` URL.
+
+- **Responses** use an `IpcResult` envelope, `{ ok, value } | { ok: false, error: { code,
+message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
+  exceptions are logged in main, and only a generic message reaches the renderer.
+- **Preloads** expose small typed façades (`window.dainamo.app.getInfo()`), never
+  `ipcRenderer` itself and never a generic `invoke(channel, …)`. They import the contract
+  with `import type` only, so zod is never bundled into them (`verify-build.ts` checks).
+  Event listeners receive only the payload, never the Electron event object.
+- **Renderers** reach their bridge through `src/renderer/<app>/bridge.ts`, not a global
+  `Window` augmentation. The two apps share one TS project but get different bridges.
+- Events from main → renderer are sent with `router.emit`. It refuses targets whose
+  surface is not allowed to receive that event.
 
 ## Storage
 
@@ -240,14 +311,14 @@ The tab strip doubles as the window drag region.
   `utilityProcess` or worker without changing callers.
 - **Phase 1 tables:**
 
-  | Table                             | Contents                                                                                                       |
-  | --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-  | `settings`                        | key → JSON, validated by the shared settings schema                                                            |
-  | `history_visits` + `history_urls` | visit log and per-URL aggregates                                                                               |
-  | `bookmarks`                       | `parent_id` already exists for folders; the Phase 1 UI is a flat list                                          |
-  | `shortcuts`                       | new-tab shortcuts                                                                                              |
-  | `favicons`                        | cached icon bytes by page and icon URL, served via `dainamo://favicon/…` so the UI never fetches remote images |
-  | `session_tabs`                    | per-window ordered tabs with serialized navigation history, restored with `navigationHistory.restore()`        |
+  | Table                             | Contents                                                                                                                                                               |
+  | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `settings`                        | key → JSON, validated by the shared settings schema                                                                                                                    |
+  | `history_visits` + `history_urls` | visit log and per-URL aggregates                                                                                                                                       |
+  | `bookmarks`                       | `parent_id` already exists for folders; the Phase 1 UI is a flat list                                                                                                  |
+  | `shortcuts`                       | new-tab shortcuts                                                                                                                                                      |
+  | `favicons`                        | cached icon bytes by page and icon URL, served same-origin under each `dainamo://` host (e.g. `/_favicon/<id>`) because of CORP, so the UI never fetches remote images |
+  | `session_tabs`                    | per-window ordered tabs with serialized navigation history, restored with `navigationHistory.restore()`                                                                |
 
 - **Secrets** (Phase 2 API keys): encrypted with `safeStorage` and stored as ciphertext. On
   Linux, if `safeStorage.getSelectedStorageBackend()` returns `basic_text`, the app refuses

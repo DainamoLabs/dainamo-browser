@@ -13,6 +13,7 @@ describe('secureWebPreferences', () => {
       allowRunningInsecureContent: false,
       experimentalFeatures: false,
       webviewTag: false,
+      safeDialogs: true,
     })
   })
 

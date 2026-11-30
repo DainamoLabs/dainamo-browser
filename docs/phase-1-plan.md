@@ -80,6 +80,42 @@ Notes:
 - **Validate:** unit tests for sender policy, schema rejection and scheme guards. Manual
   launch on macOS.
 
+**Status: done (2026-11-29).** Verified results:
+
+- **Checks:** `npm run check` passes (166 unit tests), and `npm run test:e2e` passes
+  (16 tests: 4 smoke, 12 security).
+- **Security e2e coverage:**
+  - context isolation and the OS sandbox
+  - the CSP header, with inline scripts and Trusted Types sinks both blocked
+  - the browser UI cannot navigate or open windows
+  - protocol zones are separated per session
+  - path traversal is refused
+  - the internal preload is present only on `dainamo:` pages
+  - unregistered contents get `[forbidden]` over IPC
+  - web content cannot navigate to `dainamo://` or `file://`
+  - websites cannot embed `dainamo://` resources. A mutation test confirmed this test
+    fails when the gate is disabled.
+- **Dev mode:** the UI loads from Vite. Internal pages load through the proxy, with the HMR
+  websocket connected and no CSP violations.
+- **Window Controls Overlay** on macOS: the title-bar area starts at x = 88 px, clearing
+  the traffic lights.
+- **Independent security review** (sub-agent; no exploitable path found in the current
+  code). Its latent and hardening findings were fixed:
+  - the `dainamo://` request gate and dev proxy allowlist (D-013)
+  - TLS client certificates declined
+  - URL redaction gaps closed, and logs keep only origin and path
+  - navigations without an initiator are treated as untrusted, and the guard fails closed
+  - an explicit app menu, with DevTools only in development
+  - `senderFrame` must be the sender's current `mainFrame`
+  - Trusted Types required
+  - `safeDialogs`
+- **Bug found and fixed:** the app hung on quit when shutdown steps settled
+  synchronously, because a re-entrant `app.quit()` is ignored during `will-quit`
+  (`lifecycle.ts`).
+
+Not verified: Windows and Linux title bars (no hosts available), and packaged-build
+behavior (packaging arrives in M10).
+
 ### M2 — Tabs
 
 - TabManager with one WebContentsView per tab. Attach and detach on switch. Inset-based
