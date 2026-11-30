@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Surface } from '@shared/ipc/surface'
+import { NavigationRefused } from '../../tabs/errors'
 import type { TabManager } from '../../tabs/tab-manager'
 import { createIpcRouter, type IpcMainLike } from '../router'
 import type { IpcSenderInfo } from '../surface-resolver'
@@ -22,6 +23,13 @@ const fakeManager = () => ({
   reload: vi.fn(),
   move: vi.fn(),
   setInsets: vi.fn(),
+  navigate: vi.fn((_tabId: number, input: string) => {
+    if (input.startsWith('file:')) throw new NavigationRefused('refused')
+  }),
+  goBack: vi.fn(),
+  goForward: vi.fn(),
+  stop: vi.fn(),
+  resolveExternalRequest: vi.fn(),
 })
 
 let listeners: Map<string, Listener>
@@ -51,6 +59,58 @@ const call = (channel: string, senderId: number, ...args: unknown[]) => {
   return listener({ sender: { id: senderId, mainFrame }, senderFrame: mainFrame }, ...args)
 }
 
+describe('navigation IPC handlers', () => {
+  it('forwards navigation intents', async () => {
+    await expect(
+      call('tabs:navigate', CHROME_ID, { tabId: 2, input: 'example.com' }),
+    ).resolves.toEqual({ ok: true, value: undefined })
+    await call('tabs:go-back', CHROME_ID, { tabId: 2 })
+    await call('tabs:go-forward', CHROME_ID, { tabId: 2 })
+    await call('tabs:stop', CHROME_ID, { tabId: 2 })
+    await call('tabs:reload', CHROME_ID, { tabId: 2, bypassCache: true })
+    await call('tabs:resolve-external-request', CHROME_ID, { tabId: 2, requestId: 5, allow: false })
+    expect(manager.navigate).toHaveBeenCalledWith(2, 'example.com')
+    expect(manager.goBack).toHaveBeenCalledWith(2)
+    expect(manager.goForward).toHaveBeenCalledWith(2)
+    expect(manager.stop).toHaveBeenCalledWith(2)
+    expect(manager.reload).toHaveBeenCalledWith(2, true)
+    expect(manager.resolveExternalRequest).toHaveBeenCalledWith(2, 5, false)
+  })
+
+  it('reports refused addresses as invalid requests', async () => {
+    await expect(
+      call('tabs:navigate', CHROME_ID, { tabId: 2, input: 'file:///etc/passwd' }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid-request' } })
+  })
+
+  it.each([
+    ['tabs:navigate', { tabId: 2, input: '' }],
+    ['tabs:navigate', { tabId: 2, input: 'x'.repeat(9000) }],
+    ['tabs:navigate', { tabId: 2 }],
+    ['tabs:reload', { tabId: 2, bypassCache: 'yes' }],
+    ['tabs:resolve-external-request', { tabId: 2, requestId: 1 }],
+    ['tabs:resolve-external-request', { tabId: 2, requestId: 0, allow: true }],
+  ])('rejects malformed %s payloads', async (channel, payload) => {
+    await expect(call(channel, CHROME_ID, payload)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid-request' },
+    })
+  })
+
+  it('serves the search engine to the browser UI only', async () => {
+    await expect(call('search:get-engine', CHROME_ID)).resolves.toMatchObject({
+      ok: true,
+      value: { id: 'duckduckgo', name: 'DuckDuckGo' },
+    })
+    for (const channel of ['search:get-engine', 'tabs:navigate', 'tabs:resolve-external-request']) {
+      await expect(call(channel, SETTINGS_ID)).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'forbidden' },
+      })
+    }
+  })
+})
+
 describe('tab IPC handlers', () => {
   it('forwards valid intents to the window tab manager', async () => {
     await expect(call('tabs:create', CHROME_ID)).resolves.toEqual({ ok: true, value: 7 })
@@ -66,7 +126,7 @@ describe('tab IPC handlers', () => {
     await call('layout:set-content-insets', CHROME_ID, { top: 80, right: 0, bottom: 0, left: 0 })
     expect(manager.activate).toHaveBeenCalledWith(3)
     expect(manager.close).toHaveBeenCalledWith(3)
-    expect(manager.reload).toHaveBeenCalledWith(3)
+    expect(manager.reload).toHaveBeenCalledWith(3, undefined)
     expect(manager.move).toHaveBeenCalledWith(3, 0)
     expect(manager.setInsets).toHaveBeenCalledWith({ top: 80, right: 0, bottom: 0, left: 0 })
     await expect(call('tabs:get-state', CHROME_ID)).resolves.toEqual({

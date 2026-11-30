@@ -1,10 +1,25 @@
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 export interface FixtureResponse {
   readonly body: string | Uint8Array
   readonly type: string
   readonly headers?: Readonly<Record<string, string>>
+  /** Delays the response, e.g. to observe a page while it is loading. */
+  readonly delayMs?: number
+  /** Sends the body, then drops the connection before the declared length is reached. */
+  readonly truncate?: boolean
 }
 
 /** A route: an HTML body, or a full response. */
@@ -28,21 +43,26 @@ export class FixtureServer {
 
   static async start(routes: Readonly<Record<string, FixtureRoute>>): Promise<FixtureServer> {
     const requests: RecordedRequest[] = []
-    const server = createServer((request, response) => {
-      const path = new URL(request.url ?? '/', 'http://fixture').pathname
-      requests.push({ path, headers: request.headers })
-      const route = routes[path]
-      if (route === undefined) {
-        response.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found')
-        return
-      }
-      const { body, type, headers } =
-        typeof route === 'string' ? { body: route, type: 'text/html; charset=utf-8' } : route
-      response.writeHead(200, { 'Content-Type': type, ...headers }).end(body)
-    })
+    const server = createServer(handler(routes, requests))
+    return FixtureServer.listen(server, 'http', requests)
+  }
+
+  /** An HTTPS server with a freshly generated self-signed certificate (needs `openssl`). */
+  static async startHttps(routes: Readonly<Record<string, FixtureRoute>>): Promise<FixtureServer> {
+    const { key, cert } = await selfSignedCertificate()
+    const requests: RecordedRequest[] = []
+    const server = createHttpsServer({ key, cert }, handler(routes, requests))
+    return FixtureServer.listen(server, 'https', requests)
+  }
+
+  private static async listen(
+    server: Server,
+    scheme: 'http' | 'https',
+    requests: RecordedRequest[],
+  ): Promise<FixtureServer> {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as AddressInfo
-    return new FixtureServer(server, `http://127.0.0.1:${port}`, requests)
+    return new FixtureServer(server, `${scheme}://127.0.0.1:${port}`, requests)
   }
 
   url(path: string): string {
@@ -57,5 +77,69 @@ export class FixtureServer {
         else reject(error)
       })
     })
+  }
+}
+
+function handler(
+  routes: Readonly<Record<string, FixtureRoute>>,
+  requests: RecordedRequest[],
+): (request: IncomingMessage, response: ServerResponse) => void {
+  return (request, response) => {
+    const path = new URL(request.url ?? '/', 'http://fixture').pathname
+    requests.push({ path, headers: request.headers })
+    const route = routes[path]
+    if (route === undefined) {
+      response.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found')
+      return
+    }
+    const { body, type, headers, delayMs, truncate } =
+      typeof route === 'string'
+        ? {
+            body: route,
+            type: 'text/html; charset=utf-8',
+            headers: {},
+            delayMs: 0,
+            truncate: false,
+          }
+        : route
+    if (truncate === true) {
+      const length = Buffer.byteLength(body) + 4096
+      response.writeHead(200, { 'Content-Type': type, 'Content-Length': String(length) })
+      response.write(body)
+      setTimeout(() => response.socket?.destroy(), 300)
+      return
+    }
+    const send = () => {
+      if (!response.destroyed)
+        response.writeHead(200, { 'Content-Type': type, ...headers }).end(body)
+    }
+    if (delayMs === undefined || delayMs === 0) send()
+    else setTimeout(send, delayMs)
+  }
+}
+
+async function selfSignedCertificate(): Promise<{ key: Buffer; cert: Buffer }> {
+  const dir = await mkdtemp(join(tmpdir(), 'dainamo-e2e-cert-'))
+  try {
+    const keyPath = join(dir, 'key.pem')
+    const certPath = join(dir, 'cert.pem')
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-days',
+        '1',
+        '-subj',
+        '/CN=127.0.0.1',
+      ].concat(['-keyout', keyPath, '-out', certPath]),
+      { stdio: 'ignore' },
+    )
+    return { key: await readFile(keyPath), cert: await readFile(certPath) }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
   }
 }

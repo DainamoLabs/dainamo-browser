@@ -1,13 +1,15 @@
 import { useEffect } from 'react'
 import { ContentArea } from './components/ContentArea'
+import { ExternalRequestBar } from './components/ExternalRequestBar'
 import { TitleBar } from './components/TitleBar'
+import { Toolbar } from './components/Toolbar'
 import { syncTabs } from './state/tabs'
 import { syncWindowState } from './state/window-state'
 
 /**
- * Browser UI shell: title bar (with the tab strip) above the web content area.
- * Navigation controls (M3) go between the two as a toolbar row; the content area measures
- * itself, so its reported insets follow automatically.
+ * Browser UI shell: title bar (with the tab strip), the navigation toolbar, the external-app
+ * prompt when one is pending, then the web content area. The content area measures itself,
+ * so its reported insets follow whatever sits above it.
  */
 export function App() {
   useEffect(() => syncWindowState(), [])
@@ -16,6 +18,8 @@ export function App() {
   return (
     <div className="flex h-full flex-col">
       <TitleBar />
+      <Toolbar />
+      <ExternalRequestBar />
       <ContentArea />
     </div>
   )

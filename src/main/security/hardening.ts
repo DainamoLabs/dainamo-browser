@@ -11,6 +11,8 @@ import { urlForLog, type Logger } from '../logging'
 export interface HardeningOptions {
   readonly roleOf: (webContentsId: number) => ContentsRole | undefined
   readonly log: Logger
+  /** A tab's page tried to open an external app; the tab asks the user. */
+  readonly onExternalNavigation: (contents: WebContents, url: string, initiatorUrl: string) => void
 }
 
 /**
@@ -21,7 +23,16 @@ export interface HardeningOptions {
  * - other contents follow the shared navigation and redirect policy, failing closed;
  * - TLS client certificates are never sent automatically.
  */
-export function installSecurityHardening({ roleOf, log }: HardeningOptions): void {
+export function installSecurityHardening(options: HardeningOptions): void {
+  const { log } = options
+  // Certificate errors are never bypassed (docs/security.md, "TLS"). This is Electron's
+  // default; handling it explicitly documents and logs it. The tab shows the error panel.
+  app.on('certificate-error', (event, _contents, url, error, _certificate, callback) => {
+    event.preventDefault()
+    log.warn('rejected invalid certificate', { url: urlForLog(url), error })
+    callback(false)
+  })
+
   // Electron's default picks the first certificate in the store, silently handing the
   // user's identity to any site that requests mutual TLS. Until there is a picker, send none.
   app.on('select-client-certificate', (event, _contents, url, _list, callback) => {
@@ -43,7 +54,7 @@ export function installSecurityHardening({ roleOf, log }: HardeningOptions): voi
 
     contents.on('will-frame-navigate', (details) => {
       try {
-        guardNavigation(contents, details, roleOf, log)
+        guardNavigation(contents, details, options)
       } catch (error) {
         details.preventDefault()
         log.error('navigation guard failed; navigation blocked', error)
@@ -62,8 +73,7 @@ export function installSecurityHardening({ roleOf, log }: HardeningOptions): voi
 function guardNavigation(
   contents: WebContents,
   details: ElectronEvent<WebContentsWillFrameNavigateEventParams>,
-  roleOf: HardeningOptions['roleOf'],
-  log: Logger,
+  { roleOf, log, onExternalNavigation }: HardeningOptions,
 ): void {
   const role = roleOf(contents.id)
   if (role === 'browser-ui') {
@@ -84,8 +94,8 @@ function guardNavigation(
 
   details.preventDefault()
   if (decision.action === 'external') {
-    // Confirmation UI for external protocols arrives in M3; until then they are refused.
-    log.info('external protocol navigation refused', { scheme: decision.url.split(':')[0] })
+    if (role === 'tab') onExternalNavigation(contents, decision.url, details.initiator?.url ?? '')
+    else log.info('external protocol navigation refused', { scheme: decision.url.split(':')[0] })
   } else {
     log.warn('blocked navigation', { url: urlForLog(details.url), reason: decision.reason, role })
   }

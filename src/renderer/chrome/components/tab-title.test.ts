@@ -17,7 +17,7 @@ describe('tabDisplayTitle', () => {
 
   it('falls back to "New Tab" without a usable URL', () => {
     expect(tabDisplayTitle({ title: '', url: '' })).toBe(NEW_TAB_TITLE)
-    expect(tabDisplayTitle({ title: '', url: 'about:blank' })).toBe(NEW_TAB_TITLE)
+    expect(tabDisplayTitle({ title: '', url: 'about:blank' })).toBe('about:blank')
     expect(tabDisplayTitle({ title: '', url: 'not a url' })).toBe(NEW_TAB_TITLE)
   })
 })

@@ -51,8 +51,18 @@ is a foundational constraint. These invariants apply to every change.
 - The browser UI can only open tabs on `isOpenableUrl()` targets: http(s),
   `about:blank` and known internal pages. It can never open `file:`, `javascript:`,
   `data:` or `dainamo://ui`.
-- External protocols (`mailto:`, `tel:`, app links) need user confirmation before
-  `shell.openExternal`, which only accepts allowlisted schemes.
+- External protocols need user confirmation before `shell.openExternal`.
+  - Only allowlisted schemes are accepted: `mailto:`, `tel:`, `sms:`, `facetime:`,
+    `zoommtg:` and `msteams:`.
+  - The confirmation is a prompt bar drawn by the browser UI outside the page, so pages
+    cannot spoof or click it.
+  - Only one request is pending per tab, with a cooldown after each answer.
+  - "Open" has a 750 ms activation delay against clickjacking.
+  - `window.open` to external schemes is denied.
+  - `src/main/navigation/external-apps.ts` is the only caller of `shell.openExternal`, and
+    it re-checks the allowlist.
+- Address-bar input goes through `classifyInput()` and `isOpenableUrl()` in the main
+  process. Typed `file:`, `javascript:`, `data:` and `dainamo://ui` input is refused.
 
 ### Favicons
 
@@ -74,6 +84,9 @@ as possible:
 
 ### TLS and certificates
 
+- Certificate errors are rejected (`certificate-error` → `callback(false)`, logged). The tab
+  shows an error panel with no option to proceed, as verified by e2e test against a
+  self-signed HTTPS fixture.
 - TLS client certificates are never sent automatically. `select-client-certificate`
   declines until a picker exists. Electron's default would silently send the first
   certificate in the store to any site that asks.

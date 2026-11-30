@@ -15,10 +15,11 @@ import { createLogger, initFileLogging } from './logging'
 import { installInternalRequestGate } from './protocols/internal-request-gate'
 import { registerInternalScheme, serveInternalProtocol } from './protocols/internal-protocol'
 import { BROWSER_UI_URL } from './protocols/internal-routes'
+import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
 import { applyPermissionPolicy } from './security/permissions'
 import { createFaviconLoader } from './tabs/favicon-loader'
-import type { TabManager } from './tabs/tab-manager'
+import { tabForContents, type TabManager } from './tabs/tab-manager'
 import { createMainWindow } from './windows/main-window'
 
 const log = createLogger('app')
@@ -36,7 +37,13 @@ if (!app.requestSingleInstanceLock()) {
 
 function start(): void {
   const registry = createContentsRegistry()
-  installSecurityHardening({ roleOf: registry.roleOf, log: createLogger('security') })
+  installSecurityHardening({
+    roleOf: registry.roleOf,
+    log: createLogger('security'),
+    onExternalNavigation: (contents, url, initiatorUrl) => {
+      tabForContents(contents.id)?.requestExternal(url, initiatorUrl)
+    },
+  })
   installShutdownSequence(log)
 
   app.on('window-all-closed', () => {
@@ -53,6 +60,7 @@ function start(): void {
       const securityLog = createLogger('security')
       applyPermissionPolicy(session.defaultSession, 'browser-ui', securityLog)
       applyPermissionPolicy(browsingSession(), 'web', securityLog)
+      applyUserAgent(browsingSession())
 
       const protocolOptions = {
         rendererDir: buildPaths.rendererDir,

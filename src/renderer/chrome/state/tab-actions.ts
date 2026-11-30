@@ -23,6 +23,24 @@ export function closeTab(tabId: TabId): void {
   bridge.tabs.close(tabId).catch(report('close', tabId))
 }
 
-export function reloadTab(tabId: TabId): void {
-  bridge.tabs.reload(tabId).catch(report('reload', tabId))
+export function reloadTab(tabId: TabId, options?: { readonly bypassCache?: boolean }): void {
+  bridge.tabs.reload(tabId, options).catch(report('reload', tabId))
+}
+
+export function stopTab(tabId: TabId): void {
+  bridge.tabs.stop(tabId).catch(report('stop', tabId))
+}
+
+export function goBack(tabId: TabId): void {
+  bridge.tabs.goBack(tabId).catch(report('goBack', tabId))
+}
+
+export function goForward(tabId: TabId): void {
+  bridge.tabs.goForward(tabId).catch(report('goForward', tabId))
+}
+
+export function resolveExternalRequest(tabId: TabId, requestId: number, allow: boolean): void {
+  bridge.tabs
+    .resolveExternalRequest(tabId, requestId, allow)
+    .catch(report(allow ? 'allow external request' : 'deny external request', tabId))
 }

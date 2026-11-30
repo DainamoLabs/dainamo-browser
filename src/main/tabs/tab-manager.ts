@@ -9,7 +9,9 @@ import {
 } from 'electron'
 import { NEW_TAB_URL, parseInternalUrl } from '@shared/internal-url'
 import type { ContentInsets, TabId, TabsSnapshot } from '@shared/ipc/contract'
+import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
 import { isOpenableUrl } from '@shared/security/openable-url'
+import { classifyInput } from '@shared/url/classify-input'
 import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
 import type { ContentsRegistry } from '../app/contents-registry'
 import { buildPaths } from '../app/paths'
@@ -19,7 +21,8 @@ import { secureWebPreferences } from '../security/web-preferences'
 import type { FaviconLoader } from './favicon-loader'
 import { computeViewBounds } from './layout'
 import { createPopupLimiter, WINDOW_POPUP_LIMITS } from './popup-limiter'
-import { Tab } from './tab'
+import { NavigationRefused } from './errors'
+import { Tab, type ExternalApps } from './tab'
 import { insertAt, insertionIndexForChild, moveTo, successorOf } from './tab-order'
 
 /** The window a TabManager lays its views out in. */
@@ -39,6 +42,11 @@ export interface TabManagerOptions {
   readonly onEmpty: () => void
   /** Window title suffix. */
   readonly appName: string
+  readonly externalApps: ExternalApps
+  /** The search template for address-bar searches. */
+  readonly searchTemplate: () => string
+  /** Moves keyboard focus to the browser UI's address bar. */
+  readonly focusAddressBar: () => void
   readonly coalesceMs?: number
 }
 
@@ -55,6 +63,13 @@ const WINDOW_BUDGET = 0
 
 /** Process-wide, so ids stay unique across windows (tabs will later move between them). */
 let nextTabId = 1
+
+/** Every open tab by webContents id, for app-wide hooks such as the navigation guard. */
+const tabsByContents = new Map<number, Tab>()
+
+export function tabForContents(contentsId: number): Tab | undefined {
+  return tabsByContents.get(contentsId)
+}
 
 /**
  * Owns the tabs of one window (docs/architecture.md, "Tabs"): one WebContentsView per tab,
@@ -123,7 +138,7 @@ export class TabManager {
         partition: BROWSING_PARTITION,
       }),
     })
-    const tab = this.adopt(view, { index: index ?? this.order.length, active, openerId })
+    const tab = this.adopt(view, { index: index ?? this.order.length, active, openerId, url })
     tab.load(url)
     return tab.id
   }
@@ -148,6 +163,7 @@ export class TabManager {
 
     this.order = this.order.filter((other) => other !== id)
     this.tabs.delete(id)
+    tabsByContents.delete(tab.contentsId)
     this.openers.delete(id)
     for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
     this.popupBudgetOf.delete(id)
@@ -158,12 +174,44 @@ export class TabManager {
     if (this.tabs.size === 0 && !this.disposed) this.options.onEmpty()
   }
 
-  reload(id: TabId): void {
+  reload(id: TabId, bypassCache = false): void {
+    this.tabs.get(id)?.reload(bypassCache)
+  }
+
+  goBack(id: TabId): void {
+    this.tabs.get(id)?.goBack()
+  }
+
+  goForward(id: TabId): void {
+    this.tabs.get(id)?.goForward()
+  }
+
+  stop(id: TabId): void {
+    this.tabs.get(id)?.stop()
+  }
+
+  resolveExternalRequest(id: TabId, requestId: number, allow: boolean): void {
+    this.tabs.get(id)?.resolveExternal(requestId, allow)
+  }
+
+  /**
+   * Navigates to address-bar input. Typed external links (mailto:, tel:, …) open directly:
+   * the user asked for them. Throws NavigationRefused for URLs a tab must not load.
+   */
+  navigate(id: TabId, input: string): void {
     const tab = this.tabs.get(id)
     if (tab === undefined) return
-    tab.reload()
-    // A crashed tab's view was hidden; show it again while the page reloads.
-    if (id === this.activeId) this.layout()
+    const target = classifyInput(input, this.options.searchTemplate())
+    if (target === null) return
+    if (target.kind === 'url' && isExternalSchemeUrl(target.url)) {
+      this.options.externalApps.open(target.url).catch((error: unknown) => {
+        this.options.log.warn('failed to open external app', { tabId: id, error })
+      })
+      return
+    }
+    if (!isOpenableUrl(target.url)) throw new NavigationRefused('this address cannot be opened')
+    tab.load(target.url)
+    if (id === this.activeId) tab.focus()
   }
 
   move(id: TabId, toIndex: number): void {
@@ -186,7 +234,10 @@ export class TabManager {
     this.options.window.off('enter-full-screen', this.onResize)
     this.options.window.off('leave-full-screen', this.onResize)
     if (!this.options.window.isDestroyed()) this.detach()
-    for (const tab of this.tabs.values()) tab.dispose()
+    for (const tab of this.tabs.values()) {
+      tabsByContents.delete(tab.contentsId)
+      tab.dispose()
+    }
     this.tabs.clear()
     this.openers.clear()
     this.order = []
@@ -195,7 +246,19 @@ export class TabManager {
 
   private adopt(
     view: WebContentsView,
-    { index, active, openerId }: { index: number; active: boolean; openerId: TabId | undefined },
+    {
+      index,
+      active,
+      openerId,
+      url,
+      isPopup = false,
+    }: {
+      index: number
+      active: boolean
+      openerId: TabId | undefined
+      url?: string
+      isPopup?: boolean
+    },
   ): Tab {
     const id = nextTabId++
     this.options.registry.register(view.webContents, 'tab')
@@ -203,6 +266,9 @@ export class TabManager {
       id,
       view,
       favicons: this.options.favicons,
+      externalApps: this.options.externalApps,
+      ...(url !== undefined && { initialUrl: url }),
+      isPopup,
       log: this.options.log,
       hooks: {
         onChange: (changed) => {
@@ -216,6 +282,7 @@ export class TabManager {
       if (this.tabs.has(id) && !this.disposed) this.close(id)
     })
     this.tabs.set(id, tab)
+    tabsByContents.set(tab.contentsId, tab)
     this.order = insertAt(this.order, id, index)
     const knownOpener = openerId !== undefined && this.tabs.has(openerId) ? openerId : undefined
     if (knownOpener !== undefined) this.openers.set(id, knownOpener)
@@ -230,7 +297,9 @@ export class TabManager {
   private setActive(id: TabId): void {
     this.activeId = id
     this.layout()
-    this.tabs.get(id)?.focus()
+    const tab = this.tabs.get(id)
+    if (tab?.wantsAddressBarFocus === true) this.options.focusAddressBar()
+    else tab?.focus()
     this.updateWindowTitle()
     this.schedulePublish()
   }
@@ -239,7 +308,7 @@ export class TabManager {
   private layout(): void {
     if (this.disposed || this.options.window.isDestroyed()) return
     const active = this.activeId === null ? undefined : this.tabs.get(this.activeId)
-    const wanted = active === undefined || active.isCrashed ? null : active
+    const wanted = active === undefined || active.hidesView ? null : active
 
     if (this.attachedId !== (wanted?.id ?? null)) {
       this.detach()
@@ -272,6 +341,9 @@ export class TabManager {
   private onWindowOpen(opener: Tab, details: HandlerDetails): WindowOpenHandlerResponse {
     const { url, disposition } = details
     const active = disposition !== 'background-tab'
+    // External schemes are never opened from window.open / target=_blank: the handler does
+    // not say which frame asked, so a cross-origin iframe could borrow the top page's origin
+    // in the prompt, and subframes may not launch external apps (navigation policy).
     const allowedTarget = url === 'about:blank' || /^https?:\/\//i.test(url)
     if (!allowedTarget || !isOpenableUrl(url)) {
       this.options.log.info('blocked popup target', { tabId: opener.id, url: urlForLog(url) })
@@ -319,6 +391,7 @@ export class TabManager {
             index: this.childIndex(opener.id),
             active,
             openerId: opener.id,
+            isPopup: true,
           })
           this.popupBudgetOf.set(tab.id, budget)
           return tab.contents
@@ -344,7 +417,7 @@ export class TabManager {
   private updateWindowTitle(): void {
     if (this.options.window.isDestroyed()) return
     const active = this.activeId === null ? undefined : this.tabs.get(this.activeId)
-    const title = active?.snapshot().title ?? ''
+    const title = active?.title ?? ''
     this.options.window.setTitle(
       title === '' ? this.options.appName : `${title} — ${this.options.appName}`,
     )

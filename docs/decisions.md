@@ -239,3 +239,47 @@ the inset layout.
 keeps running, and the Dock icon reopens a window.
 
 **Consequences:** "Reopen closed window" belongs with session restore (M7).
+
+---
+
+### D-016 — Address-bar hosts default to https:// with no automatic http:// fallback (2026-11-30)
+
+**Context:** Typed `example.com` needs a scheme. Chrome tries `https://` first and silently
+falls back to `http://` on failure, a fallback that weakens security.
+
+**Decision:**
+
+- Public `host.tld` input becomes `https://`.
+- Local hosts (localhost, IP literals, `.local`, single labels with a port) become
+  `http://`.
+- A failed https load shows the error panel. The user can type `http://` explicitly.
+- Bare `word.word` input is treated as a host (no public-suffix list), and the address-bar
+  hint shows "Go to …" before Enter is pressed.
+
+**Consequences:**
+
+- http-only sites need an explicit `http://`.
+- Inputs like `node.js` navigate instead of searching. Typing a space or a leading `?`
+  forces a search.
+
+---
+
+### D-017 — External-app confirmation is a browser-UI prompt bar (2026-11-30)
+
+**Context:** Pages may link to `mailto:`, `tel:` and similar schemes. Opening them must need
+user consent, and a page must not be able to spoof or flood the prompt. Native message
+boxes are modal per window and can't be tested in e2e.
+
+**Decision:**
+
+- The tab records the request (`TabState.externalRequest`), and the browser UI shows a
+  prompt bar between the toolbar and the content area.
+- The URL itself stays in the main process; the UI sees only the scheme, the app name and
+  the requesting origin.
+- One pending request per tab, a 3 s cooldown after either answer, and the request is
+  dropped when the page navigates.
+- "Open" ignores activation for 750 ms after the prompt appears or the window's focus
+  changes, and ignores clicks whose press began earlier. This defends against
+  clickjacking, which the independent M3 review demonstrated.
+
+**Consequences:** The same prompt-bar pattern is reused for permission prompts in M9.

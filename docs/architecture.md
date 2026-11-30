@@ -199,16 +199,60 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
 
 ### Navigation and input
 
-- `shared/url/classify-input.ts` is a pure, tested function. It maps address-bar text to
-  `{ kind: "url" | "search", url }`. Inputs it treats as URLs include: an explicit scheme,
-  `localhost[:port]`, IPv4/IPv6 addresses, and `host.tld` with no spaces. Everything else
-  becomes a search using the configured engine template (`https://…?q=%s`).
-- The new-tab input has an **explicit mode**: _Web_ (navigate or search) or _Ask AI_. It
-  shows an inline hint of what Enter will do ("Go to github.com", "Search DuckDuckGo",
-  "Ask Dainamo"), so behavior is never guessed silently. In Phase 1, _Ask AI_ opens the
-  sidebar placeholder.
-- Load failures and TLS errors set `TabState.error` (aborted loads, `-3`, are ignored).
-  The UI shows an error panel with a retry button. Certificate errors are **never** bypassed.
+- **`shared/url/classify-input.ts`** is a pure, tested function. It maps address-bar text to
+  `{ kind: 'url' | 'search', url }`:
+  - **URLs:** an explicit known scheme, `localhost[:port]`, IPv4/IPv6 addresses, a
+    single-label host with a port, and `host.tld` without spaces.
+    - Public hosts default to `https://`; local ones (localhost, IPs, `.local`, single
+      labels) to `http://`. There is no automatic `http://` fallback (D-016).
+  - **Searches:** everything else, and anything starting with `?`. They use the configured
+    engine template (`https://…?q=%s`, `shared/search-engines.ts`). DuckDuckGo is the
+    default; Google, Bing, Brave and a custom template are available. M6 adds the setting.
+- **Navigating from the address bar:**
+  - The browser UI sends the raw text (`tabs:navigate`), and the main process classifies it.
+  - Only `isOpenableUrl()` targets load. Typed `file:`, `javascript:`, `data:` or
+    `dainamo://ui` input is refused, and the UI says so.
+  - A typed external link (`mailto:` etc.) opens directly, since the user asked for it.
+- **Address-bar hint:** the address bar shows an inline hint of what Enter will do ("Go to
+  example.com", "Search DuckDuckGo"), so the heuristic is never applied silently.
+- **New-tab input (M5):** it will have an explicit _Web_ / _Ask AI_ mode. In Phase 1, _Ask AI_
+  opens the sidebar placeholder.
+- **Focus:** activating a new-tab page focuses the address bar (`browser:focus-address-bar`).
+  Other tabs focus the page.
+- **Load failures and TLS errors:**
+  - A main-frame navigation that fails before committing (`did-fail-provisional-load`)
+    sets `TabState.error`; aborted loads (`-3`) are ignored.
+  - A page that committed and then failed, such as one with a truncated body, stays visible.
+  - The error clears only when another document commits (`did-navigate`). A navigation away
+    that never commits (stopped, 204, download) leaves the panel up, so the blank error
+    document is never shown under the failed URL's indicator.
+  - Error kinds include separate `certificate` and `tls` kinds (protocol, cipher and
+    client-certificate failures).
+  - The tab's view is detached, and the UI shows an error panel (`describeLoadError()`)
+    with "Try again" and "Go back".
+  - Chromium still commits an error entry, so back/forward revisit the failure.
+  - Certificate errors are **never** bypassed, and the panel offers no way to proceed.
+- **External apps:**
+  - A tab's page navigating to an allowlisted external scheme (or opening one in a new
+    window) sets `TabState.externalRequest`.
+  - The browser UI shows a prompt bar above the content area (never over the page). Only
+    the user's "Open" reaches `shell.openExternal`, which re-checks the allowlist.
+  - Only one request is pending at a time, and after either answer new requests are ignored
+    for 3 s. Navigating away drops the request (D-017).
+  - "Open" ignores activation for 750 ms after a prompt appears and after the window's focus
+    changes. A click only counts if the press started after that, because a page can raise
+    the prompt right under a click it solicited.
+  - `window.open` / `target=_blank` to an external scheme is denied outright. Electron does
+    not say which frame asked, and subframes may not launch apps.
+- **Address bar display:**
+  - It shows the last committed URL (`getURL()`). Pending URLs are never shown, so slow or
+    never-committing navigations cannot spoof it.
+  - Popups show `about:blank` until their first commit, so a page-written popup never looks
+    like a new tab.
+  - Long hosts are cut from the left, keeping their registrable end visible.
+- **User agent:** the user agent is Chrome's reduced UA string for the platform and Chromium
+  major version, with no `Electron/` or app token. It is set on `app.userAgentFallback` and
+  the browsing session. User-Agent Client Hints are Electron's and are not changed.
 
 ### Sessions and storage partitioning
 

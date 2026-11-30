@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { evaluateNavigation, evaluateRedirect } from './navigation-policy'
+import { evaluateNavigation, evaluateRedirect, isExternalSchemeUrl } from './navigation-policy'
 
 const web = 'https://example.com/page'
 const internal = 'dainamo://newtab/'
@@ -83,5 +83,16 @@ describe('evaluateRedirect', () => {
     expect(evaluateRedirect('file:///etc/passwd').action).toBe('deny')
     expect(evaluateRedirect('data:text/html,x').action).toBe('deny')
     expect(evaluateRedirect('garbage').action).toBe('deny')
+  })
+})
+
+describe('isExternalSchemeUrl', () => {
+  it('accepts only allowlisted external schemes', () => {
+    expect(isExternalSchemeUrl('mailto:a@b.example')).toBe(true)
+    expect(isExternalSchemeUrl('tel:+123')).toBe(true)
+    expect(isExternalSchemeUrl('https://example.com')).toBe(false)
+    expect(isExternalSchemeUrl('file:///x')).toBe(false)
+    expect(isExternalSchemeUrl('steam://run/1')).toBe(false)
+    expect(isExternalSchemeUrl('nonsense')).toBe(false)
   })
 })

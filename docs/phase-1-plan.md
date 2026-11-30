@@ -184,6 +184,56 @@ Limitations:
 - **Also validate (carried over from M2):** an e2e test that a popup loses its
   `window.opener` once its opener tab navigates to a `dainamo://` page (COOP).
 
+**Status: done (2026-11-30).** Verified results:
+
+- **Checks:** `npm run check` passes (358 unit tests), and `npm run test:e2e` passes (44
+  tests: 4 smoke, 12 security, 13 tabs, 15 navigation; three consecutive green runs).
+- **`classifyInput`** is covered by 50 unit cases, including `localhost:3000`, `[::1]:8080`,
+  `foo.local`, `what is 2+2`, `1.5`, `user@example.com`, forced `?` searches and explicit
+  schemes. Search-engine presets and custom templates are validated.
+- **Navigation e2e coverage**, all against local fixture servers:
+  - typing an address, link navigation, back and forward with button states
+  - the address-bar hint ("Search DuckDuckGo"), and Escape reverting
+  - typed `file:`, `javascript:` and `dainamo://ui` refused
+  - internal pages opened from the address bar
+  - Reload turning into Stop while loading
+  - the error panel for refused connections, with the view detached and retry/back
+  - certificate errors from a self-signed HTTPS fixture: no page content served, no proceed
+    option
+  - the error panel staying up when a navigation away never commits
+  - a page that fails after rendering staying visible
+  - the external-app prompt: deny, cooldown, ignored immediate click, then allow (with
+    `shell.openExternal` stubbed)
+  - `window.open('tel:')` denied
+  - page-written popups showing `about:blank`
+  - the Chrome UA in `navigator.userAgent` and the request header
+  - a new tab focusing the address bar
+  - **COOP carry-over from M2:** a popup loses `window.opener` once its opener navigates to
+    `dainamo://settings`
+- **Mutation-checked:** the clickjacking guard and the commit-based error clearing (each
+  test fails when its fix is removed).
+- **Visual check** on macOS: toolbar, "Not secure" chip, search hint, external-app bar and
+  error panel. Dev mode works with HMR.
+- **Independent review (sub-agent).** It found no way to bypass certificate errors, the
+  scheme allowlist or the classifier. Fixed:
+  - clickjacking of the external-app prompt
+  - a padlock showing over a rejected certificate after a stopped navigation
+  - iframe `window.open` external-scheme requests credited to the top-level origin
+  - committed pages hidden by a late body error
+  - TLS protocol errors described as certificate errors
+  - long-host truncation hiding the registrable domain
+  - `about:blank` popups looking like new tabs
+  - lint boundaries tightened (all Node built-ins; shared/core and preload cross-imports)
+
+Limitations:
+
+- **No http:// fallback** for typed hosts (D-016).
+- **The padlock is scheme-based.** Passive mixed content still shows a lock.
+- **User-Agent Client Hints** report `Chromium` without a `Google Chrome` brand.
+- **External apps:** `getApplicationNameForProtocol` and `openExternal` are verified on
+  macOS only.
+- **Windows and Linux** are not verified.
+
 ### M4 — Storage
 
 - `node:sqlite` connection, migration runner, settings repository with a zod schema and

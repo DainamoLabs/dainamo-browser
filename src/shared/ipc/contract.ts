@@ -40,6 +40,19 @@ export const tabStateSchema = z.object({
   canGoForward: z.boolean(),
   isCrashed: z.boolean(),
   isAudible: z.boolean(),
+  /** The last main-frame load failed (net error code); the UI shows the error panel. */
+  error: z.object({ code: z.number().int(), url: z.string() }).nullable(),
+  /** A page asked to open an external app (mailto:, tel:, …); the UI asks the user. */
+  externalRequest: z
+    .object({
+      id: z.number().int().positive(),
+      scheme: z.string(),
+      /** The OS app registered for the scheme, when the platform can tell. */
+      appName: z.string().nullable(),
+      /** Origin of the page that asked. */
+      origin: z.string(),
+    })
+    .nullable(),
 })
 
 export const tabsSnapshotSchema = z.object({
@@ -55,6 +68,12 @@ export const contentInsetsSchema = z.strictObject({
   right: inset,
   bottom: inset,
   left: inset,
+})
+
+export const searchEngineInfoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  template: z.string(),
 })
 
 const noRequest = z.undefined()
@@ -91,7 +110,34 @@ export const invokeContract = {
   },
   'tabs:activate': { request: tabRequest, response: noResponse, access: { chrome: true } },
   'tabs:close': { request: tabRequest, response: noResponse, access: { chrome: true } },
-  'tabs:reload': { request: tabRequest, response: noResponse, access: { chrome: true } },
+  'tabs:reload': {
+    request: z.strictObject({ tabId: tabIdSchema, bypassCache: z.boolean().optional() }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Navigates to address-bar input: a URL or a search, classified by the main process. */
+  'tabs:navigate': {
+    request: z.strictObject({ tabId: tabIdSchema, input: z.string().min(1).max(8192) }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  'tabs:go-back': { request: tabRequest, response: noResponse, access: { chrome: true } },
+  'tabs:go-forward': { request: tabRequest, response: noResponse, access: { chrome: true } },
+  'tabs:stop': { request: tabRequest, response: noResponse, access: { chrome: true } },
+  'tabs:resolve-external-request': {
+    request: z.strictObject({
+      tabId: tabIdSchema,
+      requestId: z.number().int().positive(),
+      allow: z.boolean(),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  'search:get-engine': {
+    request: noRequest,
+    response: searchEngineInfoSchema,
+    access: { chrome: true },
+  },
   'tabs:move': {
     request: z.strictObject({ tabId: tabIdSchema, toIndex: z.number().int().min(0) }),
     response: noResponse,
@@ -111,6 +157,11 @@ export const eventContract = {
   },
   'tabs:state-changed': {
     payload: tabsSnapshotSchema,
+    access: { chrome: true },
+  },
+  /** The browser UI should focus and select the address bar (e.g. a new tab opened). */
+  'browser:focus-address-bar': {
+    payload: z.strictObject({}),
     access: { chrome: true },
   },
 } as const satisfies Record<string, EventSpec>
@@ -140,3 +191,6 @@ export type TabId = z.output<typeof tabIdSchema>
 export type TabState = z.output<typeof tabStateSchema>
 export type TabsSnapshot = z.output<typeof tabsSnapshotSchema>
 export type ContentInsets = z.output<typeof contentInsetsSchema>
+export type SearchEngineInfo = z.output<typeof searchEngineInfoSchema>
+export type TabLoadError = NonNullable<TabState['error']>
+export type ExternalRequest = NonNullable<TabState['externalRequest']>

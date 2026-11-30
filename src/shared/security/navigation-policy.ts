@@ -38,6 +38,12 @@ const FORBIDDEN_SCHEMES = new Set([
 /** Schemes we may hand to the OS (after confirmation, M3). Everything else is denied. */
 const EXTERNAL_SCHEMES = new Set(['mailto:', 'tel:', 'sms:', 'facetime:', 'zoommtg:', 'msteams:'])
 
+/** Whether `url` uses a scheme the OS may handle after user confirmation. */
+export function isExternalSchemeUrl(url: string): boolean {
+  const scheme = schemeOf(url)
+  return scheme !== null && EXTERNAL_SCHEMES.has(scheme)
+}
+
 const allow: NavigationDecision = { action: 'allow' }
 const deny = (reason: string): NavigationDecision => ({ action: 'deny', reason })
 

@@ -9,6 +9,8 @@ import type { IpcRouter } from '../ipc/router'
 import type { Logger } from '../logging'
 import { BROWSER_UI_URL } from '../protocols/internal-routes'
 import { secureWebPreferences } from '../security/web-preferences'
+import { externalApps } from '../navigation/external-apps'
+import { currentSearchEngine } from '../navigation/search-engine'
 import type { FaviconLoader } from '../tabs/favicon-loader'
 import { TabManager } from '../tabs/tab-manager'
 
@@ -83,6 +85,13 @@ export function createMainWindow({
     favicons,
     log,
     appName: app.getName(),
+    externalApps,
+    searchTemplate: () => currentSearchEngine().template,
+    focusAddressBar: () => {
+      if (win.isDestroyed()) return
+      win.webContents.focus()
+      router.emit(win.webContents, { kind: 'chrome' }, 'browser:focus-address-bar', {})
+    },
     publish: (snapshot) => {
       if (!win.isDestroyed()) {
         router.emit(win.webContents, { kind: 'chrome' }, 'tabs:state-changed', snapshot)

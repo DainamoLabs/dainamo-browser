@@ -4,18 +4,10 @@ import tseslint from 'typescript-eslint'
 import reactHooks from 'eslint-plugin-react-hooks'
 import globals from 'globals'
 import type { Linter } from 'eslint'
+import { builtinModules } from 'node:module'
 
-const nodeBuiltins = [
-  'node:*',
-  'fs',
-  'path',
-  'os',
-  'child_process',
-  'crypto',
-  'url',
-  'http',
-  'https',
-]
+/** Every Node built-in (fs, events, stream, …), with and without the node: prefix. */
+const nodeBuiltins = ['node:*', ...builtinModules.filter((name) => !name.startsWith('_'))]
 
 const baseSyntaxRules = [
   { selector: 'ExportDefaultDeclaration', message: 'Use named exports (AGENTS.md).' },
@@ -25,10 +17,27 @@ const baseSyntaxRules = [
   },
 ]
 
-/** Import-boundary rules: see AGENTS.md "Architecture rules". */
-const restrict = (groups: string[], message: string): Linter.RulesRecord => ({
-  'no-restricted-imports': ['error', { patterns: [{ group: groups, message }] }],
-})
+/**
+ * Import-boundary rules: see AGENTS.md "Architecture rules". Plain module names are
+ * matched exactly (plus their subpaths): gitignore-style patterns such as 'url' would also
+ * match any path segment, e.g. '@shared/url/classify-input'.
+ */
+const restrict = (modules: string[], message: string): Linter.RulesRecord => {
+  const exact = modules.filter((name) => !name.includes('*'))
+  const wildcards = modules.filter((name) => name.includes('*'))
+  return {
+    'no-restricted-imports': [
+      'error',
+      {
+        paths: exact.map((name) => ({ name, message })),
+        // The schema rejects duplicates (e.g. 'electron' and 'electron/*').
+        patterns: [
+          { group: [...new Set([...wildcards, ...exact.map((name) => `${name}/*`)])], message },
+        ],
+      },
+    ],
+  }
+}
 
 export default defineConfig(
   {
@@ -74,7 +83,16 @@ export default defineConfig(
     files: ['src/shared/**/*.ts', 'src/core/**/*.ts'],
     rules: {
       ...restrict(
-        ['electron', 'electron/*', 'react', 'react-dom', ...nodeBuiltins],
+        [
+          'electron',
+          'electron/*',
+          'react',
+          'react-dom',
+          ...nodeBuiltins,
+          '**/main/**',
+          '**/preload/**',
+          '**/renderer/**',
+        ],
         'src/shared and src/core must stay free of Electron, Node and UI dependencies.',
       ),
       'no-restricted-globals': [
@@ -113,7 +131,7 @@ export default defineConfig(
   {
     files: ['src/preload/**/*.ts'],
     rules: restrict(
-      [...nodeBuiltins, '**/main/**', '**/renderer/**'],
+      [...nodeBuiltins, 'react', 'react-dom', '**/main/**', '**/renderer/**'],
       'Sandboxed preloads cannot use Node modules and must not import main or renderer code.',
     ),
   },

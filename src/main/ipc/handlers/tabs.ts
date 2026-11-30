@@ -1,4 +1,6 @@
 import { isOpenableUrl } from '@shared/security/openable-url'
+import { currentSearchEngine } from '../../navigation/search-engine'
+import { NavigationRefused } from '../../tabs/errors'
 import type { TabManager } from '../../tabs/tab-manager'
 import { IpcRejection, type IpcRouter } from '../router'
 
@@ -35,8 +37,34 @@ export function registerTabHandlers(router: IpcRouter, lookup: TabManagerLookup)
   router.handle('tabs:close', ({ tabId }, { senderId }) => {
     managerFor(senderId).close(tabId)
   })
-  router.handle('tabs:reload', ({ tabId }, { senderId }) => {
-    managerFor(senderId).reload(tabId)
+  router.handle('tabs:reload', ({ tabId, bypassCache }, { senderId }) => {
+    managerFor(senderId).reload(tabId, bypassCache)
+  })
+  router.handle('tabs:navigate', ({ tabId, input }, { senderId }) => {
+    try {
+      managerFor(senderId).navigate(tabId, input)
+    } catch (error) {
+      if (error instanceof NavigationRefused) {
+        throw new IpcRejection('invalid-request', 'this address cannot be opened')
+      }
+      throw error
+    }
+  })
+  router.handle('tabs:go-back', ({ tabId }, { senderId }) => {
+    managerFor(senderId).goBack(tabId)
+  })
+  router.handle('tabs:go-forward', ({ tabId }, { senderId }) => {
+    managerFor(senderId).goForward(tabId)
+  })
+  router.handle('tabs:stop', ({ tabId }, { senderId }) => {
+    managerFor(senderId).stop(tabId)
+  })
+  router.handle('tabs:resolve-external-request', ({ tabId, requestId, allow }, { senderId }) => {
+    managerFor(senderId).resolveExternalRequest(tabId, requestId, allow)
+  })
+  router.handle('search:get-engine', () => {
+    const { id, name, template } = currentSearchEngine()
+    return { id, name, template }
   })
   router.handle('tabs:move', ({ tabId, toIndex }, { senderId }) => {
     managerFor(senderId).move(tabId, toIndex)

@@ -23,10 +23,26 @@ const bridge: ChromeBridge = Object.freeze({
       invoke('tabs:create', options === undefined ? undefined : { ...options }),
     activate: (tabId: number) => invoke('tabs:activate', { tabId }),
     close: (tabId: number) => invoke('tabs:close', { tabId }),
-    reload: (tabId: number) => invoke('tabs:reload', { tabId }),
+    reload: (tabId: number, options?: { readonly bypassCache?: boolean }) =>
+      invoke('tabs:reload', { tabId, ...(options?.bypassCache === true && { bypassCache: true }) }),
+    navigate: (tabId: number, input: string) => invoke('tabs:navigate', { tabId, input }),
+    goBack: (tabId: number) => invoke('tabs:go-back', { tabId }),
+    goForward: (tabId: number) => invoke('tabs:go-forward', { tabId }),
+    stop: (tabId: number) => invoke('tabs:stop', { tabId }),
+    resolveExternalRequest: (tabId: number, requestId: number, allow: boolean) =>
+      invoke('tabs:resolve-external-request', { tabId, requestId, allow }),
     move: (tabId: number, toIndex: number) => invoke('tabs:move', { tabId, toIndex }),
     onStateChanged: (listener: Parameters<ChromeBridge['tabs']['onStateChanged']>[0]) =>
       subscribe('tabs:state-changed', listener),
+  }),
+  search: Object.freeze({
+    getEngine: () => invoke('search:get-engine'),
+  }),
+  browser: Object.freeze({
+    onFocusAddressBar: (listener: () => void) =>
+      subscribe('browser:focus-address-bar', () => {
+        listener()
+      }),
   }),
   layout: Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>

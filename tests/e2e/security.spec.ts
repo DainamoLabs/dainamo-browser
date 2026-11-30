@@ -35,7 +35,7 @@ test.describe('browser UI renderer', () => {
       require: 'undefined',
       process: 'undefined',
       bridgeFrozen: true,
-      bridgeKeys: ['app', 'layout', 'platform', 'tabs', 'versions', 'window'],
+      bridgeKeys: ['app', 'browser', 'layout', 'platform', 'search', 'tabs', 'versions', 'window'],
     })
   })
 
