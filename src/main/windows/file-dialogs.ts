@@ -51,3 +51,22 @@ export async function chooseDirectory(
   if (result.canceled) return null
   return result.filePaths[0] ?? null
 }
+
+/** Where to save a download ("Ask where to save each file"). */
+export async function chooseSavePath(
+  uiContentsId: number,
+  defaultPath: string,
+): Promise<string | null | undefined> {
+  const parent = windowOf(uiContentsId)
+  if (parent === undefined) return undefined
+  const result = await dialogs.run(parent.id, () =>
+    dialog.showSaveDialog(parent, {
+      title: 'Save download',
+      buttonLabel: 'Save',
+      defaultPath,
+      properties: ['createDirectory'],
+    }),
+  )
+  if (result.canceled || result.filePath === '') return null
+  return result.filePath
+}

@@ -3,6 +3,7 @@ import settings from './001_settings.sql?raw'
 import favicons from './002_favicons.sql?raw'
 import historyBookmarks from './003_history_bookmarks.sql?raw'
 import shortcuts from './004_shortcuts.sql?raw'
+import sessionDownloads from './005_session_downloads.sql?raw'
 
 /**
  * Every schema migration, in order. Append only: a released migration is never edited,
@@ -14,4 +15,5 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 2, name: 'favicons', sql: favicons },
   { version: 3, name: 'history_bookmarks', sql: historyBookmarks },
   { version: 4, name: 'shortcuts', sql: shortcuts },
+  { version: 5, name: 'session_downloads', sql: sessionDownloads },
 ]

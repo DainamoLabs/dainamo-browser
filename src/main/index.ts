@@ -1,15 +1,32 @@
-import { app, BrowserWindow, dialog, ipcMain, session, webContents } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  session,
+  shell,
+  webContents,
+  type DownloadItem,
+  type Event as ElectronEvent,
+  type WebContents,
+} from 'electron'
+import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { internalUrl } from '@shared/internal-url'
 import { resolveSearchEngine } from '@shared/settings/schema'
 import { originOf } from '@shared/url-origin'
-import { createBrowserCommands } from './app/browser-commands'
+import { createBrowserCommands, type WindowContent } from './app/browser-commands'
 import { createContentsRegistry } from './app/contents-registry'
 import { installApplicationMenu } from './app/menu'
 import { installShutdownSequence, onShutdown } from './app/lifecycle'
 import { buildPaths, devServerOrigin } from './app/paths'
 import { browsingSession } from './app/sessions'
 import { registerAppHandlers } from './ipc/handlers/app'
+import { createDownloadManager, discardInterruptedDownloads } from './downloads/download-manager'
+import { createDownloadMarker } from './downloads/mark-downloaded'
+import { installDownloadEvents } from './ipc/download-events'
 import { registerBookmarkHandlers } from './ipc/handlers/bookmarks'
+import { registerDownloadHandlers } from './ipc/handlers/downloads'
 import { registerHistoryHandlers } from './ipc/handlers/history'
 import { registerNewTabHandlers } from './ipc/handlers/new-tab'
 import { registerPageHandlers } from './ipc/handlers/pages'
@@ -28,12 +45,14 @@ import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
 import { applyPermissionPolicy } from './security/permissions'
 import { createBrowsingDataCleaner } from './services/browsing-data'
+import { createSessionService } from './services/session'
 import { createWallpaperStore } from './services/wallpaper'
 import { DatabaseTooNewError } from './storage/migrate'
 import { openProfileStorage, type ProfileStorage } from './storage/profile'
+import { createClosedTabStack } from './tabs/closed-tabs'
 import { createFaviconLoader } from './tabs/favicon-loader'
 import { tabForContents, tabManagerForContents, type TabManager } from './tabs/tab-manager'
-import { chooseDirectory, chooseImageFile } from './windows/file-dialogs'
+import { chooseDirectory, chooseImageFile, chooseSavePath } from './windows/file-dialogs'
 import { createMainWindow } from './windows/main-window'
 
 const log = createLogger('app')
@@ -117,7 +136,36 @@ function start(): void {
       }
       const searchEngine = () => resolveSearchEngine(storage.settings.get('search.engine'))
       registerTabHandlers(router, (id) => tabManagers.get(id), searchEngine)
-      registerHistoryHandlers(router, storage.history)
+
+      // Session restore and reopen closed tab (docs/architecture.md, "Session restore").
+      const closedTabs = createClosedTabStack()
+      const sessions = createSessionService({
+        repository: storage.session,
+        settings: storage.settings,
+        collect: () =>
+          [...tabManagers.values()].flatMap((manager) => manager.sessionWindow() ?? []),
+        log: createLogger('session'),
+      })
+      // Saved before windows start closing; quitting then tears them down without saving.
+      const saveBeforeQuit = () => {
+        void sessions.freeze()
+      }
+      app.on('before-quit', saveBeforeQuit)
+      onShutdown('session', () => {
+        app.off('before-quit', saveBeforeQuit)
+        sessions.dispose()
+      })
+      // Pages deleted from history leave back/forward lists and closed tabs too, and the saved
+      // session is rewritten at once so they do not stay on disk (D-029).
+      const history = storage.history
+      const stopForgettingTabs = history.onRemoved((removed) => {
+        closedTabs.forget(removed)
+        for (const manager of tabManagers.values()) manager.forgetHistory(removed)
+        void sessions.flush()
+      })
+      onShutdown('session:history', stopForgettingTabs)
+
+      registerHistoryHandlers(router, history)
       registerBookmarkHandlers(router, storage.bookmarks, (uiId, tabId) =>
         tabManagers.get(uiId)?.pageOf(tabId),
       )
@@ -146,7 +194,7 @@ function start(): void {
         },
         clearBrowsingData: createBrowsingDataCleaner({
           session: browsingSession,
-          history: storage.history,
+          history,
           log: createLogger('browsing-data'),
         }),
       })
@@ -160,13 +208,73 @@ function start(): void {
           log: createLogger('settings'),
         }),
       )
+      // Downloads (docs/architecture.md, "Downloads"). Files waiting for "ask where to save"
+      // live in the profile; any left by a crash are deleted.
+      const pendingDownloads = join(app.getPath('userData'), 'profile', 'downloads-pending')
+      await rm(pendingDownloads, { recursive: true, force: true })
+      await mkdir(pendingDownloads, { recursive: true })
+      const downloadsLog = createLogger('downloads')
+      // Downloads cut off by a crash left partial files next to their final names.
+      await discardInterruptedDownloads(storage.interruptedDownloads, downloadsLog)
+      const downloads = createDownloadManager({
+        repository: storage.downloads,
+        directory: () => storage.settings.get('downloads.directory') ?? app.getPath('downloads'),
+        askWhereToSave: () => storage.settings.get('downloads.askWhereToSave'),
+        pendingDirectory: pendingDownloads,
+        chooseSavePath: async (contentsId, defaultPath) => {
+          const uiId = contentsId === undefined ? undefined : windowUiOf(contentsId)
+          return uiId === undefined ? undefined : chooseSavePath(uiId, defaultPath)
+        },
+        windowOf: (contentsId) => (contentsId === undefined ? undefined : windowUiOf(contentsId)),
+        // Only tabs download, within their budget (D-028).
+        allowDownload: (contentsId) =>
+          contentsId !== undefined && (tabForContents(contentsId)?.downloadBudget.take() ?? false),
+        markDownloaded: createDownloadMarker({ platform: process.platform, agent: app.getName() }),
+        showItemInFolder: (path) => {
+          shell.showItemInFolder(path)
+        },
+        log: downloadsLog,
+      })
+      const onWillDownload = (
+        event: ElectronEvent,
+        item: DownloadItem,
+        contents: WebContents | undefined,
+      ) => {
+        // Refused downloads are cancelled before Chromium writes anything.
+        if (!downloads.handle(item, contents?.id)) event.preventDefault()
+      }
+      browsingSession().on('will-download', onWillDownload)
+      onShutdown('downloads', () => {
+        browsingSession().off('will-download', onWillDownload)
+        return downloads.dispose()
+      })
+      registerDownloadHandlers(router, {
+        downloads,
+        showPage: (uiId) => {
+          const manager = tabManagers.get(uiId)
+          if (manager === undefined || manager.activateInternalPage('downloads')) return
+          manager.create({ url: internalUrl('downloads') })
+        },
+      })
+      onShutdown(
+        'download-events',
+        installDownloadEvents({
+          downloads,
+          router,
+          allContents: () => webContents.getAllWebContents(),
+          resolveSurface,
+          log: createLogger('downloads'),
+        }),
+      )
+
       installApplicationMenu(
         createBrowserCommands({
           router,
           tabManagers,
           log: createLogger('commands'),
-          openWindow: (url) => {
-            openWindow(url)
+          closedTabs,
+          openWindow: (content) => {
+            openWindow(content)
           },
         }),
       )
@@ -178,8 +286,9 @@ function start(): void {
         router.dispose()
       })
 
-      const openWindow = (initialUrl?: string) =>
-        createMainWindow({
+      const openWindow = (content?: WindowContent) => {
+        sessions.resume()
+        return createMainWindow({
           registry,
           router,
           log: createLogger('window'),
@@ -189,8 +298,20 @@ function start(): void {
           tabManagers,
           history: storage.history,
           bookmarks: storage.bookmarks,
-          ...(initialUrl !== undefined && { initialUrl }),
+          ...(content !== undefined && { content }),
+          onTabsChanged: () => {
+            sessions.schedule()
+          },
+          onClosing: (isLast) => {
+            // The last window's tabs are the session to restore (quitting on Windows and
+            // Linux, or before Cmd+Q on macOS); its teardown must not save over them.
+            if (isLast) void sessions.freeze()
+          },
+          onTabClosed: (closed) => {
+            closedTabs.push(closed)
+          },
         })
+      }
 
       app.on('second-instance', () => {
         const [win] = BrowserWindow.getAllWindows()
@@ -205,7 +326,10 @@ function start(): void {
         if (BrowserWindow.getAllWindows().length === 0) openWindow()
       })
 
-      openWindow()
+      const restored = await sessions.restorable()
+      if (restored.length === 0) openWindow()
+      for (const saved of restored) openWindow({ session: saved })
+      if (restored.length > 0) log.info('restored the session', { windows: restored.length })
     })
     .catch((error: unknown) => {
       log.error('startup failed', error)

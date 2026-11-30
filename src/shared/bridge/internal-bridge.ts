@@ -2,7 +2,9 @@ import type {
   AppInfo,
   Bookmark,
   ClearBrowsingDataRequest,
+  Download,
   DownloadDirectoryOutcome,
+  DownloadEvent,
   HistoryCursor,
   HistoryPage,
   NewTabPreferenceKey,
@@ -11,6 +13,7 @@ import type {
   PageSettableSettingKey,
   SearchEngineInfo,
   Shortcut,
+  ShowInFolderOutcome,
   WallpaperOutcome,
 } from '../ipc/contract'
 import type { HistoryClearRange } from '../history'
@@ -20,7 +23,8 @@ import type { SettingKey, Settings } from '../settings/schema'
  * The API exposed as `window.dainamo` on dainamo:// pages only. Which methods actually work
  * depends on the page: the main process checks the calling page's host for every channel
  * (history only for dainamo://history, bookmarks only for dainamo://bookmarks, new tab and
- * shortcuts only for dainamo://newtab, settings only for dainamo://settings).
+ * shortcuts only for dainamo://newtab, settings only for dainamo://settings, downloads only
+ * for dainamo://downloads).
  */
 export interface InternalBridge {
   readonly app: {
@@ -92,5 +96,20 @@ export interface InternalBridge {
     clearBrowsingData(request: ClearBrowsingDataRequest): Promise<void>
     /** Settings changed anywhere. Returns an unsubscribe function. */
     onChanged(listener: (settings: Settings) => void): () => void
+  }
+  /** dainamo://downloads only. Downloads are named by id; a page never sends a path. */
+  readonly downloads: {
+    list(): Promise<Download[]>
+    cancel(id: number): Promise<void>
+    pause(id: number): Promise<void>
+    resume(id: number): Promise<void>
+    /** Shows a completed download in the OS file manager; `missing` if the file is gone. */
+    showInFolder(id: number): Promise<ShowInFolderOutcome>
+    /** Removes a finished download from the list (the file stays). */
+    remove(id: number): Promise<void>
+    /** Removes every finished download from the list. */
+    clear(): Promise<void>
+    /** A download changed or the list was edited. Returns an unsubscribe function. */
+    onChanged(listener: (event: DownloadEvent) => void): () => void
   }
 }

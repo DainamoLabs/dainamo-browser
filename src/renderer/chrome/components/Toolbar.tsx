@@ -4,10 +4,14 @@ import { IconButton } from '../../ui/components/IconButton'
 import { goBack, goForward, reloadTab, stopTab } from '../state/tab-actions'
 import { selectActiveTab, useTabs } from '../state/tabs'
 import { AddressBar } from './AddressBar'
+import { DownloadsButton } from './DownloadsButton'
 
 const ICON = { size: 16, strokeWidth: 1.75, 'aria-hidden': true } as const
 
-/** Navigation row under the title bar: back, forward, reload/stop and the address bar. */
+/**
+ * Navigation row under the title bar: back, forward, reload/stop, the address bar and (once
+ * there are downloads) the downloads button.
+ */
 export function Toolbar() {
   const tab = useTabs(selectActiveTab)
 
@@ -41,6 +45,7 @@ export function Toolbar() {
       <div className="ml-1.5 flex min-w-0 flex-1">
         <AddressBar />
       </div>
+      <DownloadsButton />
     </nav>
   )
 }

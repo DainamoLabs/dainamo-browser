@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { FolderOpen } from 'lucide-react'
 import type { Settings } from '@shared/settings/schema'
 import { Button } from '../../ui/components/Button'
-import { WipBadge } from '../../ui/components/WipBadge'
 import { ToggleRow } from '../components/ToggleRow'
 import { bridge } from '../bridge'
 import { SettingsCard, SettingsSection, StatusLine } from './SettingsControls'
@@ -18,7 +17,7 @@ interface DownloadsSectionProps {
 
 /**
  * Where downloads go. The folder comes from a native dialog opened by main (the page never
- * supplies a path). Downloads themselves arrive in M8, so the section is marked WIP.
+ * supplies a path).
  */
 export function DownloadsSection({
   directory,
@@ -55,12 +54,7 @@ export function DownloadsSection({
     <SettingsSection
       id="downloads"
       title="Downloads"
-      description={
-        <>
-          <WipBadge className="mr-1.5" data-testid="downloads-wip" />
-          These choices are saved now and take effect when downloads arrive in a later version.
-        </>
-      }
+      description="Downloaded files never replace a file of the same name and are never opened automatically."
     >
       <SettingsCard>
         <div className="flex items-center gap-3 py-3 first:pt-0">

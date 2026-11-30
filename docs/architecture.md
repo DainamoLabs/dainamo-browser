@@ -147,6 +147,12 @@ isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most
     - otherwise the tab to the right, else the tab to the left.
   - **Closing the last tab closes the window** (D-015).
   - When a window closes, its manager closes every remaining tab.
+  - A closed tab (not one closed with its window) is pushed onto the app-wide closed-tab
+    stack (see "Session restore").
+- **Unloaded tabs (M8):** a restored tab other than the active one is an `UnloadedTab`
+  (`unloaded-tab.ts`): its id, saved entries, title and stored favicon, but no
+  webContents. Snapshots, ordering, moving and closing treat it like any tab; activating it
+  creates the view and calls `navigationHistory.restore()` (only the current entry loads).
 - **Favicons:** fetched by the main process (`favicon-loader.ts`) and delivered to the UI as
   `data:` URLs, which its CSP allows. The security constraints are in
   [security.md](security.md#favicons). Icons are persisted in the favicon store (see
@@ -265,8 +271,7 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   page without an opener.
 - **Internal pages app** (`src/renderer/internal/`): `App.tsx` routes by host;
   `layout/PageLayout.tsx` is the shared header and content column (a `wide` variant for
-  settings). Downloads is a placeholder until M8. Pages refresh their lists when their tab becomes
-  visible again.
+  settings). Pages refresh their lists when their tab becomes visible again.
 
 ### New-tab page (M6)
 
@@ -341,8 +346,8 @@ value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value m
   `isValidSearchTemplate` in the page and again in main). While a custom engine is typed but
   not saved, the preset in use stays in use and is labelled so; a change made elsewhere (or
   a refused save) never closes the form or discards the draft.
-- **On startup / Downloads:** stored now and labelled WIP; M8 reads them (session restore,
-  `will-download`).
+- **On startup / Downloads:** read by session restore and the download manager (M8, see
+  "Session restore" and "Downloads").
 - **New tab:** the customize panel's three switches are ordinary settings here, so they
   follow `settings:changed` live (a new-tab page's own panel included). Whether an image
   exists, and choosing or removing it, go through the `newtab:*` wallpaper channels; the
@@ -479,12 +484,77 @@ Both the window and every tab use the **same user agent string** with the `Elect
 app tokens removed. Some sites (notably Google sign-in) refuse to work in browsers that
 identify themselves as Electron.
 
-### Downloads
+### Session restore (M8)
 
-`will-download` on `persist:browsing` handles downloads. By default files are saved to the
-OS Downloads folder. An "Ask where to save" setting is available. Downloads report progress
-to the UI, can be cancelled, paused and resumed, and are listed on `dainamo://downloads`.
-Downloaded files are never opened automatically.
+- **What is saved** (`src/main/services/session.ts`, `storage/session-repository.ts`): for
+  each window, its tabs in order, the active tab and each tab's navigation entries (URL and
+  title only, no page state; D-026). Only http(s), `about:blank` and internal-page entries
+  are kept, without credentials, at most 50 entries around the current one per tab and 500
+  tabs in all (`session-entries.ts`). Error and crash pages are not entries, so they are
+  never restored.
+- **When:** only while `startup.behavior` is `restore`; choosing "Open a new tab" deletes
+  the saved session. A save is scheduled when a window's tab order, active tab, or a tab's
+  URL, title or back/forward availability changes (`sessionSignature`; not for spinners,
+  icons or audio), throttled to one write a second. At `before-quit` and when the last
+  window starts closing, the session is written and then frozen, so windows closing during
+  quit don't overwrite it; opening a window unfreezes it. A crash therefore restores the
+  last write (at most about a second old).
+- **Restore:** at startup each saved window opens with `TabManager.restoreSession()`; the
+  active tab loads immediately and the others stay unloaded (see "Unloaded tabs"). The
+  restored load does not record a history visit, unless another navigation replaces it
+  first. With nothing saved, one new-tab window opens.
+- **Deleting history** (a row, a range, everything) removes the deleted pages' entries from
+  open tabs' back/forward lists (keeping each current entry) and from closed tabs, then
+  rewrites the session at once (D-029).
+- **Reopen closed tab** (`History › Reopen Closed Tab`, Cmd/Ctrl+Shift+T as a menu
+  accelerator, so it works while a page has focus): an app-wide stack of the last 25 closed
+  tabs (`closed-tabs.ts`), in memory only. A tab is reopened in the focused window at its
+  old position with its back/forward entries. If its closing closed the window (the last
+  tab, D-015), reopening opens a new window with it (macOS; elsewhere the app has quit).
+
+### Downloads (M8)
+
+- `will-download` on `persist:browsing` goes to the download manager
+  (`src/main/downloads/download-manager.ts`). Main owns all state; pages act by download id.
+- **Budget (D-028):** each tab may start one download when it opens or the user loads a URL
+  in it, and up to three after each click or key press in its page
+  (`download-budget.ts`). Other downloads are cancelled before anything is written, and
+  logged. Only tabs download.
+- **Where:** `downloads.directory`, or the OS Downloads folder when it is unset. The
+  server-suggested name is sanitized (`filename.ts`: last path component; control, bidi,
+  zero-width and separator characters removed; Windows-forbidden characters and device
+  names neutralised; leading dots removed; cut to 200 bytes) and made unique
+  (`report (1).pdf`).
+- **Partial files (D-027):** a download is written to `<final name>.dainamo-partial` and
+  moved to its final name when it completes, without replacing anything that appeared
+  there meanwhile (hard link, else exclusive copy; a taken name gets a number). Cancelled
+  and failed downloads, and those running at quit, have their partial file deleted; at
+  startup, partial files of downloads a crash cut off are deleted.
+- **Marked as downloaded** (`mark-downloaded.ts`): before it gets its final name a completed
+  file gets `com.apple.quarantine` on macOS (`/usr/bin/xattr`) or a `Zone.Identifier`
+  stream (Internet zone) on Windows, so Gatekeeper or SmartScreen check it when it is
+  opened. A failure is logged and the file kept.
+- **Ask where to save:** Electron needs the save path synchronously, so the file downloads
+  into `<userData>/profile/downloads-pending/<uuid>` while the window's native save dialog
+  is open. Save dialogs queue one at a time per window, at most 3 waiting per window
+  (further downloads from that window are refused), and go through the per-window dialog
+  guard (`dialog-guard.ts`): if another file dialog (wallpaper, downloads folder) is
+  already open on that window, the download is cancelled and logged. Cancelling the dialog
+  cancels the download; with no window to attach to, the default folder is used. A picked
+  path where a file already existed replaces it (the OS dialog confirmed); otherwise
+  nothing is replaced. The pending folder is emptied at startup.
+- **History:** the `downloads` table (URL without credentials, `data:` URLs reduced to the
+  scheme; name; stored path; size; state; times). At startup rows left `progressing` by a
+  crash become `interrupted`, and the list is pruned to 1,000. At quit, downloads in
+  progress are cancelled and recorded so. Clearing browsing history does not clear it.
+- **Actions** (`downloads:*`, `dainamo://downloads` only): list, cancel, pause, resume,
+  show in folder (`shell.showItemInFolder` on the stored path of a completed download whose
+  file exists; never a path from the page), remove from the list, clear finished entries.
+  Files are never opened. Progress events are throttled to 4 a second.
+- **Browser UI:** a toolbar button appears once this run has started a download, with a ring
+  showing combined progress; it opens (or focuses) `dainamo://downloads`, as does
+  `History › Show Downloads` (Cmd+Shift+J on macOS, Ctrl+J elsewhere). The UI receives
+  only a summary (`downloads:summary-changed`).
 
 ### Permissions
 
@@ -623,7 +693,8 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   | `bookmarks`                        | `parent_id` (folders: rows without a URL), `url` (indexed), title, position (M5); the Phase 1 UI is a flat list  |
   | `shortcuts`                        | new-tab shortcuts: url, title, position (M6); defaults inserted by the migration                                 |
   | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host |
-  | `session_tabs`                     | per-window ordered tabs with serialized navigation history, restored with `navigationHistory.restore()`          |
+  | `session_tabs`                     | per-window ordered tabs: active flag, title, entries (JSON URL + title) and current index (M8)                   |
+  | `downloads`                        | download history: URL, file name, stored path, sizes, state, start/end times (indexed) (M8)                      |
 
 - **Secrets** (Phase 2 API keys): encrypted with `safeStorage` and stored as ciphertext. On
   Linux, if `safeStorage.getSelectedStorageBackend()` returns `basic_text`, the app refuses

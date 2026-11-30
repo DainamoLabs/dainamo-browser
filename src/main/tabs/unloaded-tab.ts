@@ -1,0 +1,109 @@
+import type { TabId, TabState } from '@shared/ipc/contract'
+import { NEW_TAB_URL, parseInternalUrl, type InternalHost } from '@shared/internal-url'
+import {
+  currentEntry,
+  withoutRemovedEntries,
+  type HistoryRemoval,
+  type SessionTab,
+} from './session-entries'
+import { MAX_TITLE_LENGTH } from './tab'
+
+export interface UnloadedTabOptions {
+  readonly id: TabId
+  readonly saved: SessionTab
+  /** The title the tab strip showed when the session was saved. */
+  readonly title: string
+  readonly isBookmarked?: (url: string) => boolean
+  /** Something in the tab's state changed (its stored icon arrived). */
+  readonly onChange: (tab: UnloadedTab) => void
+}
+
+/**
+ * A restored tab that has not been activated yet (docs/architecture.md, "Session restore"):
+ * it has no WebContentsView and no webContents, only its saved back/forward list, title and
+ * stored icon. TabManager replaces it with a real Tab on first activation.
+ */
+export class UnloadedTab {
+  readonly id: TabId
+  private savedTab: SessionTab
+  /** Unloaded tabs never show a page, so there is nothing to hide. */
+  readonly hidesView = false
+  private icon: string | null = null
+  private disposed = false
+
+  constructor(private readonly options: UnloadedTabOptions) {
+    this.id = options.id
+    this.savedTab = options.saved
+  }
+
+  /** The back/forward list the tab loads when it is activated. */
+  get saved(): SessionTab {
+    return this.savedTab
+  }
+
+  /** Pages were deleted from browsing history: drop their back/forward entries. */
+  forgetHistory(removed: HistoryRemoval): void {
+    this.savedTab = withoutRemovedEntries(this.savedTab, removed) ?? this.savedTab
+  }
+
+  /** The page the tab will load. */
+  get url(): string {
+    return currentEntry(this.saved).url
+  }
+
+  get title(): string {
+    const title = this.options.title === '' ? currentEntry(this.saved).title : this.options.title
+    return title.slice(0, MAX_TITLE_LENGTH)
+  }
+
+  /** The stored icon, once looked up. */
+  get favicon(): string | null {
+    return this.icon
+  }
+
+  get wantsAddressBarFocus(): boolean {
+    return this.url === NEW_TAB_URL
+  }
+
+  get internalHost(): InternalHost | null {
+    return parseInternalUrl(this.url)
+  }
+
+  /** The icon the favicon store has for the page (arrives after construction). */
+  setFavicon(favicon: string | null): void {
+    if (this.disposed || favicon === this.icon) return
+    this.icon = favicon
+    this.options.onChange(this)
+  }
+
+  snapshot(): TabState {
+    const { entries, index } = this.saved
+    return {
+      id: this.id,
+      url: this.url,
+      title: this.title,
+      favicon: this.icon,
+      isLoading: false,
+      canGoBack: index > 0,
+      canGoForward: index < entries.length - 1,
+      isCrashed: false,
+      isAudible: false,
+      isBookmarked: this.options.isBookmarked?.(this.url) ?? false,
+      error: null,
+      externalRequest: null,
+    }
+  }
+
+  sessionTab(): SessionTab {
+    return this.saved
+  }
+
+  /** Nothing to focus: the tab has no page until it is activated. */
+  focus(): void {
+    // An unloaded tab is never the active tab for long: activation loads it first.
+  }
+
+  dispose(): void {
+    this.disposed = true
+  }
+}

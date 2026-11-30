@@ -1,6 +1,5 @@
 import { useId, useState } from 'react'
 import type { Settings } from '@shared/settings/schema'
-import { WipBadge } from '../../ui/components/WipBadge'
 import { RadioRow, SettingsCard, SettingsSection, StatusLine } from './SettingsControls'
 
 type StartupBehavior = Settings['startup.behavior']
@@ -10,7 +9,7 @@ interface StartupSectionProps {
   readonly onChange: (behavior: StartupBehavior) => Promise<void>
 }
 
-/** What a launch opens. Session restore arrives in M8, so that option is marked WIP. */
+/** What a launch opens: a new tab, or the tabs that were open when the browser quit. */
 export function StartupSection({ behavior, onChange }: StartupSectionProps) {
   const name = useId()
   const [failed, setFailed] = useState(false)
@@ -44,13 +43,8 @@ export function StartupSection({ behavior, onChange }: StartupSectionProps) {
             value="restore"
             data-testid="startup-restore"
             checked={behavior === 'restore'}
-            label={
-              <>
-                Continue where you left off{' '}
-                <WipBadge className="ml-1.5" data-testid="startup-restore-wip" />
-              </>
-            }
-            description="Your choice is saved, but restoring tabs arrives in a later version: for now every launch opens a new tab."
+            label="Continue where you left off"
+            description="Reopen the tabs you had open, with their back and forward history. Tabs load when you switch to them."
             onSelect={() => {
               choose('restore')
             }}

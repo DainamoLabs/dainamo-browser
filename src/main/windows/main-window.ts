@@ -2,6 +2,7 @@ import { app, BrowserWindow, type BrowserWindowConstructorOptions } from 'electr
 import type { Platform } from '@shared/platform'
 import { parsePlatform } from '@shared/platform'
 import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
+import type { WindowContent } from '../app/browser-commands'
 import type { ContentsRegistry } from '../app/contents-registry'
 import { buildPaths } from '../app/paths'
 import { windowStateOf } from '../ipc/handlers/window'
@@ -13,8 +14,9 @@ import { externalApps } from '../navigation/external-apps'
 import type { SearchEngine } from '@shared/search-engines'
 import type { BookmarkService } from '../services/bookmarks'
 import type { VisitRecorder } from '../services/history'
+import { sessionSignature } from '../services/session'
 import type { FaviconLoader } from '../tabs/favicon-loader'
-import { TabManager } from '../tabs/tab-manager'
+import { TabManager, type ClosedTab } from '../tabs/tab-manager'
 
 /** Mirrors --surface-0 and --text-muted in src/renderer/ui/styles/theme.css. */
 const FRAME_COLOR = '#0b0b0d'
@@ -56,8 +58,14 @@ export interface MainWindowDeps {
   readonly tabManagers: Map<number, TabManager>
   readonly history: VisitRecorder
   readonly bookmarks: Pick<BookmarkService, 'isBookmarked' | 'onChange'>
-  /** The first tab's page; the new-tab page by default. */
-  readonly initialUrl?: string
+  /** What the window opens with; a new-tab page by default. */
+  readonly content?: WindowContent
+  /** The tabs changed (opened, closed, moved, activated, navigated): the session saves. */
+  readonly onTabsChanged?: () => void
+  /** The window is about to close; `isLast` if no other browser window is open. */
+  readonly onClosing?: (isLast: boolean) => void
+  /** A tab was closed by the user or its page: "reopen closed tab" keeps it. */
+  readonly onTabClosed?: (closed: ClosedTab) => void
 }
 
 /** Creates a browser window hosting the trusted browser UI. */
@@ -71,7 +79,10 @@ export function createMainWindow({
   tabManagers,
   history,
   bookmarks,
-  initialUrl,
+  content,
+  onTabsChanged,
+  onClosing,
+  onTabClosed,
 }: MainWindowDeps): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -91,6 +102,8 @@ export function createMainWindow({
   })
 
   const uiContentsId = win.webContents.id
+  /** The session-relevant state last reported, so other updates schedule no save. */
+  let savedSignature = ''
   const tabs = new TabManager({
     window: win,
     registry,
@@ -110,7 +123,12 @@ export function createMainWindow({
       if (!win.isDestroyed()) {
         router.emit(win.webContents, { kind: 'chrome' }, 'tabs:state-changed', snapshot)
       }
+      const signature = sessionSignature(snapshot)
+      if (signature === savedSignature) return
+      savedSignature = signature
+      onTabsChanged?.()
     },
+    ...(onTabClosed !== undefined && { onTabClosed }),
     onEmpty: () => {
       // Closing the last tab closes the window, as in other desktop browsers.
       win.close()
@@ -121,10 +139,18 @@ export function createMainWindow({
   const stopWatchingBookmarks = bookmarks.onChange(() => {
     tabs.republish()
   })
+  // Before the tabs go away: the session can still save them (the last window closing).
+  win.on('close', () => {
+    const others = BrowserWindow.getAllWindows().filter(
+      (other) => other !== win && !other.isDestroyed() && tabManagers.has(other.webContents.id),
+    )
+    onClosing?.(others.length === 0)
+  })
   win.once('closed', () => {
     stopWatchingBookmarks()
     tabManagers.delete(uiContentsId)
     tabs.dispose()
+    onTabsChanged?.()
   })
 
   const emitState = () => {
@@ -151,6 +177,8 @@ export function createMainWindow({
     log.error('failed to load browser UI', { url, error })
   })
 
-  tabs.create(initialUrl === undefined ? {} : { url: initialUrl })
+  if (content === undefined) tabs.create()
+  else if ('url' in content) tabs.create({ url: content.url })
+  else tabs.restoreSession(content.session)
   return win
 }

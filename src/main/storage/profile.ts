@@ -6,9 +6,11 @@ import { createShortcutService, type ShortcutService } from '../services/shortcu
 import type { Logger } from '../logging'
 import { createBookmarkRepository } from './bookmark-repository'
 import { openDatabase } from './database'
+import { createDownloadRepository, type DownloadRepository } from './download-repository'
 import { FAVICON_STORE_LIMITS, createFaviconStore, type FaviconStore } from './favicon-store'
 import { createHistoryRepository } from './history-repository'
 import { MIGRATIONS } from './migrations'
+import { createSessionRepository, type SessionRepository } from './session-repository'
 import { createSettingsRepository } from './settings-repository'
 import { createShortcutRepository } from './shortcut-repository'
 
@@ -18,6 +20,10 @@ export interface ProfileStorage {
   readonly history: HistoryService
   readonly bookmarks: BookmarkService
   readonly shortcuts: ShortcutService
+  readonly session: SessionRepository
+  readonly downloads: DownloadRepository
+  /** Final paths of downloads a crash or forced quit cut off (their partial files remain). */
+  readonly interruptedDownloads: readonly string[]
   close(): void
 }
 
@@ -28,8 +34,9 @@ export function profileDatabasePath(userDataDir: string): string {
 /**
  * Opens `<userData>/profile/dainamo.db` and the services built on it. Throws
  * DatabaseTooNewError for a profile written by a newer Dainamo (the caller tells the user).
- * Loading settings and bookmarks, pruning favicons and expiring old history (D-022) read
- * most of the file, so they run inside openDatabase's corruption recovery.
+ * Loading settings and bookmarks, pruning favicons, expiring old history (D-022) and
+ * recovering the downloads list read most of the file, so they run inside openDatabase's
+ * corruption recovery.
  */
 export function openProfileStorage(userDataDir: string, log: Logger): Promise<ProfileStorage> {
   return openDatabase(
@@ -57,12 +64,24 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
       }
       bookmarks.onUrlReleased(forgetIcon)
       shortcuts.onUrlReleased(forgetIcon)
+      const downloads = createDownloadRepository(db)
+      // Downloads still "in progress" were cut off by a crash or quit.
+      const recovered = await downloads.recover(Date.now())
+      if (recovered.interrupted.length > 0 || recovered.pruned > 0) {
+        log.info('recovered the downloads list', {
+          interrupted: recovered.interrupted.length,
+          pruned: recovered.pruned,
+        })
+      }
       return {
         settings,
         favicons,
         history,
         bookmarks,
         shortcuts,
+        session: createSessionRepository(db, log),
+        downloads,
+        interruptedDownloads: recovered.interrupted,
         close: () => {
           if (db.isOpen) db.close()
         },

@@ -60,6 +60,14 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       "INSERT INTO shortcuts (url, title, position, created_at, updated_at) VALUES ('https://a.example/', 'A', 4, 1, 1)",
     ).run()
   },
+  5: (db) => {
+    db.prepare(
+      'INSERT INTO session_tabs VALUES (0, 0, 1, \'A\', \'[{"url":"https://a.example/","title":"A"}]\', 0)',
+    ).run()
+    db.prepare(
+      "INSERT INTO downloads (url, filename, path, total_bytes, received_bytes, state, started_at, ended_at) VALUES ('https://a.example/f.pdf', 'f.pdf', '/tmp/f.pdf', 3, 3, 'completed', 1, 2)",
+    ).run()
+  },
 }
 
 describe('migration list', () => {

@@ -23,8 +23,11 @@ import type { FaviconLoader } from './favicon-loader'
 import { computeViewBounds } from './layout'
 import { createPopupLimiter, WINDOW_POPUP_LIMITS } from './popup-limiter'
 import { NavigationRefused } from './errors'
+import type { SavedTab, SavedWindow } from '../storage/session-repository'
+import { currentEntry, type HistoryRemoval } from './session-entries'
 import { Tab, type ExternalApps } from './tab'
 import { insertAt, insertionIndexForChild, moveTo, successorOf } from './tab-order'
+import { UnloadedTab } from './unloaded-tab'
 
 /** The window a TabManager lays its views out in. */
 export type TabHostWindow = Pick<
@@ -52,8 +55,19 @@ export interface TabManagerOptions {
   readonly history?: VisitRecorder
   /** Whether a committed URL is bookmarked; call `republish()` when the answer changes. */
   readonly isBookmarked?: (url: string) => boolean
+  /** A tab was closed by the user or its page (not by the window closing): reopen keeps it. */
+  readonly onTabClosed?: (closed: ClosedTab) => void
   readonly coalesceMs?: number
 }
+
+/** A closed tab, as "reopen closed tab" brings it back. */
+export interface ClosedTab extends SavedTab {
+  /** Its position in the strip when it closed (`index` is its current history entry). */
+  readonly position: number
+}
+
+/** A tab with a page (Tab), or a restored tab not activated yet (UnloadedTab). */
+type AnyTab = Tab | UnloadedTab
 
 export interface CreateTabOptions {
   readonly url?: string
@@ -95,7 +109,7 @@ export interface TabPage {
  * only the active one attached, laid out from the insets the browser UI reports.
  */
 export class TabManager {
-  private readonly tabs = new Map<TabId, Tab>()
+  private readonly tabs = new Map<TabId, AnyTab>()
   private order: readonly TabId[] = []
   private activeId: TabId | null = null
   /** Tab that opened each tab, for placement. */
@@ -151,15 +165,79 @@ export class TabManager {
   /** Opens a tab. Throws for URLs the browser must not load (see isOpenableUrl). */
   create({ url = NEW_TAB_URL, active = true, index, openerId }: CreateTabOptions = {}): TabId {
     if (!isOpenableUrl(url)) throw new Error(`refusing to open ${urlForLog(url)}`)
-    const view = new WebContentsView({
-      webPreferences: secureWebPreferences({
-        preload: buildPaths.preload.internal,
-        partition: BROWSING_PARTITION,
-      }),
+    const tab = this.adopt(newTabView(), {
+      index: index ?? this.order.length,
+      active,
+      openerId,
+      url,
     })
-    const tab = this.adopt(view, { index: index ?? this.order.length, active, openerId, url })
     tab.load(url)
     return tab.id
+  }
+
+  /**
+   * Opens a saved window's tabs (session restore). Only the active tab loads now; the others
+   * stay UnloadedTabs, with no webContents, until they are activated. Opens a new tab if
+   * nothing could be restored.
+   */
+  restoreSession(saved: SavedWindow): void {
+    const ids = saved.tabs.map((savedTab) => {
+      const id = nextTabId++
+      const unloaded = new UnloadedTab({
+        id,
+        saved: savedTab,
+        title: savedTab.title,
+        ...(this.options.isBookmarked !== undefined && { isBookmarked: this.options.isBookmarked }),
+        onChange: (changed) => {
+          this.onTabChanged(changed)
+        },
+      })
+      this.tabs.set(id, unloaded)
+      this.order = insertAt(this.order, id, this.order.length)
+      this.options.favicons
+        .storedIcon(unloaded.url)
+        .then((icon) => {
+          unloaded.setFavicon(icon)
+        })
+        .catch((error: unknown) => {
+          this.options.log.warn('could not read a restored tab icon', { tabId: id, error })
+        })
+      return id
+    })
+    const active = ids[saved.activeIndex] ?? ids[0]
+    if (active === undefined) {
+      this.create()
+      return
+    }
+    this.setActive(active)
+    this.schedulePublish()
+  }
+
+  /** Reopens a closed tab at its old position (clamped), with its back/forward list. */
+  reopen(closed: ClosedTab): TabId {
+    const tab = this.adopt(newTabView(), {
+      index: Math.min(closed.position, this.order.length),
+      active: true,
+      openerId: undefined,
+      url: currentEntry(closed).url,
+      title: closed.title,
+    })
+    tab.restore(closed)
+    return tab.id
+  }
+
+  /** This window's tabs as a session keeps them, or null if none has anything to keep. */
+  sessionWindow(): SavedWindow | null {
+    const tabs: SavedTab[] = []
+    let activeIndex = 0
+    for (const id of this.order) {
+      const tab = this.tabs.get(id)
+      const session = tab?.sessionTab() ?? null
+      if (tab === undefined || session === null) continue
+      if (id === this.activeId) activeIndex = tabs.length
+      tabs.push({ ...session, title: tab.title })
+    }
+    return tabs.length === 0 ? null : { tabs, activeIndex }
   }
 
   activate(id: TabId): void {
@@ -180,10 +258,14 @@ export class TabManager {
     }
     if (this.attachedId === id) this.detach()
 
+    const position = this.order.indexOf(id)
     this.order = this.order.filter((other) => other !== id)
     this.tabs.delete(id)
-    tabsByContents.delete(tab.contentsId)
-    managersByContents.delete(tab.contentsId)
+    if (tab instanceof Tab) {
+      tabsByContents.delete(tab.contentsId)
+      managersByContents.delete(tab.contentsId)
+    }
+    this.rememberClosed(tab, position)
     this.openers.delete(id)
     for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
     this.popupBudgetOf.delete(id)
@@ -195,26 +277,32 @@ export class TabManager {
   }
 
   reload(id: TabId, bypassCache = false): void {
-    this.tabs.get(id)?.reload(bypassCache)
+    this.loadedTab(id)?.reload(bypassCache)
   }
 
   goBack(id: TabId): void {
-    this.tabs.get(id)?.goBack()
+    this.loadedTab(id)?.goBack()
   }
 
   goForward(id: TabId): void {
-    this.tabs.get(id)?.goForward()
+    this.loadedTab(id)?.goForward()
   }
 
   stop(id: TabId): void {
-    this.tabs.get(id)?.stop()
+    this.loadedTab(id)?.stop()
   }
 
   resolveExternalRequest(id: TabId, requestId: number, allow: boolean): void {
-    this.tabs.get(id)?.resolveExternal(requestId, allow)
+    this.loadedTab(id)?.resolveExternal(requestId, allow)
   }
 
   /** The committed page of a tab, or undefined if the tab does not exist. */
+  /** Pages were deleted from browsing history: every tab's back/forward list drops them. */
+  forgetHistory(removed: HistoryRemoval): void {
+    for (const tab of this.tabs.values()) tab.forgetHistory(removed)
+    this.schedulePublish()
+  }
+
   pageOf(id: TabId): TabPage | undefined {
     const state = this.tabs.get(id)?.snapshot()
     if (state === undefined) return undefined
@@ -226,7 +314,7 @@ export class TabManager {
    * that tab, or a new tab next to it. Callers validate the URL. False if no tab matches.
    */
   openFromTab(contentsId: number, url: string, disposition: OpenDisposition): boolean {
-    const tab = [...this.tabs.values()].find((candidate) => candidate.contentsId === contentsId)
+    const tab = this.tabWithContents(contentsId)
     if (tab === undefined) return false
     if (disposition === 'current') tab.load(url)
     else this.openChild(tab.id, url, disposition === 'new-tab')
@@ -238,7 +326,7 @@ export class TabManager {
    * page's Web input). False if no tab matches; throws NavigationRefused like `navigate`.
    */
   navigateFromTab(contentsId: number, input: string): boolean {
-    const tab = [...this.tabs.values()].find((candidate) => candidate.contentsId === contentsId)
+    const tab = this.tabWithContents(contentsId)
     if (tab === undefined) return false
     this.navigate(tab.id, input)
     return true
@@ -271,7 +359,7 @@ export class TabManager {
    * the user asked for them. Throws NavigationRefused for URLs a tab must not load.
    */
   navigate(id: TabId, input: string): void {
-    const tab = this.tabs.get(id)
+    const tab = this.loadedTab(id)
     if (tab === undefined) return
     const target = classifyInput(input, this.options.searchTemplate())
     if (target === null) return
@@ -307,8 +395,10 @@ export class TabManager {
     this.options.window.off('leave-full-screen', this.onResize)
     if (!this.options.window.isDestroyed()) this.detach()
     for (const tab of this.tabs.values()) {
-      tabsByContents.delete(tab.contentsId)
-      managersByContents.delete(tab.contentsId)
+      if (tab instanceof Tab) {
+        tabsByContents.delete(tab.contentsId)
+        managersByContents.delete(tab.contentsId)
+      }
       tab.dispose()
     }
     this.tabs.clear()
@@ -324,16 +414,46 @@ export class TabManager {
       active,
       openerId,
       url,
+      title,
       isPopup = false,
     }: {
       index: number
       active: boolean
       openerId: TabId | undefined
       url?: string
+      title?: string
       isPopup?: boolean
     },
   ): Tab {
     const id = nextTabId++
+    const tab = this.makeTab(id, view, { url, title, isPopup })
+    this.order = insertAt(this.order, id, index)
+    const knownOpener = openerId !== undefined && this.tabs.has(openerId) ? openerId : undefined
+    if (knownOpener !== undefined) this.openers.set(id, knownOpener)
+    if (active || this.activeId === null) {
+      this.returnTo = knownOpener
+      this.setActive(id)
+    }
+    this.schedulePublish()
+    return tab
+  }
+
+  /** Builds the Tab for `view` under `id` and registers it (not placed in the strip). */
+  private makeTab(
+    id: TabId,
+    view: WebContentsView,
+    {
+      url,
+      title,
+      favicon,
+      isPopup,
+    }: {
+      url?: string | undefined
+      title?: string | undefined
+      favicon?: string | null
+      isPopup: boolean
+    },
+  ): Tab {
     this.options.registry.register(view.webContents, 'tab')
     const tab = new Tab({
       id,
@@ -341,6 +461,8 @@ export class TabManager {
       favicons: this.options.favicons,
       externalApps: this.options.externalApps,
       ...(url !== undefined && { initialUrl: url }),
+      ...(title !== undefined && { initialTitle: title }),
+      ...(favicon !== undefined && { initialFavicon: favicon }),
       isPopup,
       log: this.options.log,
       ...(this.options.history !== undefined && { history: this.options.history }),
@@ -359,18 +481,48 @@ export class TabManager {
     this.tabs.set(id, tab)
     tabsByContents.set(tab.contentsId, tab)
     managersByContents.set(tab.contentsId, this)
-    this.order = insertAt(this.order, id, index)
-    const knownOpener = openerId !== undefined && this.tabs.has(openerId) ? openerId : undefined
-    if (knownOpener !== undefined) this.openers.set(id, knownOpener)
-    if (active || this.activeId === null) {
-      this.returnTo = knownOpener
-      this.setActive(id)
-    }
-    this.schedulePublish()
     return tab
   }
 
+  /** The tab with a page, if `id` is one (not a restored tab that has not loaded yet). */
+  private loadedTab(id: TabId): Tab | undefined {
+    const tab = this.tabs.get(id)
+    return tab instanceof Tab ? tab : undefined
+  }
+
+  private tabWithContents(contentsId: number): Tab | undefined {
+    for (const tab of this.tabs.values()) {
+      if (tab instanceof Tab && tab.contentsId === contentsId) return tab
+    }
+    return undefined
+  }
+
+  /**
+   * Gives a restored tab its webContents and loads its saved back/forward list (its first
+   * activation). Its id, position and openers are unchanged.
+   */
+  private load(unloaded: UnloadedTab): Tab {
+    const tab = this.makeTab(unloaded.id, newTabView(), {
+      url: unloaded.url,
+      title: unloaded.title,
+      favicon: unloaded.favicon,
+      isPopup: false,
+    })
+    unloaded.dispose()
+    tab.restore(unloaded.saved)
+    return tab
+  }
+
+  private rememberClosed(tab: AnyTab, position: number): void {
+    if (this.options.onTabClosed === undefined || this.disposed) return
+    const session = tab.sessionTab()
+    if (session === null) return
+    this.options.onTabClosed({ ...session, title: tab.title, position })
+  }
+
   private setActive(id: TabId): void {
+    const target = this.tabs.get(id)
+    if (target instanceof UnloadedTab) this.load(target)
     this.activeId = id
     this.layout()
     const tab = this.tabs.get(id)
@@ -383,7 +535,7 @@ export class TabManager {
   /** Attaches the active tab's view (unless it crashed) and sizes it to the content area. */
   private layout(): void {
     if (this.disposed || this.options.window.isDestroyed()) return
-    const active = this.activeId === null ? undefined : this.tabs.get(this.activeId)
+    const active = this.activeId === null ? undefined : this.loadedTab(this.activeId)
     const wanted = active === undefined || active.hidesView ? null : active
 
     if (this.attachedId !== (wanted?.id ?? null)) {
@@ -401,12 +553,12 @@ export class TabManager {
 
   private detach(): void {
     if (this.attachedId === null) return
-    const attached = this.tabs.get(this.attachedId)
+    const attached = this.loadedTab(this.attachedId)
     if (attached !== undefined) this.options.window.contentView.removeChildView(attached.view)
     this.attachedId = null
   }
 
-  private onTabChanged(tab: Tab): void {
+  private onTabChanged(tab: AnyTab): void {
     if (tab.id === this.activeId) {
       this.layout() // crash state may have changed
       this.updateWindowTitle()
@@ -458,7 +610,7 @@ export class TabManager {
         try {
           if (guest === undefined) {
             // Browser-side opens (e.g. modifier-clicks) come without a Chromium guest.
-            const tab = this.tabs.get(this.openChild(opener.id, url, active))
+            const tab = this.loadedTab(this.openChild(opener.id, url, active))
             if (tab === undefined) throw new Error('popup tab vanished')
             this.popupBudgetOf.set(tab.id, budget)
             return tab.contents
@@ -506,6 +658,16 @@ export class TabManager {
       if (!this.disposed) this.options.publish(this.snapshot())
     }, this.coalesceMs)
   }
+}
+
+/** A view for a new tab: secure preferences, the internal preload, the browsing session. */
+function newTabView(): WebContentsView {
+  return new WebContentsView({
+    webPreferences: secureWebPreferences({
+      preload: buildPaths.preload.internal,
+      partition: BROWSING_PARTITION,
+    }),
+  })
 }
 
 /**

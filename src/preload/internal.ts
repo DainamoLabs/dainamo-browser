@@ -3,6 +3,7 @@ import type { InternalBridge } from '@shared/bridge/internal-bridge'
 import type { HistoryClearRange } from '@shared/history'
 import type {
   ClearBrowsingDataRequest,
+  DownloadEvent,
   HistoryCursor,
   NewTabPreferenceKey,
   OpenDisposition,
@@ -100,6 +101,17 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         }),
       onChanged: (listener: (settings: Settings) => void) =>
         subscribe('settings:changed', listener),
+    }),
+    downloads: Object.freeze({
+      list: () => invoke('downloads:list'),
+      cancel: (id: number) => invoke('downloads:cancel', { id }),
+      pause: (id: number) => invoke('downloads:pause', { id }),
+      resume: (id: number) => invoke('downloads:resume', { id }),
+      showInFolder: (id: number) => invoke('downloads:show-in-folder', { id }),
+      remove: (id: number) => invoke('downloads:remove', { id }),
+      clear: () => invoke('downloads:clear'),
+      onChanged: (listener: (event: DownloadEvent) => void) =>
+        subscribe('downloads:changed', listener),
     }),
   })
   contextBridge.exposeInMainWorld('dainamo', bridge)

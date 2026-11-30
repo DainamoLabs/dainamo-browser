@@ -583,6 +583,102 @@ Limitations:
 - **Validate:** e2e tests: open 3 tabs → restart → tabs and back history restored. Download
   a fixture file → it completes and appears in the list.
 
+**Status: done (2026-11-30).** Verified results:
+
+- `npm run check` passes (typecheck in all five environments, lint, format, 870 unit tests
+  in 72 files) and `npm run test:e2e` passes (88 tests, 14 of them in the new
+  `session.spec.ts` and `downloads.spec.ts`), on macOS.
+- **Session restore** (e2e, against the local fixture server):
+  - with "Continue where you left off" chosen in the settings page: three tabs (one with
+    back history A → B), C active → quit → relaunch with the same profile: same URLs,
+    titles, order and active tab; the database holds 3 rows (the closed settings tab is
+    not saved)
+  - only the active tab loads: the fixture server sees no request for the other tabs and
+    only one http(s) webContents exists; the unloaded tab reports Back enabled from its
+    saved entries; activating it makes one request; Back goes to A, then to the new-tab
+    page, and Forward is enabled; closing an unloaded tab works and makes no request
+  - restoring a page records no history visit (B has 1 visit, A has 2 after going back);
+    a restored tab whose slow page the user leaves for D before it commits records D's visit
+  - after `SIGKILL` the last throttled save is restored (same tabs and active tab)
+  - default startup: three tabs → restart opens one new-tab page and `session_tabs` is
+    empty; switching back to "Open a new tab" deletes a saved session at once
+  - clearing all history from the history page rewrites the saved session at once: the tab
+    A → B keeps only B, and its Back button is disabled
+  - Reopen Closed Tab (menu item, the Cmd/Ctrl+Shift+T accelerator): a tab A → B → D
+    closed from the middle comes back at position 1 on D, Back goes to B; with the stack
+    empty nothing happens; on macOS, reopening the tab whose closing closed the window
+    opens a window with it (B, Back enabled)
+- **Downloads** (e2e, folder chosen through the settings page with a stubbed folder dialog):
+  - `Content-Disposition: attachment; filename="../../evil.sh"` is saved as `_.._evil.sh`
+    inside the folder (Chromium's renaming), nothing appears in its parent; `con.txt`,
+    which Chromium passes through, is saved as `_con.txt` (main's sanitizer); downloading
+    `report.pdf` twice gives `report.pdf` and `report (1).pdf` with the right bytes
+  - on macOS the completed file carries `com.apple.quarantine` (`0081;<hex>;<agent>;<UUID>`)
+  - a download in progress exists only as `slow.bin.dainamo-partial`; after `SIGKILL` and a
+    relaunch the partial file is deleted, no `slow.bin` exists, and the entry shows as
+    interrupted
+  - a page that starts five downloads when loaded from the address bar gets one; a click
+    on its button (five more) gets three; nothing more arrives in the next second
+  - the toolbar button appears with the first download of a run; the page lists entries
+    newest first as completed with their host; "Show in folder" calls
+    `shell.showItemInFolder` with the stored path; a file deleted outside the browser shows
+    as deleted without the button; remove from list keeps the file; the list survives a
+    restart and "Clear list" empties it
+  - a streamed 800 KB download: the button reports `data-active` and a progress fraction;
+    the menu item opens the page; pause stops progress for 1 s, resume continues, the file
+    completes with 800 KB; a second one cancelled leaves no file and shows Cancelled
+  - "Ask where to save": the stubbed save dialog gets the folder + suggested name as
+    default; the file lands at the chosen name and the pending folder is empty; picking
+    that existing file again replaces it; cancelling the dialog cancels the download (no
+    file, not listed)
+  - web pages have no bridge; `dainamo://settings` gets `[forbidden]` for list, show in
+    folder and clear; the downloads page gets `[invalid-request]` for a path instead of an
+    id, an unknown id, and cancelling a finished download; the browser UI's façade has
+    only `getSummary`, `onSummaryChanged` and `showPage`
+  - M7's WIP badges on On startup and Downloads are gone (settings e2e); site permissions
+    keep theirs. The M5 test that reloaded and went Back after clearing history now checks
+    that Back is disabled (D-029).
+- **Unit tests** cover entry sanitizing, windowing and history removal; the session and
+  download repositories and migration 5 (seeded upgrade); the save throttle, freeze and
+  session signature; the closed-tab stack; file-name sanitizing (bidi, separators,
+  `con .txt`) and uniquifying; the download budget; quarantine and Zone.Identifier values
+  and commands (faked); the download manager (partial names, never replacing a file that
+  appeared meanwhile, confirmed replace, marking failure keeps the file, per-window dialog
+  queues capped at 3, quit and crash cleanup); the history service's removal events; the
+  IPC handlers (valid, invalid payload, every other surface forbidden) and the event
+  fan-out.
+- **Mutation-checked:** granting `downloads:list` to the settings page fails the handler
+  unit test and the access e2e test; saving to the plain suggested path instead of a unique
+  one fails two download-manager unit tests; not marking downloads fails the quarantine
+  e2e test; ignoring the budget fails the download-loop e2e test; writing under the final
+  name fails the crash e2e test (and 7 unit tests); dropping the new ways a restore ends
+  fails the "navigates away" e2e test.
+- **Visual check** on macOS (screenshots of the downloads page with a download in progress
+  and a completed one, the toolbar progress ring, and the Downloads and On startup settings
+  sections).
+
+Limitations:
+
+- **Restored tabs lose page state** (scroll position, form contents) by design (D-026).
+- **Multiple windows:** saving and restoring several windows, and per-window save-dialog
+  queues across real windows, are implemented but only the single-window case and the
+  macOS reopen-in-new-window case were exercised end to end.
+- **Download budget:** more than three downloads per click are refused without a prompt
+  (D-028); blocked downloads are only logged. Whether real (non-Playwright) clicks raise
+  `input-event` the same way was not checked by hand.
+- **Ask where to save** is cancelled if another file dialog is already open on that window.
+  Replacing a confirmed file relies on the OS dialog's own confirmation (stubbed in tests).
+  Moves across file systems (copy, then re-mark) were not exercised.
+- **Marking:** the macOS attribute was verified to be set, not that Gatekeeper then
+  prompts. The Windows Mark-of-the-Web is unit-tested only. Linux gets no mark.
+- **No dangerous-type warnings or Safe Browsing**; files are never opened from the browser.
+  Interrupted downloads cannot be resumed after a restart. The downloads list is not
+  cleared by "Clear browsing data".
+- **Keyboard shortcuts** (Cmd/Ctrl+Shift+T, Cmd+Shift+J / Ctrl+J) were exercised through
+  their menu items, not real keypresses.
+- **Windows and Linux** are not verified (including reserved-name handling, the
+  Zone.Identifier stream and the Windows/Linux menu placement).
+
 ### M9 — Permissions, keyboard shortcuts, AI sidebar
 
 - Permission prompt panel; decisions stored per origin.

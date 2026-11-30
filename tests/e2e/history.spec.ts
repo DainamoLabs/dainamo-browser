@@ -258,7 +258,17 @@ test('only the history and bookmarks pages can use their APIs; web pages get no 
     return { keys: Object.keys(bridge).sort(), frozen: Object.isFrozen(bridge) }
   })
   expect(bridgeShape).toEqual({
-    keys: ['app', 'bookmarks', 'history', 'newTab', 'pages', 'search', 'settings', 'shortcuts'],
+    keys: [
+      'app',
+      'bookmarks',
+      'downloads',
+      'history',
+      'newTab',
+      'pages',
+      'search',
+      'settings',
+      'shortcuts',
+    ],
     frozen: true,
   })
 
@@ -347,7 +357,7 @@ test('a page changing its URL in a loop leaves bounded history; URLs over 8 KB a
   ])
 })
 
-test('a page revisited by reload after its history was deleted keeps its title', async () => {
+test('a page reloaded after its history was deleted keeps its title', async () => {
   await start()
   await visit('/one', 'First page')
   await visit('/two', 'Second page')
@@ -357,9 +367,11 @@ test('a page revisited by reload after its history was deleted keeps its title',
     (window as unknown as { dainamo: InternalBridge }).dainamo.history.clear('all'),
   )
 
-  // Reload and back commit entries whose title is already known: no title update follows.
+  // Reload commits an entry whose title is already known: no title update follows.
   await ui.getByTestId('tab').first().click()
   await expect.poll(activeUrl).toBe(fixtures.url('/two'))
+  // Deleting history also removed the deleted pages from back/forward (D-029).
+  await expect(ui.getByTestId('back-button')).toBeDisabled()
   await ui.getByTestId('reload-button').click()
   await expect
     .poll(() =>
@@ -369,10 +381,8 @@ test('a page revisited by reload after its history was deleted keeps its title',
       }),
     )
     .toEqual(['Second page'])
-  await ui.getByTestId('back-button').click()
-  await expect.poll(activeUrl).toBe(fixtures.url('/one'))
   await page.reload()
-  await expect(titles(page)).toHaveText(['First page', 'Second page'])
+  await expect(titles(page)).toHaveText(['Second page'])
 })
 
 test('deleting a row deletes every visit it stands for, beyond the loaded page', async () => {

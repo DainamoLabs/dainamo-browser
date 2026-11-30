@@ -39,6 +39,7 @@ test.describe('browser UI renderer', () => {
         'app',
         'bookmarks',
         'browser',
+        'downloads',
         'layout',
         'platform',
         'search',

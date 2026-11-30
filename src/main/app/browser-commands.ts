@@ -2,19 +2,26 @@ import { BrowserWindow } from 'electron'
 import { internalUrl, type InternalHost } from '@shared/internal-url'
 import type { IpcRouter } from '../ipc/router'
 import type { Logger } from '../logging'
+import type { SavedWindow } from '../storage/session-repository'
+import type { ClosedTabStack } from '../tabs/closed-tabs'
 import type { TabManager } from '../tabs/tab-manager'
 import type { MenuCommands } from './menu'
+
+/** What a new browser window opens with: one page, or saved tabs (restore, reopen). */
+export type WindowContent = { readonly url: string } | { readonly session: SavedWindow }
 
 export interface BrowserCommandDeps {
   readonly router: IpcRouter
   /** Tab managers by browser UI webContents id. */
   readonly tabManagers: ReadonlyMap<number, TabManager>
   readonly log: Logger
+  /** Tabs closed in this run, for "reopen closed tab". */
+  readonly closedTabs: ClosedTabStack
   /**
-   * Opens a browser window whose first tab shows `url` (macOS keeps the app running with no
-   * window; a menu command then opens one).
+   * Opens a browser window with `content` (macOS keeps the app running with no window; a
+   * menu command then opens one).
    */
-  readonly openWindow: (url: string) => void
+  readonly openWindow: (content: WindowContent) => void
 }
 
 /**
@@ -25,6 +32,7 @@ export function createBrowserCommands({
   router,
   tabManagers,
   log,
+  closedTabs,
   openWindow,
 }: BrowserCommandDeps): MenuCommands {
   /** The browser UI and tab manager of the window a command applies to. */
@@ -44,10 +52,16 @@ export function createBrowserCommands({
     const target = targetOf(windowId)
     if (target === undefined) {
       log.info('no browser window: opening one for an internal page', { host })
-      openWindow(internalUrl(host))
+      openWindow({ url: internalUrl(host) })
       return
     }
     target.manager.create({ url: internalUrl(host) })
+  }
+
+  /** Back to the window's open `host` page rather than another copy, else a new one. */
+  const showPage = (windowId: number | undefined, host: InternalHost) => {
+    if (targetOf(windowId)?.manager.activateInternalPage(host) === true) return
+    openPage(windowId, host)
   }
 
   return {
@@ -66,9 +80,18 @@ export function createBrowserCommands({
       openPage(windowId, 'bookmarks')
     },
     showSettings: (windowId) => {
-      // Like other browsers: back to the open settings page rather than another copy.
-      if (targetOf(windowId)?.manager.activateInternalPage('settings') === true) return
-      openPage(windowId, 'settings')
+      showPage(windowId, 'settings')
+    },
+    showDownloads: (windowId) => {
+      showPage(windowId, 'downloads')
+    },
+    reopenClosedTab: (windowId) => {
+      const closed = closedTabs.pop()
+      if (closed === undefined) return
+      const target = targetOf(windowId)
+      // The tab's window may be gone (its last tab closed it, D-015): it opens in a new one.
+      if (target === undefined) openWindow({ session: { tabs: [closed], activeIndex: 0 } })
+      else target.manager.reopen(closed)
     },
   }
 }

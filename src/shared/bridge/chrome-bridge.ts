@@ -2,6 +2,7 @@ import type {
   AppInfo,
   Bookmark,
   ContentInsets,
+  DownloadSummary,
   SearchEngineInfo,
   TabId,
   TabsSnapshot,
@@ -64,5 +65,13 @@ export interface ChromeBridge {
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */
     setContentInsets(insets: ContentInsets): Promise<void>
+  }
+  /** The toolbar's downloads button. */
+  readonly downloads: {
+    getSummary(): Promise<DownloadSummary>
+    /** Shows the window's downloads page (an open one, else a new tab). */
+    showPage(): Promise<void>
+    /** Overall progress changed. Returns an unsubscribe function. */
+    onSummaryChanged(listener: (summary: DownloadSummary) => void): () => void
   }
 }

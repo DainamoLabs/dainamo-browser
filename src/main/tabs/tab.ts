@@ -9,9 +9,16 @@ import {
 import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
 import { originOf } from '@shared/url-origin'
 import { committedTitle } from '@shared/url/web-page-url'
+import { DownloadBudget, isUserAction } from '../downloads/download-budget'
 import { urlForLog, type Logger } from '../logging'
 import type { VisitRecorder } from '../services/history'
 import type { FaviconLoader } from './favicon-loader'
+import {
+  isRemovedEntry,
+  sanitizeSessionTab,
+  type HistoryRemoval,
+  type SessionTab,
+} from './session-entries'
 import { VisitTracker, type CommitKind } from './visit-tracker'
 
 /** Chromium's net error for a navigation superseded by another one; not a real failure. */
@@ -52,6 +59,9 @@ export interface TabOptions {
   readonly initialUrl?: string
   /** Opened by a page: shows about:blank until its first document commits. */
   readonly isPopup?: boolean
+  /** Title and icon to show until the page reports its own (a restored tab). */
+  readonly initialTitle?: string
+  readonly initialFavicon?: string | null
 }
 
 /** After the user declines an external-app request, further ones are ignored this long. */
@@ -87,6 +97,14 @@ export class Tab {
   private pageTitle = ''
   /** Session-history position after the last main-frame commit: tells replaceState apart. */
   private entry = { index: -1, count: 0 }
+  /**
+   * The URL of a restored back/forward list's entry while it loads: that commit revisits a
+   * page the user saw before, so it is not a new history visit. Cleared by any other
+   * navigation, and when the load fails or is stopped.
+   */
+  private restoringUrl: string | null = null
+  /** Automatic downloads this tab may still start (D-028). */
+  readonly downloadBudget = new DownloadBudget()
 
   constructor(private readonly options: TabOptions) {
     this.id = options.id
@@ -97,8 +115,8 @@ export class Tab {
     this.visits = options.history === undefined ? undefined : new VisitTracker(options.history)
     this.state = {
       url: this.currentUrl(),
-      title: '',
-      favicon: null,
+      title: (options.initialTitle ?? '').slice(0, MAX_TITLE_LENGTH),
+      favicon: options.initialFavicon ?? null,
       isLoading: this.contents.isLoading(),
       canGoBack: false,
       canGoForward: false,
@@ -139,11 +157,77 @@ export class Tab {
   /** Browser-initiated navigation. Callers validate the URL (isOpenableUrl). */
   load(url: string): void {
     this.requestedUrl = url
+    this.restoringUrl = null
+    // The user typed or picked this URL: a download it leads to is the user's.
+    this.downloadBudget.userNavigated()
     this.setBackgroundFor(url)
     this.contents.loadURL(url).catch((error: unknown) => {
       if (isAbort(error)) return
       this.options.log.warn('tab load failed', { tabId: this.id, url: urlForLog(url), error })
     })
+  }
+
+  /**
+   * Loads a saved back/forward list (session restore, reopen closed tab) and its current
+   * entry. Callers pass a list sanitised by `sanitizeSessionTab`.
+   */
+  restore(saved: SessionTab): void {
+    const current = saved.entries[saved.index]
+    if (current === undefined) return
+    this.requestedUrl = current.url
+    this.restoringUrl = current.url
+    this.setBackgroundFor(current.url)
+    this.contents.navigationHistory
+      .restore({
+        entries: saved.entries.map(({ url, title }) => ({ url, title })),
+        index: saved.index,
+      })
+      .catch((error: unknown) => {
+        // Load failures show the error panel like any other; this only records them.
+        if (isAbort(error)) return
+        this.options.log.info('restored tab did not load', {
+          tabId: this.id,
+          url: urlForLog(current.url),
+          error,
+        })
+      })
+  }
+
+  /**
+   * The tab's back/forward list as a session keeps it (sanitised, without page state), or
+   * null if it has nothing worth keeping (e.g. a popup that never committed a page).
+   */
+  sessionTab(): SessionTab | null {
+    if (this.contents.isDestroyed()) return null
+    const history = this.contents.navigationHistory
+    const entries = history.getAllEntries()
+    if (entries.length === 0) {
+      return this.requestedUrl === ''
+        ? null
+        : sanitizeSessionTab([{ url: this.requestedUrl, title: this.state.title }], 0)
+    }
+    return sanitizeSessionTab(
+      entries.map(({ url, title }) => ({ url, title })),
+      history.getActiveIndex(),
+    )
+  }
+
+  /**
+   * Pages were deleted from browsing history: their back/forward entries go too, as in
+   * Chrome (D-029). The current entry stays; the page is still open.
+   */
+  forgetHistory(removed: HistoryRemoval): void {
+    if (this.contents.isDestroyed()) return
+    const history = this.contents.navigationHistory
+    const active = history.getActiveIndex()
+    const entries = history.getAllEntries()
+    // From the end, so indexes of entries not yet looked at stay valid.
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index]
+      if (index === active || entry === undefined || !isRemovedEntry(entry.url, removed)) continue
+      history.removeEntryAtIndex(index)
+    }
+    this.update(this.navigationState())
   }
 
   reload(bypassCache = false): void {
@@ -269,8 +353,15 @@ export class Tab {
     contents.on('did-stop-loading', () => {
       this.update({ isLoading: false, ...this.navigationState() })
     })
+    contents.on('input-event', (_event, input) => {
+      if (isUserAction(input.type)) this.downloadBudget.userActed()
+    })
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame || details.isSameDocument) return
+      // Another navigation (typed URL, Back, a link) replaces the restored entry's load.
+      if (this.restoringUrl !== null && details.url !== this.restoringUrl) {
+        this.restoringUrl = null
+      }
       this.setBackgroundFor(details.url)
       // A prompt belongs to the page that raised it. The error state is kept until another
       // document commits: a navigation that never commits (stopped, 204, download) must not
@@ -282,7 +373,14 @@ export class Tab {
       // failed loads never reach history. Back, forward and reload commit an entry that
       // already has its title, and send no title update if it does not change.
       this.pageTitle = committedTitle(this.contents.getTitle(), url).slice(0, MAX_TITLE_LENGTH)
-      this.visits?.commit(url, this.commitKind(false), this.pageTitle)
+      const kind = this.commitKind(false)
+      if (this.restoringUrl !== null) {
+        // The page was visited in an earlier session; later title updates are not recorded.
+        this.restoringUrl = null
+        this.visits?.reset()
+      } else {
+        this.visits?.commit(url, kind, this.pageTitle)
+      }
       // A new document: its icon and title are unknown until the page reports them.
       this.faviconRequest += 1
       this.faviconAbort?.abort()
@@ -319,7 +417,10 @@ export class Tab {
     contents.on(
       'did-fail-provisional-load',
       (_event, errorCode, _description, url, isMainFrame) => {
-        if (!isMainFrame || errorCode === ERR_ABORTED) return
+        if (!isMainFrame) return
+        // A restore that failed or was stopped is over; what loads next is a new visit.
+        this.restoringUrl = null
+        if (errorCode === ERR_ABORTED) return
         // The error document replaces the page: its title must not land on that page's row.
         this.pageTitle = ''
         this.visits?.reset()

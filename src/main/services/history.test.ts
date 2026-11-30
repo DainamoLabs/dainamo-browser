@@ -187,4 +187,25 @@ describe('history service', () => {
     expect(await history.query({ limit: 10 })).toEqual([])
     expect(iconPages(db)).toEqual(['https://marked.example/'])
   })
+  it('announces deleted pages to back/forward lists, but not empty deletions', async () => {
+    const { history, visit, setNow } = await setup()
+    const removals: unknown[] = []
+    const stop = history.onRemoved((removed) => removals.push(removed))
+    await visit('https://old.example/', 10 * HOUR)
+    await visit('https://both.example/', 10 * HOUR)
+    await visit('https://both.example/', 99.5 * HOUR)
+    await visit('https://recent.example/', 99.5 * HOUR)
+    setNow(100 * HOUR)
+
+    await history.clear('last-hour')
+    // both.example was also visited before the range: it stays in history and in tabs.
+    expect(removals).toEqual([{ all: false, urls: new Set(['https://recent.example/']) }])
+    await history.clear('last-hour')
+    expect(removals).toHaveLength(1)
+    await history.clear('all')
+    expect(removals.at(-1)).toEqual({ all: true })
+    stop()
+    await history.clear('all')
+    expect(removals).toHaveLength(2)
+  })
 })

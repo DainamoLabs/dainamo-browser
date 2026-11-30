@@ -20,6 +20,15 @@ export interface FixtureResponse {
   readonly delayMs?: number
   /** Sends the body, then drops the connection before the declared length is reached. */
   readonly truncate?: boolean
+  /**
+   * Streams `totalBytes` of zeros (declared in Content-Length) in chunks, one every
+   * `intervalMs`, instead of `body`: a slow download.
+   */
+  readonly stream?: {
+    readonly totalBytes: number
+    readonly chunkBytes: number
+    readonly intervalMs: number
+  }
 }
 
 /** A route: an HTML body, or a full response. */
@@ -92,7 +101,7 @@ function handler(
       response.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found')
       return
     }
-    const { body, type, headers, delayMs, truncate } =
+    const { body, type, headers, delayMs, truncate, stream } =
       typeof route === 'string'
         ? {
             body: route,
@@ -100,8 +109,35 @@ function handler(
             headers: {},
             delayMs: 0,
             truncate: false,
+            stream: undefined,
           }
         : route
+    if (stream !== undefined) {
+      response.writeHead(200, {
+        'Content-Type': type,
+        'Content-Length': String(stream.totalBytes),
+        ...headers,
+      })
+      let sent = 0
+      const timer = setInterval(() => {
+        if (response.destroyed) {
+          clearInterval(timer)
+          return
+        }
+        const size = Math.min(stream.chunkBytes, stream.totalBytes - sent)
+        sent += size
+        if (sent >= stream.totalBytes) {
+          clearInterval(timer)
+          response.end(Buffer.alloc(size))
+        } else {
+          response.write(Buffer.alloc(size))
+        }
+      }, stream.intervalMs)
+      response.on('close', () => {
+        clearInterval(timer)
+      })
+      return
+    }
     if (truncate === true) {
       const length = Buffer.byteLength(body) + 4096
       response.writeHead(200, { 'Content-Type': type, 'Content-Length': String(length) })

@@ -4,6 +4,7 @@ import { ContentArea } from './components/ContentArea'
 import { ExternalRequestBar } from './components/ExternalRequestBar'
 import { TitleBar } from './components/TitleBar'
 import { Toolbar } from './components/Toolbar'
+import { syncDownloads } from './state/downloads'
 import { syncTabs } from './state/tabs'
 import { syncWindowState } from './state/window-state'
 
@@ -15,6 +16,7 @@ import { syncWindowState } from './state/window-state'
 export function App() {
   useEffect(() => syncWindowState(), [])
   useEffect(() => syncTabs(), [])
+  useEffect(() => syncDownloads(), [])
 
   return (
     <div className="flex h-full flex-col">

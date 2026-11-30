@@ -60,6 +60,8 @@ export interface FaviconRequest {
 export interface FaviconLoader {
   /** Resolves the first usable icon among `candidates` (page order), or null. */
   load(candidates: readonly string[], request: FaviconRequest): Promise<string | null>
+  /** The stored icon of `pageUrl` as a data: URL, or null (nothing is fetched). */
+  storedIcon(pageUrl: string): Promise<string | null>
 }
 
 const MAX_CANDIDATES = 4
@@ -188,6 +190,11 @@ export function createFaviconLoader(options: FaviconLoaderOptions): FaviconLoade
         return toDataUrl(found.image)
       }
       return null
+    },
+
+    async storedIcon(pageUrl) {
+      const stored = await guarded('read', () => store.iconForPage(pageUrl), null)
+      return stored === null ? null : toDataUrl(stored)
     },
   }
 }

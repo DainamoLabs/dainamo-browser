@@ -164,12 +164,55 @@ export const clearBrowsingDataSchema = z
   })
   .refine((request) => request.history || request.siteData || request.cache)
 
+export const downloadStateSchema = z.enum(['progressing', 'completed', 'cancelled', 'interrupted'])
+
+/** A download as dainamo://downloads shows it. Where the file was saved is never sent. */
+export const downloadSchema = z.object({
+  id: rowId,
+  /** Without credentials; only the scheme for data: URLs. */
+  url: z.string(),
+  filename: z.string(),
+  mimeType: z.string(),
+  receivedBytes: z.number().int().min(0),
+  /** 0 when the size is unknown. */
+  totalBytes: z.number().int().min(0),
+  state: downloadStateSchema,
+  paused: z.boolean(),
+  /** A paused or interrupted download can continue. */
+  canResume: z.boolean(),
+  /** ms since epoch. */
+  startedAt: z.number().int(),
+  endedAt: z.number().int().nullable(),
+  /** Completed, but the file is no longer where it was saved. */
+  fileMissing: z.boolean(),
+})
+
+/** A change to the downloads list, pushed to open downloads pages. */
+export const downloadEventSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('updated'), download: downloadSchema }),
+  z.object({ kind: z.literal('removed'), id: rowId }),
+  z.object({ kind: z.literal('cleared') }),
+])
+
+/** What the toolbar's downloads button shows. */
+export const downloadSummarySchema = z.object({
+  /** Downloads in progress (paused ones included). */
+  active: z.number().int().min(0),
+  receivedBytes: z.number().int().min(0),
+  totalBytes: z.number().int().min(0),
+  /** An active download has no known size, so overall progress is unknown. */
+  indeterminate: z.boolean(),
+  /** Downloads started since launch: the button appears with the first one. */
+  started: z.number().int().min(0),
+})
+
 /** Where an internal page opens a link: in its own tab, or a new (background) tab. */
 export const openDispositionSchema = z.enum(['current', 'new-tab', 'background-tab'])
 
 const noRequest = z.undefined()
 const noResponse = z.void()
 const tabRequest = z.strictObject({ tabId: tabIdSchema })
+const downloadRequest = z.strictObject({ id: rowId })
 
 export const invokeContract = {
   'app:get-info': {
@@ -430,6 +473,60 @@ export const invokeContract = {
     response: noResponse,
     access: { internal: ['settings'] },
   },
+  /** The downloads list, newest first (at most 500). */
+  'downloads:list': {
+    request: noRequest,
+    response: z.array(downloadSchema),
+    access: { internal: ['downloads'] },
+  },
+  /** Refused (invalid-request) for unknown ids and downloads that have finished. */
+  'downloads:cancel': {
+    request: downloadRequest,
+    response: noResponse,
+    access: { internal: ['downloads'] },
+  },
+  'downloads:pause': {
+    request: downloadRequest,
+    response: noResponse,
+    access: { internal: ['downloads'] },
+  },
+  'downloads:resume': {
+    request: downloadRequest,
+    response: noResponse,
+    access: { internal: ['downloads'] },
+  },
+  /**
+   * Shows a completed download's file in the OS file manager. Main uses the path it stored
+   * for that id; a page never names a path. `missing` when the file is gone.
+   */
+  'downloads:show-in-folder': {
+    request: downloadRequest,
+    response: z.enum(['shown', 'missing']),
+    access: { internal: ['downloads'] },
+  },
+  /** Removes a finished download from the list (the file stays). */
+  'downloads:remove': {
+    request: downloadRequest,
+    response: noResponse,
+    access: { internal: ['downloads'] },
+  },
+  /** Removes every finished download from the list (the files stay). */
+  'downloads:clear': {
+    request: noRequest,
+    response: noResponse,
+    access: { internal: ['downloads'] },
+  },
+  'downloads:get-summary': {
+    request: noRequest,
+    response: downloadSummarySchema,
+    access: { chrome: true },
+  },
+  /** Shows the window's downloads page (activating an open one), from the toolbar button. */
+  'downloads:show-page': {
+    request: noRequest,
+    response: noResponse,
+    access: { chrome: true },
+  },
 } as const satisfies Record<string, InvokeSpec>
 
 export const eventContract = {
@@ -462,6 +559,16 @@ export const eventContract = {
   /** The search engine changed: the address bar's hint follows at once. */
   'search:engine-changed': {
     payload: searchEngineInfoSchema,
+    access: { chrome: true },
+  },
+  /** A download changed, or the list was edited (from any downloads page). */
+  'downloads:changed': {
+    payload: downloadEventSchema,
+    access: { internal: ['downloads'] },
+  },
+  /** Overall download progress changed (the toolbar's downloads button). */
+  'downloads:summary-changed': {
+    payload: downloadSummarySchema,
     access: { chrome: true },
   },
 } as const satisfies Record<string, EventSpec>
@@ -505,5 +612,10 @@ export type NewTabPreferenceKey = (typeof NEW_TAB_PREFERENCE_KEYS)[number]
 export type WallpaperOutcome = InvokeResponse<'newtab:choose-wallpaper'>['outcome']
 export type PageSettableSettingKey = (typeof PAGE_SETTABLE_SETTING_KEYS)[number]
 export type ClearBrowsingDataRequest = z.output<typeof clearBrowsingDataSchema>
+export type Download = z.output<typeof downloadSchema>
+export type DownloadState = z.output<typeof downloadStateSchema>
+export type DownloadEvent = z.output<typeof downloadEventSchema>
+export type DownloadSummary = z.output<typeof downloadSummarySchema>
+export type ShowInFolderOutcome = InvokeResponse<'downloads:show-in-folder'>
 export type DownloadDirectoryOutcome =
   InvokeResponse<'settings:choose-download-directory'>['outcome']

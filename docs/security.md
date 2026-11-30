@@ -199,7 +199,37 @@ denied.
 
 ### Downloads
 
-Files are never opened automatically. The save location is explicit.
+- Files are never opened automatically, and the browser offers no "open file" action
+  (D-027). The save location is the configured folder or one the user chose in a native
+  dialog.
+- A completed download is marked as coming from the internet before it gets its final
+  name: `com.apple.quarantine` on macOS, the `Zone.Identifier` Mark-of-the-Web on Windows
+  (untested), so the OS checks it when it is first opened. Linux has no such mark. A
+  marking failure is logged and the file kept.
+- Downloads are written under a partial name and renamed on completion, so a cut-off
+  download never looks complete; leftovers are deleted at startup.
+- Pages cannot start downloads in a loop: one per tab until the user acts, three per click
+  or key press (D-028). Save dialogs are limited per window.
+- Server-suggested names are untrusted: only a sanitized last path component is used
+  (no `..`, separators, control, bidi or zero-width characters, leading dots or Windows
+  device names). An existing file is never overwritten, except one the user picked in the
+  save dialog, which asked them to confirm replacing it.
+- Download channels belong to `dainamo://downloads` only and take a download id, never a
+  path. "Show in folder" reveals only the path main stored for a completed download.
+  The browser UI receives only an aggregate progress summary.
+- Stored download URLs have credentials removed; `data:` URLs are stored as the scheme
+  alone.
+- **Not in Phase 1:** no dangerous-file-type warnings and no Safe Browsing or other
+  reputation checks. Chromium's own checks in Electron are not relied on. Executables are
+  saved like any other file (never run).
+
+### Session restore
+
+The saved session (only kept while "Continue where you left off" is chosen) stores each
+tab's entry URLs and titles: no page state (form data, scroll position), no credentials in
+URLs, and only http(s), `about:blank` and internal pages. The closed-tab stack lives in
+memory. Deleting history removes the deleted pages from back/forward lists, closed tabs and
+the saved session at once (D-029).
 
 ### Content Security Policy (internal pages and browser UI)
 

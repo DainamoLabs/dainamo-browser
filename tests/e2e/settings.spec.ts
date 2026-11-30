@@ -375,13 +375,14 @@ test('with no window open (macOS), Settings opens a window showing it', async ()
     .toEqual(['dainamo://settings/'])
 })
 
-test('startup and download choices are stored, marked WIP, and persist across a restart', async () => {
+test('startup and download choices are stored and persist across a restart', async () => {
   const folder = join(files, 'My Downloads')
   const first = await launch()
   await typeAddress(first.ui, 'dainamo://settings/startup')
   const startup = await pageAt(first.app, 'dainamo://settings/startup')
   await expect(startup.getByTestId('startup-new-tab')).toBeChecked()
-  await expect(startup.getByTestId('startup-restore-wip')).toBeVisible()
+  // Session restore works since M8: no WIP badge.
+  await expect(startup.getByText('WIP')).toHaveCount(0)
   await startup.getByTestId('startup-restore').check()
   await expect(startup.getByTestId('startup-restore')).toBeChecked()
 
@@ -393,7 +394,7 @@ test('startup and download choices are stored, marked WIP, and persist across a 
   await expect(await hintFor(first.ui, 'hello')).toHaveText('Search Fixture')
 
   await startup.getByTestId('settings-nav-downloads').click()
-  await expect(startup.getByTestId('downloads-wip')).toBeVisible()
+  await expect(startup.getByText('WIP')).toHaveCount(0)
   await expect(startup.getByTestId('downloads-location')).toHaveText('Your Downloads folder')
   // The folder comes from the native dialog (stubbed here); a cancel changes nothing.
   await stubOpenDialog(first.app, null)
@@ -429,8 +430,8 @@ test('startup and download choices are stored, marked WIP, and persist across a 
   expect(storedSetting('downloads.askWhereToSave')).toBe(true)
 
   const second = await launch()
-  // Session restore is M8: a launch still opens the new-tab page.
-  expect(await activeUrl(second.ui)).toBe('dainamo://newtab/')
+  // "Continue where you left off": the settings tab comes back (session.spec covers restore).
+  expect(await activeUrl(second.ui)).toMatch(/^dainamo:\/\/settings\//)
   await expect(await hintFor(second.ui, 'hello')).toHaveText('Search Fixture')
   await typeAddress(second.ui, 'dainamo://settings/downloads')
   const downloads = await pageAt(second.app, 'dainamo://settings/downloads')

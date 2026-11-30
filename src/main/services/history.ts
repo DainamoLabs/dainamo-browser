@@ -7,6 +7,7 @@ import {
 import { historyUrlOf } from '@shared/url/web-page-url'
 import { urlForLog, type Logger } from '../logging'
 import { pageKey, type FaviconStore } from '../storage/favicon-store'
+import type { HistoryRemoval } from '../tabs/session-entries'
 import type {
   HistoryEntry,
   HistoryQuery,
@@ -39,6 +40,11 @@ export interface HistoryService extends VisitRecorder {
    * bookmark or shortcut goes away).
    */
   forgetIconIfUnused(url: string): Promise<void>
+  /**
+   * The user deleted pages from history (a row, a time range, everything): back/forward
+   * lists and closed tabs forget them too (D-029). Not called for retention expiry.
+   */
+  onRemoved(listener: (removed: HistoryRemoval) => void): () => void
 }
 
 export interface HistoryServiceOptions {
@@ -59,6 +65,18 @@ export interface HistoryServiceOptions {
 export function createHistoryService(options: HistoryServiceOptions): HistoryService {
   const { repository, favicons, log } = options
   const now = options.now ?? Date.now
+  const removedListeners = new Set<(removed: HistoryRemoval) => void>()
+
+  const announce = (removed: HistoryRemoval) => {
+    if (!removed.all && removed.urls.size === 0) return
+    for (const listener of removedListeners) {
+      try {
+        listener(removed)
+      } catch (error) {
+        log.error('a history removal listener failed', { error })
+      }
+    }
+  }
 
   const keptIconPages = () => {
     const keep = new Set<string>()
@@ -115,7 +133,9 @@ export function createHistoryService(options: HistoryServiceOptions): HistorySer
     query: (query) => repository.query(query),
 
     async deleteEntry(run) {
-      await forgetIcons(await repository.deleteRun(run))
+      const removed = await repository.deleteRun(run)
+      await forgetIcons(removed)
+      announce({ all: false, urls: new Set(removed) })
     },
 
     async clear(range) {
@@ -124,17 +144,28 @@ export function createHistoryService(options: HistoryServiceOptions): HistorySer
         await repository.clear()
         const forgotten = await favicons.forgetAllPages(keptIconPages())
         log.info('cleared all history', { favicons: forgotten })
+        announce({ all: true })
         return
       }
+      // Pages visited in the range keep their entries if they were also visited before it
+      // (they stay in history); only pages history no longer has are removed.
       const removed = await repository.deleteSince(from)
       await forgetIcons(removed)
       log.info('cleared history', { range, pages: removed.length })
+      announce({ all: false, urls: new Set(removed) })
     },
 
     async expire() {
       const removed = await repository.deleteBefore(now() - HISTORY_RETENTION_MS)
       await forgetIcons(removed)
       return removed.length
+    },
+
+    onRemoved(listener) {
+      removedListeners.add(listener)
+      return () => {
+        removedListeners.delete(listener)
+      }
     },
 
     async forgetIconIfUnused(url) {

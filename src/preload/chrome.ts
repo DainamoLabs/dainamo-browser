@@ -59,6 +59,12 @@ const bridge: ChromeBridge = Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>
       invoke('layout:set-content-insets', { ...insets }),
   }),
+  downloads: Object.freeze({
+    getSummary: () => invoke('downloads:get-summary'),
+    showPage: () => invoke('downloads:show-page'),
+    onSummaryChanged: (listener: Parameters<ChromeBridge['downloads']['onSummaryChanged']>[0]) =>
+      subscribe('downloads:summary-changed', listener),
+  }),
 })
 
 contextBridge.exposeInMainWorld('dainamo', bridge)

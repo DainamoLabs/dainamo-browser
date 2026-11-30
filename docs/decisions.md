@@ -482,3 +482,127 @@ value}` (key from an explicit `PAGE_SETTABLE_SETTING_KEYS` enum; value validated
 new-tab and page channels now use `dainamo://downloads`. Startup and download settings are
 stored and labelled WIP until M8 reads them. A background new-tab page still refreshes its
 engine and toggles only when it becomes visible.
+
+### D-026 — Session restore saves URLs and titles only, lazily restored (2026-11-30)
+
+**Context:** M8 restores tabs with their back/forward history after a restart or crash, and
+reopens closed tabs. Electron's `navigationHistory.getAllEntries()` also returns each
+entry's `pageState` (Chromium's serialized form and scroll state).
+
+**Decision:**
+
+- A tab is saved as its entries (URL, title) and current index; `pageState` is dropped, so
+  form contents and other page state never reach the profile. Restore works without it
+  (verified in Electron 45); only scroll and form state are lost.
+- Entries are filtered like openable URLs (http(s), `about:blank`, internal pages),
+  credentials are stripped, and a tab keeps at most 50 entries around its current one.
+- The session is stored only while `startup.behavior` is `restore`. Switching to "Open a
+  new tab" deletes it, so a profile never holds a session the user did not ask for.
+- A save is scheduled only when a window's tab order, active tab, or a tab's URL, title or
+  back/forward availability changes (not for spinners, icons or audio), and saves are
+  throttled to one a second (not debounced, so continuous navigation still saves). At
+  `before-quit`, and when the last window starts closing, the session is written and
+  frozen: windows close before `will-quit`, and their closing must not save an empty
+  session. Opening a window unfreezes it. Closing the last _tab_ (D-015) does save an empty
+  window list: the user closed the tabs.
+- Only the active tab of each window loads at startup; others are `UnloadedTab`s without
+  webContents until activated. The restored load does not count as a history visit; any
+  other navigation before it commits (typed URL, Back, Stop, a failure) ends that
+  exemption.
+- Reopen closed tab uses one app-wide, in-memory stack of 25 tabs (not per window, so a tab
+  whose closing closed its window can still be reopened, in a new window on macOS). Tabs
+  closed together with their window are not pushed. Deleting history updates it (D-029).
+
+**Rejected:** saving `pageState` (privacy; the profile would hold form data); saving the
+session regardless of the setting; restoring every tab eagerly (startup cost and network
+requests from tabs the user may never look at); a per-window stack.
+
+### D-027 — Downloads: partial names, marked as downloaded, never opened, pages act by id (2026-11-30)
+
+**Context:** M8 handles `will-download`. Electron requires the save path to be set
+synchronously in the event, or it shows its own dialog that bypasses the per-window dialog
+guard (and cannot be stubbed in tests). With `setSavePath`, Chromium writes straight to
+that path and sets no macOS quarantine attribute or Windows Mark-of-the-Web.
+
+**Decision:**
+
+- The save path is always set synchronously, to a partial file: `<final name>.dainamo-partial`
+  next to the final name, or (in "ask where to save" mode) `<profile>/downloads-pending/<uuid>`
+  while the guarded native save dialog is open. On completion the file is marked and moved
+  to its final name; a cancelled or failed download's partial file is deleted, and so are
+  those of downloads still running at quit. At startup, partial files of rows a crash left
+  `progressing` are deleted (rows become `interrupted`) and the pending folder is emptied.
+  A cut-off download therefore never looks like a complete file. The suffix differs from
+  Chrome's `.crdownload` and Firefox's `.part`, so cleanup never touches their files.
+- **Marking:** before the file gets its final name it receives `com.apple.quarantine`
+  (`0081;<hex time>;<app name>;<UUID>`, via `/usr/bin/xattr` with `execFile`, no shell) on
+  macOS, or the `Zone.Identifier` stream (`ZoneId=3`, the credential-free http(s) URL or
+  `about:internet`) on Windows; it is marked again if it had to be copied to another file
+  system. Linux gets nothing (no common convention). If marking fails the download still
+  completes and the failure is logged as an error: deleting the file would lose what the
+  user asked for, and the file is no more dangerous than one from a browser without
+  marking. The source URL is not put in the macOS attribute (the attribute has no URL
+  field; the URL would go to the LaunchServices quarantine database, which we don't write).
+- **Never overwrite** a file, with one exception: a path the user picked in the save dialog
+  where a file already existed at that moment, since the OS dialog asked them to confirm
+  replacing it. That replace is a `rename` (atomic), or across file systems a copy to a
+  temporary name in the target folder renamed over it. A file that appears at a picked
+  path after the dialog, or at a default-folder name while downloading, is never replaced;
+  the download gets a numbered name. Server-suggested names are sanitized in main.
+- **Save dialogs** queue one at a time per window, at most 3 waiting per window (further
+  downloads from that window are refused); dialogs of different windows don't wait on each
+  other. If the guard refuses the dialog because another file dialog is open on the window,
+  the download is cancelled.
+- There is no "open file" action and nothing opens automatically; "show in folder" is the
+  only way out of the browser. Revisit with dangerous-type warnings.
+- Download channels belong to `dainamo://downloads`; requests carry an id, and main uses the
+  path it stored. The browser UI gets only an aggregate summary for the toolbar button.
+- Interrupted downloads are not resumed across restarts. History keeps at most 1,000 rows;
+  URLs are stored without credentials, `data:` URLs as the scheme only.
+
+**Rejected:** letting Electron show its own save dialog (unguarded, untestable);
+`setSaveDialogOptions` (same dialog); writing under the final name (a crash leaves a
+truncated file that looks complete); deleting a download whose marking failed; always
+numbering a picked path even after the OS confirmed the replace (the user would find
+`name (1)` after saying "Replace"); an "open" button (executes untrusted files with no
+type warnings or reputation checks).
+
+### D-028 — A per-tab budget for downloads a page starts on its own (2026-11-30)
+
+**Context:** Electron has no download limiter (Chrome has one, which asks "This site is
+trying to download multiple files"), and `will-download` does not say whether a user gesture
+started the download. A page could start downloads in a loop: in normal mode filling the
+folder with `x (1)` … `x (999)`, in ask mode queueing dialogs and pending files.
+
+**Decision:** each tab has a budget (`src/main/downloads/download-budget.ts`): one download
+when the tab opens or the user loads a URL in it (address bar, internal-page links), and up
+to three after each user action in its page (mouse down, key down, touch start or tap, from
+the webContents `input-event`). Page-initiated loads do not refill it, so a page reloading
+itself gains nothing. A download over budget is cancelled with `event.preventDefault()`
+before anything is written, and logged. Only tabs download: webContents that are not a tab
+get no downloads.
+
+**Consequences:** a page that legitimately downloads more than three files per click (a
+"download all" button) gets three; there is no prompt to allow more until the permissions
+panel (M9) can host one. Blocked downloads are not shown in the downloads list.
+
+**Rejected:** a time-window rate limit like the popup limiter (a slow loop still fills the
+disk); per-origin limits (one tab is what a user sees misbehave).
+
+### D-029 — Deleting history also deletes it from back/forward lists and closed tabs (2026-11-30)
+
+**Context:** with session restore, back/forward entries of open tabs are written to the
+profile. Clearing history used to leave them there (and in the closed-tab stack) until the
+next save.
+
+**Decision:** the history service announces pages the user deleted (a history-page row, a
+time range, or everything; not retention expiry). Open tabs (loaded and unloaded) remove
+the back/forward entries of those pages (by history URL, ignoring the fragment), keeping
+the current entry, as Chrome does; "everything" keeps only the current entries. The closed
+tab stack drops those entries and any closed tab whose current page was deleted. The
+session is then rewritten at once. A page visited both inside and before a cleared range
+stays in history, so its entries stay too.
+
+**Consequences:** the downloads list is separate from browsing history: it is cleared from
+`dainamo://downloads` ("Clear list", "Remove from list"), not by Settings → Clear browsing
+data. Internal pages in back/forward lists are kept for partial deletions.
