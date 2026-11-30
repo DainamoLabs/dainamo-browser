@@ -1,0 +1,9 @@
+{
+  // Playwright tests drive the main process (Node) and evaluate code in renderers (DOM).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM"],
+    "types": ["node"]
+  },
+  "include": ["tests/e2e/**/*.ts", "src/shared/**/*.ts"]
+}

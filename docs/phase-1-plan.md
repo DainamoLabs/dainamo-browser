@@ -1,0 +1,227 @@
+# Phase 1 implementation plan
+
+Goal: a stable, secure, good-looking browser foundation. Each milestone ends with a
+validation step, and we don't start the next milestone until that step passes. In each
+milestone's status line, record "done" only for work that is implemented and tested.
+
+## Target versions (checked 2026-11-29)
+
+| Package                         | Version    | Notes                                                               |
+| ------------------------------- | ---------- | ------------------------------------------------------------------- |
+| electron                        | 45.5.x     | Chromium 156, Node 24.22                                            |
+| electron-vite                   | 6.x        |                                                                     |
+| vite                            | 8.x        |                                                                     |
+| react / react-dom               | 19.x       |                                                                     |
+| typescript                      | **6.0.x**  | pinned, see D-001                                                   |
+| tailwindcss + @tailwindcss/vite | 4.x        |                                                                     |
+| zustand                         | 5.x        |                                                                     |
+| lucide-react                    | latest     |                                                                     |
+| zod                             | 4.x        |                                                                     |
+| electron-builder                | 26.x       |                                                                     |
+| @electron/fuses                 | latest     |                                                                     |
+| vitest                          | 5.x        |                                                                     |
+| @playwright/test                | 1.65.x     | uses `_electron`                                                    |
+| eslint + typescript-eslint      | 10.x / 8.x |                                                                     |
+| prettier                        | 3.x        |                                                                     |
+| sqlite-vec                      | 0.1.9      | installed in Phase 1 so packaging is proven; not used until Phase 5 |
+
+Package manager: **npm**.
+
+## Milestones
+
+### M0 — Repository bootstrap
+
+- Set up `package.json`, the electron-vite config, strict TS configs (one per process),
+  ESLint with an import-boundary rule (`core`/`shared` must not import `electron`),
+  Prettier, Vitest and Tailwind v4.
+- Create the folder structure from the [architecture](architecture.md).
+- Move brand assets:
+  - `Orange%20D-Shaped%20Turbine%20Emblem.png` → `resources/brand/dainamo-logo-source.png`
+  - `mockups/` → `docs/design/mockups/`
+- Trace a clean `resources/brand/dainamo-logo.svg` (drops the speckle artifacts in the
+  PNG). Generate app icons from it.
+- **Validate:** `npm run typecheck`, `lint`, `test` and `dev` all pass, and an empty window
+  opens.
+
+**Status: done (2026-11-29).** Verified results:
+
+- `npm run check` passes: typecheck in 5 environments, lint, format check, 15 unit tests.
+- `npm run test:e2e` passes 5 smoke tests:
+  - the window opens with its UI loaded
+  - the app uses the isolated profile directory
+  - the browser UI is context-isolated, with no `require` or `process` and a frozen bridge
+  - the OS reports renderer processes as sandboxed
+  - the production CSP is present
+- `secureWebPreferences()` is the single source of `webPreferences`, with unit tests
+  showing callers cannot weaken it.
+- `npm run dev` launches.
+- Lint rules were checked against deliberate violations: `electron` imported in shared code
+  or a renderer, `window` or `process` used in shared code, `dangerouslySetInnerHTML`,
+  default exports, and an empty `catch` are all rejected.
+- The logo was redrawn as a parametric SVG (`scripts/brand/generate-logo.py`, about 94%
+  overlap with the source shape). Accent `#fc8f01` was sampled from the source.
+
+Notes:
+
+- Renderer bundles are not minified. They load from local disk, so this has negligible
+  impact; revisit in M10.
+- Only tested on macOS arm64.
+
+### M1 — Window shell and security baseline
+
+- BrowserWindow with platform title-bar handling (see the architecture doc).
+- Browser UI renderer with design tokens.
+- Global `web-contents-created` hardening.
+- `dainamo://` privileged scheme. In dev it proxies to the Vite server. In prod it serves
+  files with a CSP header.
+- IPC contract, router, sender policy, and both preloads.
+- Logger with redaction.
+- Single-instance lock and orderly shutdown.
+- **Validate:** unit tests for sender policy, schema rejection and scheme guards. Manual
+  launch on macOS.
+
+### M2 — Tabs
+
+- TabManager with one WebContentsView per tab. Attach and detach on switch. Inset-based
+  layout.
+- Create, switch and close tabs, and reorder by dragging.
+- Title, favicon, loading spinner and progress.
+- `render-process-gone` → crashed-tab panel.
+- Popups open as tabs. State updates to the UI are coalesced.
+- **Validate:** e2e tests for create, switch and close (including closing the last tab) and
+  for a popup opening a tab. Resizing doesn't leave gaps. Profiling shows no leaked views
+  or listeners after 50 open/close cycles.
+
+### M3 — Navigation and address bar
+
+- Back, forward, reload, stop and hard reload.
+- Address bar: shows the URL, selects all on focus, Esc reverts, shows a security
+  indicator.
+- `classifyInput` and search-engine presets (DuckDuckGo default; Google, Bing, Brave, and a
+  custom template).
+- Error panel for failed loads and TLS errors.
+- External-protocol confirmation and a Chrome-compatible user agent.
+- **Validate:** unit tests for the classifier, including edge cases (`localhost:3000`, IPv6,
+  `foo.local`, `what is 2+2`). e2e tests navigate against a local fixture server, cover
+  back and forward, and check that the failure panel appears.
+
+### M4 — Storage
+
+- `node:sqlite` connection, migration runner, settings repository with a zod schema and
+  defaults, and the favicon cache served via `dainamo://favicon/…`.
+- **Validate:** migration tests on an in-memory DB, including an upgrade from each prior
+  version. Settings round-trip tests. Corrupt or invalid setting values fall back to
+  defaults, and that fallback is logged.
+
+### M5 — History and bookmarks
+
+- Record a visit on each top-level navigation, excluding `dainamo://`.
+- `dainamo://history`: grouped by day, searchable, delete one entry, clear by time range.
+- Bookmarks: star button in the address bar, toggled with Cmd/Ctrl+D. Edit-name popover.
+  `dainamo://bookmarks` lists bookmarks with edit, delete and open. The schema supports
+  folders, but the UI is flat.
+- **Validate:** repository unit tests. e2e tests: visit → appears in history; bookmark →
+  appears on the bookmarks page → remove.
+
+### M6 — New-tab page
+
+- Logo, centered input with an explicit Web / Ask AI mode and an Enter hint.
+- Shortcuts:
+  - add, edit, remove, reorder
+  - default set: YouTube, GitHub, Reddit, X
+  - cached favicons with a letter-tile fallback
+- Feature cards (Ask AI, Research, Automate, Memory), shown with a **"WIP"** badge and
+  non-interactive.
+- Customization panel with separate toggles for shortcuts, AI elements and wallpaper.
+  The wallpaper is off by default; users can pick an image, which is copied into the
+  profile and served via `dainamo://wallpaper`.
+- **Validate:** e2e tests: add, edit and remove a shortcut; mode toggle; navigate from the
+  new-tab page; toggles hide their sections. Visual check against the mockup.
+
+### M7 — Settings
+
+- `dainamo://settings` sections:
+  - Search engine
+  - On startup (restore session or open new tab)
+  - New tab
+  - Downloads (location, ask each time)
+  - Privacy (clear browsing data, site permissions)
+  - Appearance (dark; light marked WIP)
+  - AI (placeholder)
+  - About (versions, license)
+- **Validate:** e2e tests: change the search engine → the address bar uses it; settings
+  persist across a restart.
+
+### M8 — Session restore and downloads
+
+- Save session continuously (debounced) and when the app quits.
+- Restore tabs with navigation history (`navigationHistory.restore`). Restored tabs load
+  lazily.
+- Reopen closed tab (Cmd/Ctrl+Shift+T).
+- Downloads: progress indicator in the toolbar, `dainamo://downloads`, cancel, pause,
+  resume, show in folder.
+- **Validate:** e2e tests: open 3 tabs → restart → tabs and back history restored. Download
+  a fixture file → it completes and appears in the list.
+
+### M9 — Permissions, keyboard shortcuts, AI sidebar
+
+- Permission prompt panel; decisions stored per origin.
+- Command registry; native app menu on macOS; `before-input-event` dispatch on every
+  webContents so shortcuts work even when page content has focus.
+- AI sidebar: collapsible and resizable, with placeholder content. The Ask AI mode on the
+  new-tab page opens it.
+- `core/ai` types.
+- **Validate:** e2e tests: shortcuts work while focus is inside page content; sidebar
+  toggles and resizes the content view; geolocation prompt allow and block.
+
+### M10 — Packaging, tests and docs
+
+- electron-builder config (mac dmg/zip, win nsis, linux AppImage/deb), fuses, `asarUnpack`
+  for sqlite-vec.
+- `docs/development.md` covering host setup, Docker/Xvfb, testing, building and
+  troubleshooting.
+- Fill the remaining test gaps.
+- **Validate:** an unsigned macOS build launches and passes a smoke test. Run
+  `npm audit --omit=dev`.
+
+## Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere)
+
+| Action                              | Shortcut                                           |
+| ----------------------------------- | -------------------------------------------------- |
+| New tab / close tab / reopen closed | ⌘T / ⌘W / ⌘⇧T                                      |
+| Focus address bar                   | ⌘L, F6, Alt+D (Win/Linux)                          |
+| Reload / hard reload / stop         | ⌘R, F5 / ⌘⇧R / Esc                                 |
+| Back / forward                      | ⌘[ / ⌘], Alt+← / Alt+→ (Win/Linux)                 |
+| Next / previous tab                 | Ctrl+Tab / Ctrl+Shift+Tab, ⌘⌥→ / ⌘⌥← (macOS)       |
+| Go to tab 1–8 / last tab            | ⌘1–8 / ⌘9                                          |
+| Bookmark page                       | ⌘D                                                 |
+| History / downloads / settings      | ⌘Y (⌘⇧H on macOS) / ⌘⇧J (Ctrl+J on Win/Linux) / ⌘, |
+| Zoom in / out / reset               | ⌘+ / ⌘- / ⌘0                                       |
+| Toggle AI sidebar                   | ⌘⇧. (to be confirmed for conflicts)                |
+
+## Out of scope for Phase 1 (tracked)
+
+- Address-bar suggestions.
+- Find in page (stretch goal for M9).
+- Bookmark folders UI and bookmark import.
+- Multiple windows. The architecture supports them; the UI only opens one.
+- Tab discarding under memory pressure.
+- A light theme.
+- All real AI functionality.
+
+## Known platform limitations to communicate
+
+- **DRM video** (Netflix, Spotify web, etc.): stock Electron ships without Widevine. A fix
+  needs castLabs' Electron build or similar; decide before Phase 6.
+- **Chrome extensions**: Electron's extension support is partial. Not planned for Phase 1.
+- **Linux packaging**: Ubuntu 23.10+ restricts unprivileged user namespaces through
+  AppArmor, which breaks Chromium's sandbox in AppImages. Packages need an AppArmor profile
+  or a SUID `chrome-sandbox`. Address in M10 / Phase 6, never with `--no-sandbox`.
+- **Testing coverage in this environment**: development and testing happen on macOS
+  (arm64). Windows and Linux behavior, including title-bar overlay support on Linux, is
+  untested until CI or hosts are available.
+
+## Open items
+
+- **Bundle/app ID:** `com.dainamolabs.browser` is a placeholder. Confirm before the first
+  distributable build (M10).

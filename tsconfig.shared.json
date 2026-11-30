@@ -1,0 +1,12 @@
+{
+  // Environment-neutral code. The DOM lib supplies web-platform APIs that exist in both Node
+  // and renderers (URL, fetch, AbortSignal, TextDecoder, streams). Node types are omitted, and
+  // renderer-only globals (window, document, …) are banned by ESLint for these folders.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM"],
+    "types": []
+  },
+  "include": ["src/shared/**/*.ts", "src/core/**/*.ts"],
+  "exclude": ["**/*.test.ts"]
+}

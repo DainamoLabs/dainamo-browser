@@ -1,0 +1,58 @@
+# Roadmap
+
+**Your web. Your models. Your rules.**
+
+| Phase | Theme                      | Status                                              |
+| ----- | -------------------------- | --------------------------------------------------- |
+| 1     | Browser foundation         | **planned**, see [phase-1-plan.md](phase-1-plan.md) |
+| 2     | AI integration             | not started                                         |
+| 3     | Contextual intelligence    | not started                                         |
+| 4     | Agentic browsing           | not started                                         |
+| 5     | Memory and personalization | not started                                         |
+| 6     | Public release             | not started                                         |
+
+## Phase 1 — Browser foundation
+
+- A secure Electron shell with WebContentsView tabs.
+- Navigation and the address bar, with configurable search.
+- New-tab page with shortcuts.
+- History, bookmarks, session restore and downloads.
+- Settings, keyboard shortcuts, and an AI sidebar placeholder.
+- Typed IPC, tests and documentation.
+
+## Phase 2 — AI integration
+
+- Connections to local and cloud models: Ollama, llama.cpp, LM Studio, OpenAI-compatible
+  endpoints, OpenAI, Anthropic and Gemini.
+- Model configuration UI, with API keys stored via `safeStorage`.
+- Streaming chat in the sidebar, with cancellation.
+- Awareness of the current page, page summarization and actions on selected text.
+- Replace the "WIP" new-tab feature cards with working features.
+
+## Phase 3 — Contextual intelligence
+
+- Awareness across tabs and explicit context selection.
+- Research across multiple pages.
+- AI-assisted tab organization.
+- Persistent conversations stored in SQLite.
+
+## Phase 4 — Agentic browsing
+
+- Structured browser tools over in-process CDP.
+- Autonomous navigation and multi-step tasks.
+- Permission and approval system (see [security.md](security.md)).
+- Agent activity visualization, with cancellation.
+
+## Phase 5 — Memory and personalization
+
+- Semantic browsing history and local embeddings (`sqlite-vec`).
+- Persistent AI memory that users can inspect and delete.
+- Retrieval of relevant context.
+
+## Phase 6 — Public release
+
+- Performance work and tab discarding.
+- External security review.
+- Testing on Windows, macOS and Linux (X11 and Wayland).
+- Signed installers and secure auto-updates.
+- User documentation and public distribution.

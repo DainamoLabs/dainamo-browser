@@ -1,0 +1,294 @@
+# Architecture
+
+Status: **Phase 1 — planned, not yet implemented.** This document describes the target
+architecture for the Phase 1 foundation and the seams left for later phases. Update it when
+the implementation diverges. Individual decisions and their rationale live in
+[decisions.md](decisions.md).
+
+## Goals that shape the design
+
+1. **Trusted UI and untrusted web content are separate.** Websites never reach Node.js,
+   Electron APIs or unrestricted IPC.
+2. **Main process is the source of truth** for browser state (tabs, navigation, downloads,
+   settings). Renderers send _intents_ and render _state_.
+3. **Domain logic is Electron-free where practical**, so the AI and agent layers can be
+   tested and evolved without a running browser.
+4. **Local-first.** All state lives in the user's profile directory. No backend, no accounts.
+
+## Process model
+
+```
+┌──────────────────────────── BrowserWindow (one per window) ────────────────────────────┐
+│  Browser UI webContents  (React "chrome" app, trusted, preload: chrome.ts)              │
+│  ┌──────────────────────────────────────────────────────────────────────────────────┐   │
+│  │ tab strip · toolbar · address bar                                                │   │
+│  ├──────────────────────────────────────────────────────────────┬───────────────────┤   │
+│  │                                                              │                   │   │
+│  │   WebContentsView — active tab  (sandboxed, untrusted)       │   AI sidebar      │   │
+│  │   inactive tab views are detached, not destroyed             │   (React, in the  │   │
+│  │                                                              │   browser UI)     │   │
+│  └──────────────────────────────────────────────────────────────┴───────────────────┘   │
+└─────────────────────────────────────────────────────────────────────────────────────────┘
+          ▲ intents (invoke)            │ state events
+          │                             ▼
+┌──────────────────────────────── Main process ───────────────────────────────────────────┐
+│ app lifecycle · window manager · TabManager · navigation guards · dainamo:// protocol   │
+│ IPC router (schema validation + sender policy) · shortcuts · downloads · permissions    │
+│ services (history, bookmarks, settings, session, shortcuts, favicons) → storage (SQLite)│
+└─────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Browser UI** (`src/renderer/chrome`): one React app per window, rendered in the
+  `BrowserWindow`'s own webContents. Includes the tab strip, the toolbar, the AI sidebar,
+  and the error and permission panels that cover the content area.
+- **Tabs**: each tab owns exactly one `WebContentsView`. Only the active tab's view is
+  attached to the window. Inactive views are detached (Chromium throttles them) and stay alive.
+  Tabs restored from a saved session are created **lazily**, so no webContents exists until
+  the tab is activated.
+- **Internal pages** (`src/renderer/internal`): new tab, settings, history, bookmarks,
+  downloads. They are served from the privileged `dainamo://` scheme and load **inside tab
+  views** like any other page. Back/forward therefore works across internal and external
+  pages (see [decisions.md](decisions.md#d-002)).
+
+### Why internal pages run in tab views and not in the browser UI
+
+If the browser UI rendered internal pages itself, they would sit outside the tab's
+navigation history. Back/forward between the new-tab page and a website would break.
+Loading them in the tab's webContents keeps one history per tab. The cost is that a tab
+webContents can host both trusted and untrusted documents over time. We handle that with:
+
+1. A dedicated preload (`src/preload/internal.ts`) that exposes its API **only** when
+   `location.protocol === "dainamo:"`. Without that check the API never reaches the page.
+2. **Main-side enforcement**: every IPC handler checks `event.senderFrame` and requires a
+   top-level frame whose committed URL is on the `dainamo:` origin and whose host is allowed
+   for that channel. Item 1 only narrows what pages can see. This check is the actual
+   security boundary.
+3. Navigation guards stop web content from navigating, redirecting, opening popups or
+   framing into `dainamo://`. Only browser-initiated navigations (address bar, UI commands,
+   session restore) can reach internal pages.
+
+## Directory structure
+
+```
+dainamo-browser/
+├── AGENTS.md · CLAUDE.md · README.md · LICENSE
+├── docs/                       architecture, security, roadmap, plans, decisions
+├── resources/
+│   ├── brand/                  logo source PNG + parametric SVGs (mark, mono, app icon)
+│   └── icons/                  generated app icons (icns/ico/png)
+├── src/
+│   ├── main/                   Electron main process
+│   │   ├── index.ts            bootstrap only — wires modules together
+│   │   ├── app/                lifecycle, single-instance lock, orderly shutdown
+│   │   ├── windows/            BrowserWindow creation, platform title-bar handling
+│   │   ├── tabs/               TabManager, Tab (WebContentsView wrapper), layout
+│   │   ├── navigation/         navigation guards, popups, external protocols, UA
+│   │   ├── protocols/          dainamo:// handler (pages, favicons, wallpaper)
+│   │   ├── ipc/                router, sender policy, per-domain handlers
+│   │   ├── shortcuts/          command registry, accelerators, before-input-event
+│   │   ├── downloads/          download tracking
+│   │   ├── permissions/        permission request/check handlers, prompts
+│   │   ├── services/           history, bookmarks, settings, session, shortcuts, favicons
+│   │   ├── storage/            SQLite connection, migrations/, repositories
+│   │   └── logging/            structured logger with secret redaction
+│   ├── preload/
+│   │   ├── chrome.ts           API for the browser UI
+│   │   └── internal.ts         API for dainamo:// pages (conditionally exposed)
+│   ├── renderer/
+│   │   ├── chrome/             browser UI app (tab strip, toolbar, sidebar)
+│   │   ├── internal/           internal pages app (newtab, settings, history, …)
+│   │   └── ui/                 shared design system: tokens, components, icons
+│   ├── shared/                 cross-process contracts & pure logic
+│   │   ├── ipc/                channel contract + zod schemas
+│   │   ├── url/                input classification, search templates
+│   │   └── settings/           settings schema + defaults
+│   └── core/                   Electron-free domain logic for later phases
+│       └── ai/                 provider-agnostic AI types (Phase 1: interfaces only)
+├── scripts/                    build checks (verify-build.ts), brand asset generators
+└── tests/
+    ├── e2e/                    Playwright `_electron` tests
+    └── fixtures/               local HTTP fixture server and pages
+```
+
+Unit tests sit next to the code they cover (`*.test.ts`).
+
+**Dependency direction:** `renderer → shared`, `preload → shared`, `main → shared, core`,
+`core → shared`. `core` and `shared` never import `electron`, and ESLint enforces this.
+
+## Browser core
+
+### TabManager (`src/main/tabs`)
+
+- Owns the ordered tab list and the active tab of each window. It emits immutable
+  `TabState` snapshots: `id, url, displayUrl, title, faviconUrl, loading, progress,
+canGoBack, canGoForward, error, audible, muted, crashed`.
+- Creates each `WebContentsView` with `sandbox: true`, `contextIsolation: true`,
+  `nodeIntegration: false`, `webSecurity: true` and the internal preload, in the
+  `persist:browsing` session.
+- Subscribes to webContents events (`did-start-loading`, `did-stop-loading`,
+  `did-navigate`, `did-navigate-in-page`, `page-title-updated`, `page-favicon-updated`,
+  `did-fail-load`, `render-process-gone`, `unresponsive`). It then updates state and
+  publishes a **coalesced** batch to the browser UI, at most one batch per frame per window.
+- On close it detaches the view, removes all listeners and calls `webContents.close()`.
+  Recently closed tabs keep their serialized navigation history so they can be reopened.
+
+### Layout
+
+The main process owns the content bounds. The browser UI reports **insets** (top chrome
+height, sidebar width) only when they change. Main computes view bounds from the window's
+content size on every `resize`. The view then follows window resizes in the same frame,
+without waiting for a round trip from the renderer.
+
+### Overlays above web content
+
+A native `WebContentsView` always paints above the browser UI's DOM. So:
+
+- App and context menus use **native `Menu`**, which also feels native to the desktop.
+- Error pages, crash pages and permission prompts are drawn by the browser UI **in place of
+  the content area**: the tab view is hidden while one is shown. Showing errors this way
+  keeps error pages out of navigation history.
+- Dialogs that belong to an internal page (such as "Add shortcut") are rendered by that
+  page.
+- Address-bar suggestions, which would need to float over content, are **out of scope** for
+  Phase 1. When they arrive they will use a transparent overlay `WebContentsView`.
+
+### Navigation and input
+
+- `shared/url/classify-input.ts` is a pure, tested function. It maps address-bar text to
+  `{ kind: "url" | "search", url }`. Inputs it treats as URLs include: an explicit scheme,
+  `localhost[:port]`, IPv4/IPv6 addresses, and `host.tld` with no spaces. Everything else
+  becomes a search using the configured engine template (`https://…?q=%s`).
+- The new-tab input has an **explicit mode**: _Web_ (navigate or search) or _Ask AI_. It
+  shows an inline hint of what Enter will do ("Go to github.com", "Search DuckDuckGo",
+  "Ask Dainamo"), so behavior is never guessed silently. In Phase 1, _Ask AI_ opens the
+  sidebar placeholder.
+- Load failures and TLS errors set `TabState.error` (aborted loads, `-3`, are ignored).
+  The UI shows an error panel with a retry button. Certificate errors are **never** bypassed.
+
+### Sessions and storage partitioning
+
+| Session            | Used by    | Notes                                                                  |
+| ------------------ | ---------- | ---------------------------------------------------------------------- |
+| default            | browser UI | holds no website data                                                  |
+| `persist:browsing` | all tabs   | cookies, cache, permission and download handlers, `dainamo://` handler |
+
+Both the window and every tab use the **same user agent string** with the `Electron/x` and
+app tokens removed. Some sites (notably Google sign-in) refuse to work in browsers that
+identify themselves as Electron.
+
+### Downloads
+
+`will-download` on `persist:browsing` handles downloads. By default files are saved to the
+OS Downloads folder. An "Ask where to save" setting is available. Downloads report progress
+to the UI, can be cancelled, paused and resumed, and are listed on `dainamo://downloads`.
+Downloaded files are never opened automatically.
+
+### Permissions
+
+`setPermissionRequestHandler` and `setPermissionCheckHandler` deny by default.
+
+| Category                 | Permissions                           | Behavior                                                |
+| ------------------------ | ------------------------------------- | ------------------------------------------------------- |
+| Granted without a prompt | fullscreen, clipboard-sanitized-write | always allowed                                          |
+| Prompted                 | media, geolocation, notifications     | UI asks the user (Allow / Block, remembered per origin) |
+| Denied                   | everything else                       | rejected in Phase 1                                     |
+
+### Window chrome
+
+| Platform | Treatment                                                                                                                    |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| macOS    | `titleBarStyle: "hiddenInset"` style with native traffic lights positioned inside the tab strip                              |
+| Windows  | hidden title bar + `titleBarOverlay`, so the OS draws the min/max/close buttons in our colors                                |
+| Linux    | same as Windows where supported, checked per desktop environment and on Wayland and X11; custom React controls as a fallback |
+
+The tab strip doubles as the window drag region.
+
+## IPC
+
+- **One contract** (`src/shared/ipc/contract.ts`) lists every channel with:
+  - direction: invoke (request/response) or event (main → renderer)
+  - a zod schema for the payload
+  - the response type
+  - the surfaces allowed to use it: `chrome`, or a list of `internal:<host>` hosts
+- **Router** (`src/main/ipc/router.ts`): `ipcMain.handle` wrappers. Each handler
+  1. resolves the sender's _surface_ from `event.senderFrame` (top-level frame only,
+     origin checked),
+  2. rejects calls whose surface is not allowed for the channel,
+  3. parses the payload with the schema,
+  4. calls the domain handler.
+
+  Unknown channels and invalid payloads are rejected and logged.
+
+- **Preloads** expose small typed façades (`window.dainamo.tabs.create(...)`), never
+  `ipcRenderer` itself and never a generic `invoke(channel, …)`.
+- Events from main → renderer are pushed only to the webContents that subscribed to them,
+  and only for surfaces allowed to receive them.
+
+## Storage
+
+- **Engine:** Node's built-in `node:sqlite` (`DatabaseSync`), from the Node version that
+  ships with Electron. No native addon has to be rebuilt for each platform. Verified on
+  Electron 45.5 (Node 24.22.3, SQLite 3.54.1), including loading `sqlite-vec` v0.1.9 and
+  running a KNN query.
+- **File:** `<userData>/profile/dainamo.db`, WAL mode, `foreign_keys = ON`.
+- **Migrations:** `src/main/storage/migrations/NNN_name.sql`, bundled as strings and applied
+  in order inside one transaction each. The schema version is tracked with
+  `PRAGMA user_version`. Migrations only move forward, and each one is tested against an
+  in-memory database.
+- **Repositories** expose `Promise`-returning interfaces even though the current
+  implementation is synchronous. Phase 5 workloads (FTS, embeddings) can then move into a
+  `utilityProcess` or worker without changing callers.
+- **Phase 1 tables:**
+
+  | Table                             | Contents                                                                                                       |
+  | --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+  | `settings`                        | key → JSON, validated by the shared settings schema                                                            |
+  | `history_visits` + `history_urls` | visit log and per-URL aggregates                                                                               |
+  | `bookmarks`                       | `parent_id` already exists for folders; the Phase 1 UI is a flat list                                          |
+  | `shortcuts`                       | new-tab shortcuts                                                                                              |
+  | `favicons`                        | cached icon bytes by page and icon URL, served via `dainamo://favicon/…` so the UI never fetches remote images |
+  | `session_tabs`                    | per-window ordered tabs with serialized navigation history, restored with `navigationHistory.restore()`        |
+
+- **Secrets** (Phase 2 API keys): encrypted with `safeStorage` and stored as ciphertext. On
+  Linux, if `safeStorage.getSelectedStorageBackend()` returns `basic_text`, the app refuses
+  to store secrets and explains why rather than silently storing them weakly.
+
+## AI infrastructure (seams only in Phase 1)
+
+`src/core/ai` defines provider-agnostic types, with no implementations:
+
+- `ModelProvider`: `listModels()`, `capabilities(model)`, and
+  `chat(request, { signal }) → AsyncIterable<ChatEvent>`
+- `ChatEvent`: text deltas, tool calls, usage, errors
+- `ModelCapabilities`: streaming, tools, vision, context window
+
+`AbortSignal` handles cancellation throughout. Providers such as Ollama, llama.cpp,
+LM Studio, OpenAI-compatible endpoints, OpenAI, Anthropic and Gemini will be adapters behind
+this interface. They run in the main process (or a utility process), never in a renderer,
+so API keys never reach a renderer.
+
+The AI sidebar is a React panel in the browser UI with a placeholder state. Its open/closed
+state and width are part of the layout insets, so a real chat view can drop in later
+without restructuring.
+
+## Browser automation (seams only in Phase 1)
+
+Agents will reach the browser **only** through a typed tool layer, for example
+`page.readText`, `page.accessibilityTree`, `page.screenshot`, `tab.open`, `input.click`.
+That layer runs in main and checks every call against a permission policy. Low-level access
+uses each tab's `webContents.debugger` (Chrome DevTools Protocol attached in-process).
+**No remote debugging port is ever opened.** Page content is untrusted data and never
+becomes instructions. Sensitive actions need explicit user approval (see
+[security.md](security.md)).
+
+## Design system
+
+- **Tokens** are CSS variables (`--surface-0…3`, `--border`, `--text`, `--text-muted`,
+  `--accent`, …) consumed through Tailwind v4 `@theme`. Dark is the default. A light theme
+  is just another token set.
+- **Palette:** near-black and charcoal surfaces, hairline borders
+  (`rgba(255,255,255,0.08)`), restrained shadows, and an orange accent sampled from the logo.
+- **Typography:** the platform UI font (SF Pro, Segoe UI Variable, or the system sans on
+  Linux), so the app feels native. No bundled web fonts.
+- **Icons:** Lucide for all icons, at consistent stroke and size.
+- **Motion:** short, purposeful transitions only (tab open/close, sidebar).

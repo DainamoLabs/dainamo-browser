@@ -1,0 +1,10 @@
+@import '../ui/styles/theme.css';
+
+/* The browser UI is application chrome, not a document. */
+@layer base {
+  body {
+    font-size: 13px;
+    user-select: none;
+    overflow: hidden;
+  }
+}
