@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import type { PermissionDecision } from '@shared/permissions'
 import {
   addressSpaceWith,
+  checksAddresses,
   evaluateLocalNetworkRequest,
   testPublicOrigins,
+  testRebindingHosts,
+  type AddressFacts,
   type LocalNetworkRequest,
 } from './local-network-policy'
 
@@ -244,5 +247,119 @@ describe('testPublicOrigins', () => {
     const many = Array.from({ length: 20 }, (_, i) => `http://127.0.0.1:${4000 + i}`).join(',')
     expect(testPublicOrigins({ DAINAMO_E2E_PUBLIC_ORIGINS: many }, false).size).toBe(8)
     expect(testPublicOrigins({ DAINAMO_E2E_PUBLIC_ORIGINS: 'x'.repeat(3000) }, false).size).toBe(0)
+  })
+})
+
+describe('evaluateLocalNetworkRequest with addresses (D-078)', () => {
+  const PRINTER = 'http://printer.example/status'
+  const withFacts = (
+    overrides: Partial<LocalNetworkRequest>,
+    facts: AddressFacts,
+    stored: Readonly<Record<string, PermissionDecision>> = {},
+  ) => evaluateLocalNetworkRequest(request(overrides), (origin) => stored[origin], undefined, facts)
+
+  it('gates a public name that resolves or connects to a local address like a local literal', () => {
+    expect(withFacts({ url: PRINTER }, {})).toEqual({ kind: 'allow' })
+    expect(withFacts({ url: PRINTER }, { target: 'local' })).toEqual({
+      kind: 'prompt',
+      origin: SITE,
+    })
+    expect(withFacts({ url: PRINTER }, { target: 'loopback' }, { [SITE]: 'block' })).toEqual({
+      kind: 'block',
+      reason: 'blocked',
+    })
+    expect(withFacts({ url: PRINTER }, { target: 'local' }, { [SITE]: 'allow' })).toEqual({
+      kind: 'allow',
+    })
+    // The same requester rules: a third-party frame is refused, plain http cannot ask.
+    expect(
+      withFacts({ url: PRINTER, initiatorOrigin: 'https://ads.example' }, { target: 'local' }),
+    ).toEqual({ kind: 'block', reason: 'cross-origin-frame' })
+    expect(
+      withFacts(
+        { url: PRINTER, initiatorOrigin: 'http://site.example', topUrl: 'http://site.example/' },
+        { target: 'local' },
+      ),
+    ).toEqual({ kind: 'block', reason: 'insecure-origin' })
+  })
+
+  it('never makes a local name public because of what it resolved to', () => {
+    expect(withFacts({ url: 'http://router.local/' }, { target: 'public' })).toEqual({
+      kind: 'prompt',
+      origin: SITE,
+    })
+  })
+
+  it('treats a requester whose documents came from a local address as a local page', () => {
+    const intranet = 'https://wiki.corp.example'
+    const facts: AddressFacts = {
+      target: 'local',
+      requesterOf: (origin) => (origin === intranet ? 'local' : undefined),
+    }
+    expect(
+      withFacts({ url: PRINTER, initiatorOrigin: intranet, topUrl: `${intranet}/` }, facts),
+    ).toEqual({ kind: 'allow' })
+    // Its own frames' requests too, and literal local targets.
+    expect(
+      withFacts(
+        { url: 'http://10.0.0.8/', initiatorOrigin: intranet, topUrl: 'https://portal.example/' },
+        facts,
+      ),
+    ).toEqual({ kind: 'allow' })
+    // A recorded public origin is not.
+    expect(withFacts({ url: PRINTER }, { target: 'local', requesterOf: () => 'public' })).toEqual({
+      kind: 'prompt',
+      origin: SITE,
+    })
+    // An opaque requester never borrows anything.
+    expect(withFacts({ url: PRINTER, initiatorOrigin: 'null' }, facts)).toEqual({
+      kind: 'block',
+      reason: 'cross-origin-frame',
+    })
+  })
+
+  it('refuses a public page’s top-level navigation to its own origin on a local address', () => {
+    const own = { url: `${SITE}/next`, resourceType: 'mainFrame' }
+    expect(withFacts(own, {})).toEqual({ kind: 'allow' })
+    // DNS rebinding: the site's name now points at the local network.
+    expect(withFacts(own, { target: 'loopback' })).toEqual({ kind: 'block', reason: 'navigation' })
+    expect(withFacts(own, { target: 'loopback' }, { [SITE]: 'allow' })).toEqual({ kind: 'allow' })
+    // A link to another site that is on the local network (an intranet host) still loads.
+    expect(
+      withFacts(
+        { url: 'https://wiki.corp.example/', resourceType: 'mainFrame' },
+        { target: 'local' },
+      ),
+    ).toEqual({ kind: 'allow' })
+  })
+})
+
+describe('checksAddresses', () => {
+  it('is true only for host names that are public by name', () => {
+    expect(checksAddresses('https://example.com/')).toBe(true)
+    expect(checksAddresses('ws://rebind.test:8080/socket')).toBe(true)
+    for (const url of [
+      'http://127.0.0.1:4100/',
+      'http://8.8.8.8/',
+      'http://[2606:4700::1]/',
+      'http://localhost:3000/',
+      'http://printer.local/',
+      'http://router/',
+      'not a url',
+      'about:blank',
+    ]) {
+      expect(checksAddresses(url)).toBe(false)
+    }
+  })
+})
+
+describe('testRebindingHosts', () => {
+  it('reads host names in unpackaged builds only', () => {
+    const env = { DAINAMO_E2E_REBINDING_HOSTS: 'Rebound.test, bad name,localhost,a.test' }
+    expect([...testRebindingHosts(env, false)]).toEqual(['rebound.test', 'a.test'])
+    expect(testRebindingHosts(env, true).size).toBe(0)
+    expect(testRebindingHosts({}, false).size).toBe(0)
+    const many = Array.from({ length: 20 }, (_, i) => `h${i}.test`).join(',')
+    expect(testRebindingHosts({ DAINAMO_E2E_REBINDING_HOSTS: many }, false).size).toBe(8)
   })
 })

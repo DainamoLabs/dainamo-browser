@@ -273,13 +273,42 @@ Deny by default (D-032; details in architecture.md, "Permissions").
 A public website may not reach this machine or the local network unless the user allowed
 that site (D-060, D-061). Main enforces it in the browsing sessions' single
 `onBeforeRequest` listener (`src/main/security/request-gate.ts` →
-`src/main/permissions/local-network-gate.ts`), for http, https, ws and wss requests from
-regular and private tabs alike.
+`src/main/permissions/local-network-gate.ts`) and, for connected addresses, its single
+`onHeadersReceived` listener, for http, https, ws and wss requests from regular and private
+tabs alike.
 
 - **Local targets:** loopback (`127/8`, `::1`, `localhost`, `*.localhost`), private and
   special IPv4 ranges, IPv6 ULA/link-local/site-local/multicast, IPv4 embedded in IPv6,
   `.local`, `.internal`, `.lan`, `.home.arpa` and single-label names
   (`src/shared/security/local-network.ts`).
+- **Resolved and connected addresses (D10, D-078):** a public host name that resolves or
+  connects to any of those addresses is a local target too.
+  - **Before sending:** a gated request (a public page without a stored allow: in practice
+    nearly every request a public page makes to another host name) waits for
+    `session.resolveHost`, called for every such request. Dainamo keeps no answer cache;
+    Chromium's host cache keeps answers for their DNS TTL. A local answer is judged before
+    anything is sent. A lookup over 10 s counts as local, and so does a name that does not
+    resolve, for WebSockets.
+  - **On the response:** every response from a public name is checked again by the address
+    it actually came from (`onHeadersReceived`'s `ip`) and cancelled, or held for the
+    prompt, before the page sees it. This defeats DNS rebinding for http(s).
+  - **Proxies:** names whose route starts with a proxy (`session.resolveProxy`, cached per
+    origin 10 s, dropped on wake) are not looked up beforehand (no DNS leak past the proxy).
+    The connected-address check stays on whenever a direct connection is possible: an `ip`
+    that is one of the proxies' addresses is not judged, any other is. An unknown route
+    counts as direct.
+- **Requesters by document address (D-079):** a page whose name is public counts as a local
+  page when its origin's documents in this tab came from a local address (an intranet site
+  under a public name). Requests without a tab (service workers) use the same record kept
+  per session.
+  - **Public is sticky:** once a document of an origin came from a public address, the
+    origin stays public.
+  - **Local is lost for good** when any response of the origin (except WebSocket
+    handshakes) comes from a public address, through a proxy or with no address (a service
+    worker), or when a document of it commits without its own response having come from a
+    local address.
+  - A public page's top-level navigation to its own origin on a local address (rebinding)
+    is refused unless allowed.
 - **Who is gated:** requests whose initiator origin is public. Local pages (and `file:`
   initiators, which tabs cannot load today) may reach local targets; internal pages and
   browser-initiated navigations (typed addresses, bookmarks, restore) are not gated. An
@@ -298,15 +327,33 @@ regular and private tabs alike.
 - **Fail closed:** a throwing gate cancels the request; malformed IPv6 hosts count as local.
 - **Tests only:** `DAINAMO_E2E_PUBLIC_ORIGINS` lets e2e tests treat a loopback fixture origin
   as public. Packaged builds ignore it (`app.isPackaged`); it accepts at most 8 exact
-  http(s) origins.
+  http(s) origins. `DAINAMO_E2E_REBINDING_HOSTS` (also ignored when packaged, at most 8
+  names) makes the pre-connection lookup report a public address for listed names, to test
+  the connected-address check (D-080).
 
 **Limits:**
 
-- **Classification is by name and address literal, not by resolved address.** A public
-  name that resolves to a private address is not caught: DNS rebinding, public DNS records
-  for LAN hosts, `/etc/hosts` entries. Chromium's own Local Network Access checks, which
-  look at the connected address, are **not enforced in Electron 45** (observed), and
-  `webRequest` cannot block after the address is known (D-060).
+- **DNS rebinding sends the request before it is caught.** With a TTL-0 name, the lookup
+  before sending and the connection's own lookup are separate queries, and the DNS server
+  can answer public to the first and local to the second. Only the response is then
+  withheld: a blind request (a GET or POST with side effects on a router) still reaches the
+  device. Public DNS records for LAN hosts and `/etc/hosts` entries are caught before
+  sending. Chromium's own Local Network Access checks stay **off in Electron 45** whatever
+  the feature flags (observed: policy `Allow`, D-080).
+- **WebSockets** get only the check before sending: their handshake responses carry no
+  connected address (observed), so a WebSocket that wins the TTL-0 race is not caught.
+- **Proxies:** names whose route starts with a proxy are judged by name before sending.
+- **Document records:** a commit reaches main by a different path than the new document's
+  first requests, so a service-worker-served document's very first request could in theory
+  still see its origin as local (not observed). A local response that turns into a download
+  stays verified until that URL next commits. Intranet sites whose pages or scripts a
+  service worker serves lose their local status.
+- Rebinding through a cross-origin top-level navigation (site A has site B send a window A
+  can script to A's rebound name) is not caught: top-level GETs stay allowed (D-061, D-079).
+- **Cost:** each gated request waits for a `resolveHost` round trip (0.042 ms when cached)
+  plus about 15 µs of gate code; every response makes an extra `onHeadersReceived` round
+  trip to the main thread (+0.012 ms per loopback fetch measured). The lookup before sending
+  can send DNS queries a load served from the HTTP cache or a reused connection would not.
 - WebRTC data channels and other non-HTTP transports are not covered by the gate (WebRTC
   is limited below). WebTransport (QUIC) and `<link rel=preconnect>` (a socket opened
   without a request) may not pass through `onBeforeRequest`; unverified. Requests started

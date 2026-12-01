@@ -110,11 +110,23 @@ or smaller.
   Windows and Linux (title-bar overlay colors, the system switching appearance). There is
   no option to force a dark (or light) rendering of websites that have no dark mode.
 - **Local network access leftovers.** Public sites need the user's permission to reach
-  loopback and the local network (D-060 to D-062). Gaps:
-  - Targets are classified by host name and address literal, not by resolved address, so
-    DNS rebinding and public names that resolve to private addresses are not caught.
-    Chromium's own Local Network Access checks, which would catch them, are not enforced in
-    Electron 45 (observed).
+  loopback and the local network (D-060 to D-062), also through public names that resolve
+  or connect to local addresses (D10, D-078 to D-080). Gaps:
+  - DNS rebinding through a TTL-0 name can win the race between Dainamo's lookup and the
+    connection's own: for http(s) the response is withheld but the request was sent (a
+    blind write to a router lands); for WebSockets, whose handshakes carry no connected
+    address, it is not caught at all. Routes that start with a proxy are judged by name
+    before sending. A public page can still land a rebound, same-origin local document in a
+    window it scripts by going through another site's top-level navigation.
+  - Intranet sites under public names lose their local status when a service worker serves
+    their pages or scripts. In theory the first request of a service-worker-served document
+    could still be judged local before its commit is seen (not observed).
+  - Every gated request (nearly all of a public page's third-party requests) waits for a
+    `resolveHost` round trip, and every response for an extra main-thread round trip
+    (measurements in D-078). The lookup can send DNS queries a cached load would not.
+  - Tested with `--host-resolver-rules` and a test-only lookup override, not with a real
+    rebinding DNS server. Chromium's own Local Network Access checks stay off in Electron
+    45 whatever the flags (observed).
   - Top-level GET navigations from public pages into the local network are allowed
     without a prompt (D-061): there is no user-gesture information to tell a click from a
     script. The local page reached that way is not gated, so an XSS on a router's admin

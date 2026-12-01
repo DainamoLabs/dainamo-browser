@@ -1,5 +1,10 @@
 import { isPermissionOrigin, type PermissionDecision } from '@shared/permissions'
-import { addressSpaceOfUrl, type AddressSpace } from '@shared/security/local-network'
+import {
+  addressSpaceOfHost,
+  addressSpaceOfUrl,
+  isIpLiteralHost,
+  type AddressSpace,
+} from '@shared/security/local-network'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
 import { PDF_VIEWER_ORIGIN } from '@shared/security/navigation-policy'
 import { originOf } from '@shared/url-origin'
@@ -48,6 +53,23 @@ export type LocalNetworkBlockReason =
   /** A non-GET top-level navigation (a form post) from a public page: only a stored allow. */
   | 'navigation'
 
+/**
+ * What main learned about addresses, beyond names (D-078). Both only ever make a request more
+ * local: a name that is local stays local whatever it resolves to.
+ */
+export interface AddressFacts {
+  /**
+   * The target's address space from its resolved or connected address, for a target whose
+   * name is public (`checksAddresses`). Undefined: judge the target by its name.
+   */
+  readonly target?: AddressSpace
+  /**
+   * The address space documents of an origin were served from in this tab (sticky public:
+   * see `local-network-gate.ts`), for requesters whose name is public. Undefined: by name.
+   */
+  readonly requesterOf?: (origin: string) => AddressSpace | undefined
+}
+
 const ALLOW: LocalNetworkVerdict = { kind: 'allow' }
 
 /** Schemes whose URLs (and origins) have a network host that can be classified. */
@@ -83,30 +105,46 @@ const isFileOrigin = (origin: string): boolean => origin.startsWith('file:')
  *   read the response (Electron 45 does not say whether a navigation had a user gesture, so
  *   a link click and a script navigation look the same). Other top-level navigations (form
  *   posts) need a stored allow and never prompt: the page that would be asked is leaving.
+ *   Exception (D-079): a public page navigating to its own origin whose address turned out
+ *   local is DNS rebinding (the address bar shows a public name, and the page's other
+ *   windows of that origin could read the result), so it is refused like a form post.
+ * - `facts` adds what main knows about addresses (D-078): a public name that resolves or
+ *   connects to a local address is a local target, and a requester whose documents in this
+ *   tab came from a local address (an intranet site under a public name) is a local page.
  */
 export function evaluateLocalNetworkRequest(
   request: LocalNetworkRequest,
   decisionOf: LocalNetworkDecisionOf,
   spaceOf: AddressSpaceOf = addressSpaceOfUrl,
+  facts: AddressFacts = {},
 ): LocalNetworkVerdict {
-  const target = spaceOf(request.url)
-  if (target === null || target === 'public') return ALLOW
+  const byName = spaceOf(request.url)
+  if (byName === null) return ALLOW
+  const target = byName === 'public' ? (facts.target ?? 'public') : byName
+  if (target === 'public') return ALLOW
   const initiator = request.initiatorOrigin
   if (initiator === undefined) return ALLOW
   if (initiator.startsWith(`${INTERNAL_SCHEME}://`)) return ALLOW
 
   const initiatorIsNetwork = isNetworkUrl(initiator)
   const topUrl = request.topUrl
+  // A network page's space: by name, or where its documents came from when the name is public.
+  const pageSpace = (url: string): AddressSpace => {
+    const space = spaceOf(url) ?? 'public'
+    if (space !== 'public' || facts.requesterOf === undefined) return space
+    const origin = originOf(url)
+    return (origin === null ? undefined : facts.requesterOf(origin)) ?? 'public'
+  }
   let requesterSpace: AddressSpace
   if (initiatorIsNetwork) {
-    requesterSpace = spaceOf(initiator) ?? 'public'
+    requesterSpace = pageSpace(initiator)
   } else if (isFileOrigin(initiator)) {
     requesterSpace = 'local'
   } else if (initiator === PDF_VIEWER_ORIGIN && topUrl !== undefined) {
     // The PDF viewer counts as the page it shows a PDF in.
     if (topUrl.startsWith(`${INTERNAL_SCHEME}://`)) return ALLOW
     if (isFileOrigin(topUrl)) requesterSpace = 'local'
-    else requesterSpace = isNetworkUrl(topUrl) ? (spaceOf(topUrl) ?? 'public') : 'public'
+    else requesterSpace = isNetworkUrl(topUrl) ? pageSpace(topUrl) : 'public'
   } else {
     // Opaque ("null") and every other origin: public, and never the top-level site.
     requesterSpace = 'public'
@@ -116,7 +154,9 @@ export function evaluateLocalNetworkRequest(
   const stored = (origin: string | null) => (origin === null ? undefined : decisionOf(origin))
 
   if (request.resourceType === 'mainFrame') {
-    if (request.method === 'GET' || request.method === 'HEAD') return ALLOW
+    const rebinding =
+      byName === 'public' && initiatorIsNetwork && originOf(initiator) === originOf(request.url)
+    if ((request.method === 'GET' || request.method === 'HEAD') && !rebinding) return ALLOW
     return stored(initiatorIsNetwork ? originOf(initiator) : null) === 'allow'
       ? ALLOW
       : { kind: 'block', reason: 'navigation' }
@@ -137,6 +177,22 @@ export function evaluateLocalNetworkRequest(
   if (decision === 'allow') return ALLOW
   if (decision === 'block') return { kind: 'block', reason: 'blocked' }
   return { kind: 'prompt', origin: top }
+}
+
+/**
+ * Whether a request's resolved and connected addresses are checked (D-078): its host is a
+ * name, and that name alone is public. Address literals and local names are already judged
+ * exactly by `addressSpaceOfHost`. Deliberately the plain classification, without the e2e
+ * public-origin override: the fixtures it reclassifies are literals or `localhost`.
+ */
+export function checksAddresses(url: string): boolean {
+  let host: string
+  try {
+    host = new URL(url).hostname
+  } catch {
+    return false
+  }
+  return host !== '' && !isIpLiteralHost(host) && addressSpaceOfHost(host) === 'public'
 }
 
 /** Most origins `testPublicOrigins` accepts. */
@@ -169,4 +225,27 @@ export function addressSpaceWith(publicOrigins: ReadonlySet<string>): AddressSpa
     const origin = originOf(url)
     return origin !== null && publicOrigins.has(origin) ? 'public' : addressSpaceOfUrl(url)
   }
+}
+
+/** Most host names `testRebindingHosts` accepts. */
+const MAX_TEST_REBINDING_HOSTS = 8
+
+/**
+ * Host names whose resolution the e2e tests make look public although they connect to
+ * 127.0.0.1 (`--host-resolver-rules`): the first, public answer of a DNS rebinding attack, so
+ * the tests can show that the connected-address check catches the second (D-078).
+ * `DAINAMO_E2E_REBINDING_HOSTS`, comma-separated names; unpackaged builds only, as
+ * `testPublicOrigins`.
+ */
+export function testRebindingHosts(
+  env: Readonly<Record<string, string | undefined>>,
+  isPackaged: boolean,
+): ReadonlySet<string> {
+  const value = env.DAINAMO_E2E_REBINDING_HOSTS
+  if (isPackaged || value === undefined || value.length > 1000) return new Set()
+  const hosts = value
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(part))
+  return new Set(hosts.slice(0, MAX_TEST_REBINDING_HOSTS))
 }

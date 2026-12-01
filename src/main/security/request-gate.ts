@@ -1,7 +1,7 @@
 import type { Session } from 'electron'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
 import type { Logger } from '../logging'
-import type { GateRequest, LocalNetworkGate } from '../permissions/local-network-gate'
+import type { GateRequest, GateResponse, LocalNetworkGate } from '../permissions/local-network-gate'
 import {
   checkInternalRequest,
   type InternalRequestDetails,
@@ -47,9 +47,28 @@ export function gateRequest(
 }
 
 /**
+ * Decides one response of a tabs' session by the address it came from (the local network
+ * gate's connected-address check, D-078). `respond(true)` cancels it before the page sees
+ * it; a throwing gate cancels it.
+ */
+export function gateResponse(
+  response: GateResponse,
+  deps: RequestGateDeps,
+  respond: (cancel: boolean) => void,
+): void {
+  try {
+    deps.localNetwork.checkResponse(response, respond)
+  } catch (error) {
+    deps.log.error('response gate failed; response cancelled', { error })
+    respond(true)
+  }
+}
+
+/**
  * Installs the session's one `webRequest.onBeforeRequest` listener (Electron keeps only one
- * per session, so both gates share it). Returns a function that removes it and cancels
- * requests still waiting for a local network answer.
+ * per session, so both gates share it) and its one `onHeadersReceived` listener (the local
+ * network gate's connected-address check, D-078). Returns a function that removes them and
+ * cancels requests still waiting for a local network answer.
  */
 export function installRequestGate(target: Session, deps: RequestGateDeps): () => void {
   target.webRequest.onBeforeRequest((details, callback) => {
@@ -60,8 +79,24 @@ export function installRequestGate(target: Session, deps: RequestGateDeps): () =
       callback(cancel ? { cancel: true } : {})
     })
   })
+  target.webRequest.onHeadersReceived((details, callback) => {
+    let answered = false
+    // `ip` is present at runtime although Electron 45's typings leave it out (observed).
+    const { ip } = details as typeof details & { readonly ip?: unknown }
+    const response: GateResponse = {
+      ...details,
+      ...(typeof ip === 'string' && { ip }),
+    }
+    gateResponse(response, deps, (cancel) => {
+      if (answered) return
+      answered = true
+      // Headers are left as they are; only cancelling is used.
+      callback(cancel ? { cancel: true } : {})
+    })
+  })
   return () => {
     target.webRequest.onBeforeRequest(null)
+    target.webRequest.onHeadersReceived(null)
     deps.localNetwork.dispose()
   }
 }

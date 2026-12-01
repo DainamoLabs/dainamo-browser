@@ -2375,6 +2375,143 @@ neighbours do not cover it.
 Alt+Shift+T (Chrome's "focus the toolbar", which Dainamo does not have yet); wrapping
 arrow keys (WAI-ARIA leaves it optional; not wrapping matches the tab strip).
 
+### D-078 — Local network access by resolved and connected address (2026-12-01)
+
+**Context:** D-060 classified targets by host name and address literal only, so a public
+name resolving to a loopback, private or link-local address (a public DNS record for a LAN
+host, `/etc/hosts`, DNS rebinding) passed as public. D-060 rejected `resolveHost` and
+`onResponseStarted.ip`; D10 measured both again in Electron 45.5 (probe apps, D-080).
+
+**Decision:** two checks, both feeding the unchanged D-060 policy (same permission, prompt
+and requester rules), for targets whose host is a **name that is public by name**
+(`checksAddresses`; literals and local names are already exact):
+
+- **Before the request (resolved address):** when the requester would be gated for a local
+  target (a public page without a stored allow; not for allowed sites, local pages,
+  browser-initiated loads or other-site top-level GETs), `onBeforeRequest` holds the
+  request until `session.resolveHost` answers. If any address is non-public, the request is
+  judged as a local target before anything is sent. **Every gated request is looked up:**
+  Dainamo keeps no answer cache of its own, so an answer lives only as long as Chromium's
+  host cache keeps it (the DNS TTL). A lookup that takes over 10 s counts as local; a name
+  that does not resolve counts as local for WebSockets (they get no connected-address
+  check) and as public for http(s) (the load fails the same way, or the connected address
+  shows where it went). `local-network-resolver.ts`.
+- **On the response (connected address):** `webRequest.onHeadersReceived` carries the
+  connected `ip` at runtime (not in Electron's typings; observed) and can cancel before the
+  page sees the response. A public-named response from a non-public address is judged as a
+  local target; a prompt holds the response until the user answers. Chromium reports the
+  address it actually used, which a rebinding DNS cannot fake. Redirect responses pass
+  through it too. Only the proxy route is consulted here, never the site's name.
+- **Proxies:** `session.resolveProxy` gives the route (cached per origin for 10 s, at most
+  512, dropped when the machine wakes, `powerMonitor` `resume`). The name is looked up
+  beforehand only when a direct connection is the first choice: otherwise the proxy
+  resolves it, and a lookup here would leak the name past it. The connected-address check
+  stays on whenever a direct connection is possible (`PROXY p; DIRECT`): a response whose
+  `ip` is one of the proxies' addresses (literals, or their names resolved) came through
+  the proxy and is not judged; any other address is. Only `never`-direct routes skip it. An
+  unknown route (`resolveProxy` failed or took over 10 s) counts as direct.
+- **Lookups and the wire:** a page load after `resolveHost` reused the answer (observed:
+  0.9–2.5 ms of DNS instead of 33 ms). But `onBeforeRequest` also runs for requests that
+  never need a lookup (HTTP-cache hits, reused or coalesced connections), and Chromium's
+  host cache may be partitioned by site, so the pre-check can send DNS queries the load
+  would not have sent. They go to the same resolver (the session's, with its secure DNS
+  settings); private windows resolve in their own session.
+
+**Scope and cost (macOS arm64):** the pre-check applies to essentially every request a
+public page makes to another host name (third-party scripts, images, fonts, beacons),
+because no such site has the permission. Each costs a `resolveHost` round trip (0.042 ms
+when Chromium has the answer, probe app; otherwise the DNS time, which the load then mostly
+saves) plus about 15 µs of gate code (100,000 requests, unit benchmark). `resolveProxy`
+took ~21 ms the first time in a session (the system proxy configuration, which the first
+load needs anyway), then 0.03–0.3 ms, once per origin per 10 s. Every response also makes
+the `onHeadersReceived` round trip to the main thread: a loopback fetch went from 0.321 to
+0.333 ms (300 requests), and the gate spends 0.3–0.7 µs on a response from a public address.
+
+**Not covered:**
+
+- **The TTL-0 race:** `resolveHost` and the connection's own lookup are two queries when
+  the name is not cached (a rebinding DNS answers with TTL 0). The attacker can answer
+  public to the first and local to the second. For http(s) the connected-address check
+  then withholds the response, but the request **was sent** (a blind write to a router
+  lands). For WebSockets nothing catches it: handshake responses carry no `ip` (observed).
+- Routes whose first choice is a proxy are judged by name before sending.
+
+### D-079 — Requesters by where their documents came from; top-level navigations by address (2026-12-01)
+
+**Context:** with D-078, an intranet site under a public-looking name (`wiki.corp.example`
+→ 10.x) would count as a public page reaching a local target for its own subresources:
+prompts, and plain-http intranet sites refused outright (they cannot be asked, D-032).
+Chromium's LNA judges the requester by its document's connected address.
+
+**Decision:**
+
+- **Records:** the gate keeps, per tab, the address space each origin's documents (main and
+  subframe responses it let through, not via a proxy) came from, and the same per session
+  for requests no tab makes (service workers). A requester whose name is public counts as
+  local when its origin is recorded local in the tab (or, without a tab, in the session).
+  `local-network-spaces.ts`; at most 256 origins per tab and 1,024 per session (when full,
+  local records are not added and public ones are never dropped).
+- **Public is sticky:** once any document of an origin came from a public address, the
+  origin stays public in that tab and in the session. Otherwise a rebinding site could make
+  a later local document of its origin (a top-level GET from another site, or one that never
+  commits, like a download) turn its earlier documents or its service worker local.
+- **Local is fragile** (an origin turns public, for good, in the tab and the session):
+  - when any response of the origin (except a WebSocket handshake, which delivers no code)
+    arrives from a public address, through a proxy, or without an address (a service
+    worker's answer): code from elsewhere may now run in its documents;
+  - when a document of the origin commits (`did-frame-navigate`, HTTP status > 0) without
+    its own response having come from a local address in that tab (a service worker served
+    it). Each local document response is held as verified (at most 32 URLs per tab) until
+    the commit of that URL uses it. Error pages and other non-HTTP commits are ignored.
+- **Top-level navigations:** D-061 still allows a public page's top-level GET into the local
+  network, including to a public name on a local address (a link from webmail to an
+  intranet host keeps working). The exception: a public page navigating **to its own
+  origin** whose address turned out local is DNS rebinding, so it is refused like a form
+  post unless the site is allowed.
+
+**Not covered:**
+
+- A commit is reported to main over a different path than the new document's first
+  requests. If a request from a service-worker-served document arrived before its commit,
+  it would still see the origin as local. Not observed: the e2e test's document was public
+  for its first request.
+- A local response that becomes a download stays verified until the next commit of that
+  URL in the tab.
+- Rebinding through a cross-origin hop (site A has site B send a window A can script to
+  A's rebound name) lands a same-origin local document that a window of A can read.
+  Chromium's LNA does not gate top-level navigations either.
+- Intranet sites whose documents or scripts a service worker serves lose their local status
+  (prompts, or refusals for plain http). Requests from documents with no record count by
+  name.
+
+### D-080 — Chromium's LNA stays off in Electron 45; how D10 is tested (2026-12-01)
+
+**Observed (probe app, Electron 45.5 / Chromium 140):** with
+`--ip-address-space-overrides=<page>=public`, the DevTools protocol reported the page as
+`initiatorIPAddressSpace: Public`, but `localNetworkAccessRequestPolicy: Allow` for every
+request. That held with `LocalNetworkAccessChecks` (with and without
+`LocalNetworkAccessChecksWarn/false`), `LocalNetworkAccessForWorkers`,
+`PrivateNetworkAccessSendPreflights` and `PrivateNetworkAccessRespectPreflightResults`
+enabled. Fetches and a POST to 127.0.0.1 and to a name mapped to it succeeded, no preflight
+reached the server, and neither Electron's permission request nor check handler was called
+(though their typings list `local-network-access`, `local-network` and `loopback-network`).
+So D-060's conclusion stands; Dainamo's gate is the enforcement, and no feature flag is set.
+
+**Tests:** e2e maps test names with Chromium's `--host-resolver-rules` (which
+`session.resolveHost` honours too, observed) and passes `--no-proxy-server` (a proxy on the
+test machine would change the outcome by design).
+
+- **Rebinding:** a rebinding DNS cannot be reproduced with fixed rules, so
+  `DAINAMO_E2E_REBINDING_HOSTS` (unpackaged builds only, at most 8 names, like
+  `DAINAMO_E2E_PUBLIC_ORIGINS`) makes the pre-connection lookup report a public address for
+  listed names that still connect to 127.0.0.1. That is the state the TTL-0 race leaves
+  behind.
+- **Service worker:** the test registers one under `--unsafely-treat-insecure-origin-as-secure`
+  for the plain-http intranet fixture.
+- **WebSocket rebinding:** a name changing its answer between two connections is
+  unit-tested only (a fake resolver).
+- A real DNS server changing answers mid-test was not used.
+
 ### D-084 — Bookmark drags between windows: a main-side registry of drag tokens (2026-12-01)
 
 **Decision:** A bookmark or folder dragged from the bookmarks bar or from a

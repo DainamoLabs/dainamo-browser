@@ -9,6 +9,7 @@ import {
 } from '../permissions/permission-handlers'
 import { createLocalNetworkGate } from '../permissions/local-network-gate'
 import type { AddressSpaceOf } from '../permissions/local-network-policy'
+import { createTargetResolver } from '../permissions/local-network-resolver'
 import { serveInternalProtocol, type ServeOptions } from '../protocols/internal-protocol'
 import { installRequestGate } from '../security/request-gate'
 import { configureSpellcheck } from '../security/spellcheck'
@@ -30,6 +31,16 @@ export interface BrowsingSessionDeps {
    * the e2e tests reclassify a fixture origin as public (`testPublicOrigins`).
    */
   readonly addressSpaceOf?: AddressSpaceOf
+  /**
+   * e2e only: host names whose pre-connection lookup reports a public address (a rebinding
+   * DNS's first answer), so the connected-address check can be tested (`testRebindingHosts`).
+   */
+  readonly rebindingHostsForTests?: ReadonlySet<string>
+  /**
+   * Subscribes to signs that the network or its proxy settings may have changed (the machine
+   * waking up); remembered proxy routes are dropped then (D-078). Returns an unsubscribe.
+   */
+  readonly onNetworkChange?: (listener: () => void) => () => void
   /** Downloads started in the session's tabs. */
   readonly downloads: Pick<DownloadManager, 'handle'>
   readonly log: Logger
@@ -62,12 +73,29 @@ export function setupBrowsingSession(target: Session, deps: BrowsingSessionDeps)
       ...(deps.kind === 'private' && { hosts: PRIVATE_INTERNAL_HOSTS }),
     }),
   )
+  // Host names are resolved through this session's own resolver and proxy settings, so a
+  // private window's lookups stay in its own network context (D-078).
+  const resolver = createTargetResolver({
+    session: target,
+    log: deps.permissions.log,
+    ...(deps.rebindingHostsForTests !== undefined && {
+      rebindingHostsForTests: deps.rebindingHostsForTests,
+    }),
+  })
+  if (deps.onNetworkChange !== undefined) {
+    disposers.push(
+      deps.onNetworkChange(() => {
+        resolver.clear()
+      }),
+    )
+  }
   disposers.push(
     installRequestGate(target, {
       localNetwork: createLocalNetworkGate({
         decisions: deps.permissions.decisions,
         tabOf: deps.permissions.tabOf,
         ...(deps.addressSpaceOf !== undefined && { spaceOf: deps.addressSpaceOf }),
+        resolver,
         log: deps.permissions.log,
       }),
       log: deps.log,

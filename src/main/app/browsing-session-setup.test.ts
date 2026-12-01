@@ -43,7 +43,17 @@ function fakeSession() {
         if (filterOrListener === null) installed.delete('request-gate')
         else installed.set('request-gate', listener ?? (filterOrListener as Handler))
       },
+      onHeadersReceived: (filterOrListener: unknown, listener?: Handler) => {
+        if (filterOrListener === null) installed.delete('response-gate')
+        else installed.set('response-gate', listener ?? (filterOrListener as Handler))
+      },
     },
+    // Host names resolve publicly, except one that a public DNS record points at the LAN.
+    resolveProxy: () => Promise.resolve('DIRECT'),
+    resolveHost: (host: string) =>
+      Promise.resolve({
+        endpoints: [{ address: host === 'printer.example' ? '192.168.1.40' : '93.184.215.14' }],
+      }),
     on: (event: string, listener: Handler) => {
       listeners.set(event, listener)
     },
@@ -94,6 +104,7 @@ describe('setupBrowsingSession', () => {
       'permission-request',
       'protocol:dainamo',
       'request-gate',
+      'response-gate',
       'spellcheck',
       'spellcheck-languages',
       'user-agent',
@@ -135,18 +146,24 @@ describe('setupBrowsingSession', () => {
     expect(await status('private', 'bookmarks')).toBe(404)
   })
 
-  it('gates internal resources and local network requests in both kinds of session', () => {
+  it('gates internal resources and local network requests in both kinds of session', async () => {
     for (const kind of ['regular', 'private'] as const) {
       const { installed } = setup(kind)
       const gate = installed.get('request-gate') as Handler
-      const answer = (details: Record<string, unknown>) => {
+      const responses = installed.get('response-gate') as Handler
+      const answerWith = async (listener: Handler, details: Record<string, unknown>) => {
         const callback = vi.fn()
-        gate({ method: 'GET', ...details }, callback)
+        listener({ method: 'GET', ...details }, callback)
+        // Public host names are resolved first (D-078).
+        await vi.waitFor(() => {
+          expect(callback).toHaveBeenCalled()
+        })
         return callback.mock.calls[0]?.[0] as unknown
       }
+      const answer = (details: Record<string, unknown>) => answerWith(gate, details)
       // A web page loading an internal resource.
       expect(
-        answer({
+        await answer({
           url: 'dainamo://settings/index.js',
           resourceType: 'script',
           frame: { url: 'https://evil.example/' },
@@ -154,22 +171,77 @@ describe('setupBrowsingSession', () => {
       ).toEqual({ cancel: true })
       // A public site's worker probing the local network (no tab to ask in).
       expect(
-        answer({
+        await answer({
           url: 'http://192.168.1.1/admin',
+          resourceType: 'xhr',
+          initiatorOrigin: 'https://evil.example',
+        }),
+      ).toEqual({ cancel: true })
+      // ... also through a public name that resolves to a LAN address.
+      expect(
+        await answer({
+          url: 'http://printer.example/',
           resourceType: 'xhr',
           initiatorOrigin: 'https://evil.example',
         }),
       ).toEqual({ cancel: true })
       // Public targets and browser-initiated navigations pass.
       expect(
-        answer({
+        await answer({
           url: 'https://example.com/',
           resourceType: 'xhr',
           initiatorOrigin: 'https://evil.example',
         }),
       ).toEqual({})
-      expect(answer({ url: 'http://192.168.1.1/', resourceType: 'mainFrame' })).toEqual({})
+      expect(await answer({ url: 'http://192.168.1.1/', resourceType: 'mainFrame' })).toEqual({})
+      // A response from a local address under a public name (rebinding) is cancelled.
+      const response = {
+        resourceType: 'xhr',
+        initiatorOrigin: 'https://evil.example',
+        statusCode: 200,
+      }
+      expect(
+        await answerWith(responses, { ...response, url: 'https://example.com/', ip: '127.0.0.1' }),
+      ).toEqual({ cancel: true })
+      expect(
+        await answerWith(responses, {
+          ...response,
+          url: 'https://example.com/',
+          ip: '93.184.215.14',
+        }),
+      ).toEqual({})
     }
+  })
+
+  it('subscribes to network changes when asked, and unsubscribes on dispose', () => {
+    const fake = fakeSession()
+    const unsubscribe = vi.fn()
+    const subscribe = vi.fn<(listener: () => void) => () => void>(() => unsubscribe)
+    const dispose = setupBrowsingSession(fake.session, {
+      kind: 'private',
+      permissions: {
+        decisions: { decision: () => undefined, remember: vi.fn() },
+        tabOf: () => undefined,
+        log: testLogger(),
+      },
+      userAgent: 'Mozilla/5.0 Test',
+      platform: 'linux',
+      protocol: {
+        rendererDir: '/nowhere',
+        devServerOrigin: undefined,
+        log: testLogger(),
+        favicons: { iconForPage: () => Promise.resolve(null) },
+        wallpaper: { read: () => Promise.resolve(null) },
+      },
+      onNetworkChange: subscribe,
+      downloads: { handle: vi.fn(() => true) },
+      log: testLogger(),
+    })
+    expect(subscribe).toHaveBeenCalledTimes(1)
+    // A network change drops remembered proxy routes; nothing else to observe here.
+    subscribe.mock.calls[0]?.[0]()
+    dispose()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
 
   it('removes what it installed', () => {
@@ -177,6 +249,7 @@ describe('setupBrowsingSession', () => {
     dispose()
     expect(installed.has('protocol:dainamo')).toBe(false)
     expect(installed.has('request-gate')).toBe(false)
+    expect(installed.has('response-gate')).toBe(false)
     expect(listeners.size).toBe(0)
     // Permissions fall back to deny-all (tabs may still be closing).
     const request = installed.get('permission-request') as Handler

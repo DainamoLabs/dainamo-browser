@@ -583,8 +583,9 @@ value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value m
 Both browsing sessions are set up by one function, `setupBrowsingSession()`
 (`src/main/app/browsing-session-setup.ts`): permission handlers, user agent, spell check,
 the page protocol, the request gate (`security/request-gate.ts`: the internal request
-gate and the local network gate behind Electron's one `onBeforeRequest` listener, D-060)
-and `will-download`. A source-scanning test
+gate and the local network gate behind Electron's one `onBeforeRequest` listener, D-060;
+the local network gate's connected-address check on its one `onHeadersReceived` listener,
+D-078) and `will-download`. A source-scanning test
 (`src/main/app/browsing-session-guard.test.ts`) keeps every session handler there.
 
 The scheme is registered separately on each session (`src/main/protocols`), so a tab cannot
@@ -775,6 +776,19 @@ session denies everything (`security/permissions.ts`). See D-032.
   meanwhile, and stores the answer in the
   session's `SitePermissionService` (in memory for private windows). WebRTC is limited
   separately (`default_public_interface_only`, D-062).
+  Addresses (D10; D-078, D-079): for hosts that are public by name, the gate also asks
+  `local-network-resolver.ts`, one per session, before a gated request leaves. It caches
+  `session.resolveProxy` routes per origin for 10 s (at most 512; cleared on
+  `powerMonitor` `resume` through `setupBrowsingSession`'s `onNetworkChange`). It calls
+  `session.resolveHost` for every lookup and keeps no answers of its own. `checkResponse`
+  judges each response by `onHeadersReceived`'s connected `ip`, telling proxied responses
+  apart by the proxies' addresses.
+  The policy takes these as `AddressFacts`: `target`, and `requesterOf`. `requesterOf`
+  reads `local-network-spaces.ts` tables of where each origin's documents came from: one
+  per tab (256 origins), and one per session for requests without a tab (1,024). Public is
+  sticky in them. Local is lost on a response from a public address, through a proxy or
+  without one, and on a `did-frame-navigate` commit that the document's own local response
+  did not verify.
 
 ### Commands and keyboard shortcuts (M9)
 

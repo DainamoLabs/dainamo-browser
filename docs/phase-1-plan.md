@@ -1597,6 +1597,111 @@ never shown, so moving inside them by keyboard is unverified. A tab can be dropp
 on its own window's bar; a bar item dragged into another window's bar arrives as a link
 copy, not a move. The "Move to…" dialog still loads every folder.
 
+### D10 — Local network access: resolved and connected addresses
+
+- **Research (D-080):** Chromium's Local Network Access stays off in Electron 45 whatever
+  the feature flags: DevTools reported the policy `Allow` for a page marked public, and
+  Electron never asks its permission handlers. `onHeadersReceived` carries the connected
+  `ip` at runtime and can cancel. `session.resolveHost` honours `--host-resolver-rules`,
+  and a load reuses its answer.
+- **Before a gated request leaves (D-078):** a public page's request to a host name that is
+  public by name (in practice nearly all its third-party requests) waits for
+  `session.resolveHost`. Every such request is looked up, with no answer cache of Dainamo's
+  own. A loopback, private or link-local answer is judged like a local literal: same
+  permission, prompt and requester rules. A lookup over 10 s counts as local, as does a
+  WebSocket name that does not resolve. Names whose route starts with a proxy are not
+  looked up (routes from `session.resolveProxy`, cached 10 s, dropped on wake).
+- **On the response (D-078):** a response from a public name that came from a local address
+  is cancelled, or held for the prompt, before the page sees it (DNS rebinding). Proxied
+  responses are told apart by the proxies' addresses, so `PROXY p; DIRECT` routes keep
+  the check.
+- **Requesters (D-079):** an origin whose documents in this tab came from a local address
+  (an intranet site under a public name) is a local page; service workers use a per-session
+  record. Public is sticky. Local is lost for good when a response of the origin comes from
+  a public address, through a proxy or with no address (a service worker), or when one of
+  its documents commits unverified by its own local response. A public page's top-level
+  navigation to its own origin on a local address is refused unless allowed.
+
+**Status: done (2026-12-01), after a review, rebased onto D12.** Verified results on macOS arm64:
+
+- `npm run check` passes: 1,970 unit tests in 159 files. New tests cover:
+  - classifying bare IP addresses (IPv4, IPv6 with brackets, zones and dotted tails;
+    malformed text counts as local) and literal detection;
+  - the resolver: a lookup through the session every time (a changed answer is seen),
+    failures and timeouts, proxy routes (parsing, 10 s cache, LRU bound, shared lookups,
+    unknown counts as direct, `clear()`), proxy addresses, the e2e override;
+  - the space tables: sticky public, demotion, bounds;
+  - the policy with resolved targets and recorded requesters: same requester rules, local
+    names never made public, the same-origin navigation rule, `checksAddresses`,
+    `testRebindingHosts`;
+  - the gate:
+    - requests held until looked up, a WebSocket whose name rebinds between two
+      connections, timeouts and failures, no lookup when it cannot matter or the route
+      starts with a proxy, lookups cancelled on dispose;
+    - responses from local addresses prompting, blocked and allowed, with proxied and
+      direct responses told apart;
+    - intranet documents recorded and kept local by verified commits, and demoted by
+      public, empty-address and proxied responses and by unverified commits; error pages
+      ignored;
+    - a service worker reaching its own origin by the session record, and staying public
+      once its origin was public;
+    - full tables;
+  - the session setup: the response listener in regular and private sessions,
+    network-change subscription.
+- `npm run test:e2e` passes: 201 tests. New in `local-network-addresses.spec.ts`
+  (6), with `--host-resolver-rules` mapping test names to 127.0.0.1:
+  - a public page's fetch to a name resolving to loopback prompts, and reaches the device
+    only after Allow; a second request during the prompt is refused unsent;
+  - Block refuses it unsent, and then a WebSocket to the same name before its handshake;
+  - rebinding (lookup reported public, connection to 127.0.0.1): the request reaches the
+    device, but the page does not get the response while the prompt shows. Block fails it
+    and later ones; Allow lets it through;
+  - an intranet site under a public name fetches itself, a name on loopback and a local
+    literal without a prompt;
+  - after that site registers a service worker, a document the worker serves is refused
+    the local network (its origin is no longer local).
+
+  D6's `local-network.spec.ts` passes unchanged. One unrelated test (`navigation.spec.ts`,
+  "pages ask before opening external apps") failed in a full run while another agent's
+  Electron instances were running. It failed 2 of 3 times alone at that moment and passed
+  3 of 3 later. Its Open button arms only while the window has OS focus.
+
+- **Mutation checks:**
+  - before the review: judging the connected address as public failed both rebinding e2e
+    tests and 2 unit tests; skipping the result of the lookup before sending failed the two
+    e2e tests that require nothing to be sent before the answer;
+  - memoizing lookups in the resolver (the old answer cache) fails the "every time" unit
+    test;
+  - counting a failed WebSocket lookup as public fails its unit test;
+  - disabling the unverified-commit demotion fails the service-worker e2e test and 3 unit
+    tests;
+  - disabling the response demotion fails 3 unit tests.
+
+  Every file was restored from a backup and compared with `cmp`.
+
+- **Cost (D-078):** a gated request waits for a `resolveHost` round trip (0.042 ms cached)
+  plus about 15 µs of gate code. A response costs the gate 0.3–0.7 µs, and the added
+  listener 0.012 ms per loopback fetch. `resolveProxy` takes 21 ms the first time in a
+  session, then 0.03–0.3 ms per origin every 10 s. A load after `resolveHost` spent
+  0.9–2.5 ms in DNS instead of 33 ms (three public names, probe app).
+
+**Limitations:**
+
+- **Windows and Linux were never run.**
+- **TTL-0 race:** the lookup before sending and the connection's own lookup are separate
+  queries, so a rebinding DNS can answer public, then local. For http(s) the response is
+  withheld, but the request was sent. A WebSocket that wins this race is not caught: its
+  handshake has no connected address.
+- **Proxies:** routes that start with a proxy are judged by name before sending.
+- **Rebinding through another site's top-level navigation** is not caught.
+- **Service workers:** intranet sites whose pages or scripts a service worker serves lose
+  their local status. A service-worker-served document's first request could in theory
+  precede its commit (not observed).
+- **Extra DNS queries:** the lookup can send queries that a load served from the HTTP cache
+  would not have sent.
+- **Not tested:** a real rebinding DNS server (a test-only override stands in for its
+  first answer); HTTP-cache responses' addresses.
+
 ### D12 — Bookmark drags between windows
 
 - Bookmark moves across windows and surfaces (D-084): a bar item or a bookmarks page row

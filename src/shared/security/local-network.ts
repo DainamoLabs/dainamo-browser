@@ -1,7 +1,8 @@
 /**
  * Where a host is on the network, judged from its name or address literal alone (docs/security.md,
  * "Local network access"; D-060). Hostnames are never resolved here: a public name that
- * resolves to a private address (or is rebound to one) is "public" to this function.
+ * resolves to a private address (or is rebound to one) is "public" to this function; main
+ * checks resolved and connected addresses separately with `addressSpaceOfIp` (D-078).
  *
  * - `loopback`: this machine (127.0.0.0/8, ::1, `localhost`, `*.localhost`).
  * - `local`: the local network: private, shared (CGNAT), link-local and unspecified addresses,
@@ -51,6 +52,47 @@ export function addressSpaceOfHost(hostname: string): AddressSpace {
   // Single-label names ("router", "nas") are looked up on the local network.
   if (host !== '' && !host.includes('.')) return 'local'
   return 'public'
+}
+
+/** Whether a host as `URL.hostname` gives it is an IP address literal rather than a name. */
+export function isIpLiteralHost(hostname: string): boolean {
+  let host = hostname
+  while (host.endsWith('.')) host = host.slice(0, -1)
+  return (host.startsWith('[') && host.endsWith(']')) || parseIpv4(host) !== null
+}
+
+/**
+ * The address space of a bare IP address, as DNS answers and connections report it
+ * (`session.resolveHost` endpoints, `webRequest`'s `ip`: IPv4 dotted decimal, IPv6 without
+ * brackets, D-078). Brackets and an IPv6 zone (`fe80::1%en0`) are accepted. Anything that does
+ * not parse as an address counts as local: an address the browser connected to is never
+ * trusted to be public on a guess.
+ */
+export function addressSpaceOfIp(address: string): AddressSpace {
+  let text = address.trim().toLowerCase()
+  if (text.startsWith('[') && text.endsWith(']')) text = text.slice(1, -1)
+  const ipv4 = parseIpv4(text)
+  if (ipv4 !== null) return ipv4Space(ipv4)
+  const zone = text.indexOf('%')
+  if (zone !== -1) text = text.slice(0, zone)
+  return ipv6Space(ipv6WithoutDottedTail(text) ?? '')
+}
+
+/**
+ * An IPv6 literal whose last 32 bits are written as dotted IPv4 (`::ffff:127.0.0.1`, as some
+ * resolvers print mapped addresses) in pure hexadecimal groups, or null if malformed. The URL
+ * parser already does this for URLs; bare addresses come unnormalised.
+ */
+function ipv6WithoutDottedTail(text: string): string | null {
+  const lastColon = text.lastIndexOf(':')
+  if (lastColon === -1) return null
+  const tail = text.slice(lastColon + 1)
+  if (!tail.includes('.')) return text
+  const ipv4 = parseIpv4(tail)
+  if (ipv4 === null) return null
+  const [a, b, c, d] = ipv4
+  const hex = (high: number, low: number) => ((high << 8) | low).toString(16)
+  return `${text.slice(0, lastColon + 1)}${hex(a, b)}:${hex(c, d)}`
 }
 
 /** Dotted-decimal IPv4 (as the URL parser normalises it) to its four octets, or null. */

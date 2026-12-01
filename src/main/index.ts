@@ -5,6 +5,7 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -75,7 +76,11 @@ import { enforceSandbox } from './security/sandbox-guard'
 import { configureSpellcheck } from './security/spellcheck'
 import { denyAllPermissions } from './security/permissions'
 import { createPrivateBrowsing } from './private/private-browsing'
-import { addressSpaceWith, testPublicOrigins } from './permissions/local-network-policy'
+import {
+  addressSpaceWith,
+  testPublicOrigins,
+  testRebindingHosts,
+} from './permissions/local-network-policy'
 import { createBrowsingDataCleaner } from './services/browsing-data'
 import { createSessionService } from './services/session'
 import { createWallpaperStore } from './services/wallpaper'
@@ -499,6 +504,14 @@ function start(): void {
         protocol: protocolOptions,
         // e2e fixtures standing in for public sites (unpackaged builds only, D-060).
         addressSpaceOf: addressSpaceWith(testPublicOrigins(process.env, app.isPackaged)),
+        rebindingHostsForTests: testRebindingHosts(process.env, app.isPackaged),
+        // Proxy routes are dropped when the machine wakes (another network, D-078).
+        onNetworkChange: (listener: () => void) => {
+          powerMonitor.on('resume', listener)
+          return () => {
+            powerMonitor.off('resume', listener)
+          }
+        },
       }
       // Site permissions are asked in the tab and remembered per origin (D-032).
       onShutdown(

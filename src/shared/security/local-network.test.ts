@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { addressSpaceOfHost, addressSpaceOfUrl, isLocalNetworkUrl } from './local-network'
+import {
+  addressSpaceOfHost,
+  addressSpaceOfIp,
+  addressSpaceOfUrl,
+  isIpLiteralHost,
+  isLocalNetworkUrl,
+} from './local-network'
 
 describe('addressSpaceOfUrl', () => {
   it.each([
@@ -113,5 +119,64 @@ describe('addressSpaceOfUrl', () => {
     expect(isLocalNetworkUrl('http://127.0.0.1:5000/')).toBe(true)
     expect(isLocalNetworkUrl('http://192.168.1.20/')).toBe(true)
     expect(isLocalNetworkUrl('https://example.com/')).toBe(false)
+  })
+})
+
+describe('addressSpaceOfIp', () => {
+  it.each([
+    ['127.0.0.1', 'loopback'],
+    ['127.8.9.10', 'loopback'],
+    ['::1', 'loopback'],
+    ['[::1]', 'loopback'],
+    ['0:0:0:0:0:0:0:1', 'loopback'],
+    ['::ffff:127.0.0.1', 'loopback'],
+    ['::ffff:7f00:1', 'loopback'],
+    ['64:ff9b::127.0.0.1', 'loopback'],
+    ['10.1.2.3', 'local'],
+    ['172.20.0.1', 'local'],
+    ['192.168.1.1', 'local'],
+    ['169.254.169.254', 'local'],
+    ['100.64.0.1', 'local'],
+    ['0.0.0.0', 'local'],
+    ['224.0.0.251', 'local'],
+    ['::ffff:192.168.1.1', 'local'],
+    ['fd00::1', 'local'],
+    ['fe80::1', 'local'],
+    ['fe80::1%en0', 'local'],
+    ['FE80::ABCD%25lo0', 'local'],
+    ['ff02::fb', 'local'],
+    ['::', 'local'],
+    ['8.8.8.8', 'public'],
+    ['203.0.113.7', 'public'],
+    ['2606:4700:10::ac42:93f3', 'public'],
+    ['::ffff:8.8.8.8', 'public'],
+    ['[2001:db8::1]', 'public'],
+  ] as const)('%s is %s', (address, space) => {
+    expect(addressSpaceOfIp(address)).toBe(space)
+  })
+
+  it('treats anything that is not an address as local (fail closed)', () => {
+    for (const text of [
+      '',
+      'example.com',
+      '1.2.3',
+      '256.1.1.1',
+      '1::2::3',
+      '::ffff:1.2.3.400',
+      'zz::1',
+    ]) {
+      expect(addressSpaceOfIp(text)).toBe('local')
+    }
+  })
+})
+
+describe('isIpLiteralHost', () => {
+  it('tells address literals from names', () => {
+    expect(isIpLiteralHost('127.0.0.1')).toBe(true)
+    expect(isIpLiteralHost('8.8.8.8.')).toBe(true)
+    expect(isIpLiteralHost('[::1]')).toBe(true)
+    expect(isIpLiteralHost('example.com')).toBe(false)
+    expect(isIpLiteralHost('localhost')).toBe(false)
+    expect(isIpLiteralHost('1.2.3.4.example')).toBe(false)
   })
 })
