@@ -135,7 +135,12 @@ export function installApplicationMenu(registry: CommandRegistry): void {
     },
     {
       label: 'Bookmarks',
-      submenu: [item('bookmark-tab'), separator, item('show-bookmarks')],
+      submenu: [
+        item('bookmark-tab'),
+        separator,
+        item('toggle-bookmarks-bar'),
+        item('show-bookmarks'),
+      ],
     },
     ...(app.isPackaged
       ? []

@@ -183,6 +183,16 @@ function SectionContent({
         />
       )
     case 'appearance':
-      return <AppearanceSection theme={settings['appearance.theme']} />
+      return (
+        <AppearanceSection
+          theme={settings['appearance.theme']}
+          bookmarksBar={settings['bookmarksBar.visible']}
+          onBookmarksBarChange={(value) => {
+            set('bookmarksBar.visible', value).catch((error: unknown) => {
+              console.error('[settings] saving the bookmarks bar setting failed', error)
+            })
+          }}
+        />
+      )
   }
 }

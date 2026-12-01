@@ -1,4 +1,4 @@
-import type { TabId, TabState } from '@shared/ipc/contract'
+import type { TabId } from '@shared/ipc/contract'
 import { NEW_TAB_URL, parseInternalUrl, type InternalHost } from '@shared/internal-url'
 import {
   currentEntry,
@@ -6,7 +6,7 @@ import {
   type HistoryRemoval,
   type SessionTab,
 } from './session-entries'
-import { MAX_TITLE_LENGTH } from './tab'
+import { MAX_TITLE_LENGTH, type TabSnapshot } from './tab'
 
 export interface UnloadedTabOptions {
   readonly id: TabId
@@ -30,6 +30,7 @@ export class UnloadedTab {
   readonly hidesView = false
   private icon: string | null = null
   private disposed = false
+  private mutedFlag = false
 
   constructor(private readonly options: UnloadedTabOptions) {
     this.id = options.id
@@ -69,6 +70,17 @@ export class UnloadedTab {
     return parseInternalUrl(this.url)
   }
 
+  /** Whether the tab is to be muted when it loads (the tab menu's Mute, D-055). */
+  get muted(): boolean {
+    return this.mutedFlag
+  }
+
+  setMuted(muted: boolean): void {
+    if (this.disposed || muted === this.mutedFlag) return
+    this.mutedFlag = muted
+    this.options.onChange(this)
+  }
+
   /** The icon the favicon store has for the page (arrives after construction). */
   setFavicon(favicon: string | null): void {
     if (this.disposed || favicon === this.icon) return
@@ -76,7 +88,7 @@ export class UnloadedTab {
     this.options.onChange(this)
   }
 
-  snapshot(): TabState {
+  snapshot(): TabSnapshot {
     const { entries, index } = this.saved
     return {
       id: this.id,
@@ -88,6 +100,7 @@ export class UnloadedTab {
       canGoForward: index < entries.length - 1,
       isCrashed: false,
       isAudible: false,
+      isMuted: this.mutedFlag,
       isBookmarked: this.options.isBookmarked?.(this.url) ?? false,
       error: null,
       externalRequest: null,

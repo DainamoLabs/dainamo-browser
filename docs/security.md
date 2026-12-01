@@ -42,6 +42,15 @@ is a foundational constraint. These invariants apply to every change.
     `bookmarks:remove`: that page and the browser UI's bookmark editor.
     `bookmarks:bookmark-tab` (the star): the browser UI only; it takes a tab id and the URL
     the UI shows, and main bookmarks that tab's committed page only if it is that URL.
+  - Bookmark folders, import and export (D5): `bookmarks:list-folder`, `get-contents`,
+    `create-folder`, `add`, `import-html`, `export-html`, `list-chrome-profiles` and
+    `import-chrome` are `dainamo://bookmarks` only. `get-folders` and `move` also serve the
+    star's folder picker in the browser UI (a move from there is the only thing that sets
+    the default folder). The bar's channels (`get-bar`, `open`, `show-folder-menu`,
+    `show-bar-overflow`, `show-context-menu`) are the browser UI only. Every id is checked
+    in main (a folder where a folder is needed, no roots moved or deleted, no cycles, depth
+    and count bounds); the bar opens bookmarks **by id**, and main reads the URL and opens
+    only http(s).
   - `pages:open-url`: `dainamo://history` and `dainamo://bookmarks` only, and only http(s)
     URLs, re-checked in main.
   - Web content has no bridge at all, and other internal pages get `[forbidden]`. Unit tests
@@ -506,11 +515,40 @@ It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websock
   shows the tab's own document, where no page script runs. Attachment PDFs download as
   before.
 
+### Bookmark import and other browsers' profiles (D5)
+
+Import files and other browsers' profiles are untrusted input parsed in the main process
+(D-056, D-057).
+
+- **Paths never come from pages.** Import and export files are chosen in native dialogs
+  that main opens for the page's window (behind the dialog guard). Chrome profiles are
+  named, not located: the page sends a profile folder name (`Default`, `Profile N`,
+  `Guest Profile`) that main checks against a fresh listing of Chrome's user data folder.
+- **Explicit and read-only.** Another browser's profile is read only when the user asks,
+  opened read-only, never written, never watched.
+- **Bounded parsing, no DOM, no new dependency.** Files over 10 MB (and anything but a
+  regular file: FIFOs and devices are refused before opening) are refused before
+  parsing. The Netscape HTML tokenizer is meant to be linear (hostile 20 MB inputs of
+  several shapes parse in under 5 s in unit tests). It keeps at most 25,000 items, depth 18
+  below the import folder, 1 MB per tag and 256 open lists. Chrome's JSON is walked with
+  the same item and depth bounds.
+- **Web URLs only, checked twice.** Parsers keep only `bookmarkUrlOf` URLs (http(s),
+  credentials dropped); `javascript:`, `data:`, `file:`, `place:` and the rest are dropped,
+  as are `ICON` data URLs. The bookmark service refuses an imported tree with any other
+  URL. Both checks were mutation-tested.
+- **Export** escapes every title and URL and writes atomically (a temporary file in the
+  target folder, then a rename).
+- Firefox and Safari are not read; Safari's bookmarks need Full Disk Access, which the app
+  does not ask for.
+
 ### Untrusted strings
 
 Page titles, URLs and favicons are untrusted.
 
 - No `dangerouslySetInnerHTML`.
+- Bookmark titles and URLs (typed, imported) are untrusted too: titles are cleaned when
+  stored (control, bidi, zero-width and BOM characters removed), native menu labels go
+  through `menuLabelText` and dialogs through `untrustedLine` (D-058).
 - Links from history or bookmarks navigate through IPC with scheme validation, never via raw
   `href`.
 

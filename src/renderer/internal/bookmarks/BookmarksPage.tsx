@@ -1,6 +1,17 @@
-import { useCallback, useEffect, useId, useState } from 'react'
-import { Pencil, Trash2 } from 'lucide-react'
-import type { Bookmark } from '@shared/ipc/contract'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import type { DragEvent, KeyboardEvent } from 'react'
+import {
+  ChevronRight,
+  Download,
+  Folder,
+  FolderInput,
+  FolderPlus,
+  Pencil,
+  Trash2,
+  Upload,
+} from 'lucide-react'
+import { BOOKMARK_LIST_PAGE, folderOutline, MAX_BOOKMARK_NODES } from '@shared/bookmarks'
+import type { BookmarkFolderListing, BookmarkNode, ChromeProfileInfo } from '@shared/ipc/contract'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import { Button } from '../../ui/components/Button'
 import { IconButton } from '../../ui/components/IconButton'
@@ -10,155 +21,828 @@ import { PageIcon } from '../components/PageIcon'
 import { PageLayout } from '../layout/PageLayout'
 import { dispositionOf, openLink } from '../open-link'
 import { useVisibilityRefresh } from '../use-visibility-refresh'
-
-type Listing =
-  | { readonly status: 'loading' }
-  | { readonly status: 'error' }
-  | { readonly status: 'ready'; readonly bookmarks: readonly Bookmark[] }
+import { dropPlaceOf, importMessage, moveIndexFor, type DropPlace } from './bookmark-moves'
+import {
+  ChromeImportDialog,
+  DeleteFolderDialog,
+  fieldClass,
+  FolderNameDialog,
+  MoveDialog,
+} from './BookmarkDialogs'
 
 /** Whether the URL field holds something a bookmark can point to (checked again in main). */
 export function isBookmarkableInput(url: string): boolean {
   return /^https?:\/\//i.test(url) && isOpenableUrl(url)
 }
 
-/** dainamo://bookmarks: a flat list of bookmarks to open, edit or delete. */
+/** The drag payload type: a bookmark or folder id of this page. */
+const DRAG_TYPE = 'application/x-dainamo-bookmark'
+
+type Outline = readonly { readonly folder: BookmarkNode; readonly depth: number }[]
+
+type Listing =
+  | { readonly status: 'loading' }
+  | { readonly status: 'error' }
+  | { readonly status: 'ready'; readonly listing: BookmarkFolderListing }
+
+type Dialog =
+  | { readonly kind: 'new-folder' }
+  | { readonly kind: 'rename'; readonly folder: BookmarkNode }
+  | {
+      readonly kind: 'delete'
+      readonly folder: BookmarkNode
+      readonly contents: { readonly bookmarks: number; readonly folders: number }
+    }
+  | { readonly kind: 'move'; readonly node: BookmarkNode }
+  | { readonly kind: 'chrome'; readonly profiles: readonly ChromeProfileInfo[] }
+
+interface Notice {
+  readonly tone: 'success' | 'error' | 'neutral'
+  readonly text: string
+}
+
+/** The folder in the URL's hash (`#folder=12`, from the bar's "Show All"), if any. */
+function folderFromHash(): number | null {
+  const match = /^#folder=([1-9][0-9]{0,15})$/.exec(window.location.hash)
+  return match?.[1] === undefined ? null : Number(match[1])
+}
+
+function report(action: string) {
+  return (error: unknown) => {
+    console.error(`[bookmarks] ${action} failed`, error)
+  }
+}
+
+/**
+ * dainamo://bookmarks: the folder tree (D-053) on the left, the chosen folder's bookmarks and
+ * subfolders on the right. Folders are created, renamed, deleted (confirmed when not empty)
+ * and moved; bookmarks are edited, moved and deleted. Moving works by drag and drop and, from
+ * the keyboard, with "Move to…" and Alt+Up/Down. Import and export run through native
+ * dialogs main opens (D-056, D-057).
+ */
 export function BookmarksPage() {
+  const [outline, setOutline] = useState<Outline>([])
+  const [selected, setSelected] = useState<number | null>(folderFromHash)
   const [listing, setListing] = useState<Listing>({ status: 'loading' })
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [dialog, setDialog] = useState<Dialog | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const [busy, setBusy] = useState(false)
+  /** How many rows of the folder to show: pages of BOOKMARK_LIST_PAGE ("Show more"). */
+  const [shownCount, setShownCount] = useState(BOOKMARK_LIST_PAGE)
+  const generation = useRef(0)
+
+  const barId = outline.find(({ folder }) => folder.root === 'bar')?.folder.id ?? null
+  const folderId = selected ?? barId
 
   const reload = useCallback(() => {
     if (bridge === undefined) return
-    bridge.bookmarks
-      .list()
-      .then((bookmarks) => {
-        setListing({ status: 'ready', bookmarks })
+    const run = ++generation.current
+    const api = bridge.bookmarks
+    api
+      .getFolders()
+      .then(async (folders) => {
+        const next = folderOutline(folders)
+        const bar = next.find(({ folder }) => folder.root === 'bar')?.folder.id
+        const wanted = selected ?? bar
+        // The chosen folder may have been deleted elsewhere: back to the bar.
+        const shown = next.some(({ folder }) => folder.id === wanted) ? wanted : bar
+        if (shown === undefined) throw new Error('no bookmarks bar folder')
+        // Main returns a page at a time; a folder shows the pages "Show more" asked for.
+        const first = await api.listFolder(shown)
+        const limit = shown === selected ? shownCount : BOOKMARK_LIST_PAGE
+        let children = first.children
+        while (children.length < Math.min(first.total, limit)) {
+          const next = await api.listFolder(shown, children.length)
+          if (next.children.length === 0) break
+          children = [...children, ...next.children]
+        }
+        const contents = { ...first, children }
+        if (run !== generation.current) return
+        setOutline(next)
+        if (shown !== selected) setSelected(shown)
+        setListing({ status: 'ready', listing: contents })
       })
       .catch((error: unknown) => {
-        console.error('[bookmarks] list failed', error)
-        setListing({ status: 'error' })
+        report('list')(error)
+        if (run === generation.current) setListing({ status: 'error' })
       })
-  }, [])
+  }, [selected, shownCount])
 
   useEffect(() => {
     reload()
   }, [reload])
   useVisibilityRefresh(() => {
     // Keep an edit in progress rather than replacing it under the user.
-    if (editingId === null) reload()
+    if (editingId === null && dialog === null) reload()
   })
 
-  const remove = (bookmark: Bookmark) => {
-    if (bridge === undefined) return
-    setListing((previous) =>
-      previous.status === 'ready'
-        ? { ...previous, bookmarks: previous.bookmarks.filter((b) => b.id !== bookmark.id) }
-        : previous,
-    )
-    bridge.bookmarks.remove(bookmark.id).catch((error: unknown) => {
-      console.error('[bookmarks] remove failed', error)
-      reload()
-    })
+  const select = (id: number) => {
+    setEditingId(null)
+    setShownCount(BOOKMARK_LIST_PAGE)
+    setSelected(id)
   }
 
-  const saved = (bookmark: Bookmark) => {
-    setEditingId(null)
-    setListing((previous) =>
-      previous.status === 'ready'
-        ? {
-            ...previous,
-            bookmarks: previous.bookmarks.map((b) => (b.id === bookmark.id ? bookmark : b)),
-          }
-        : previous,
-    )
+  /** Runs a change, then reloads; failures are shown, not dropped. */
+  const change = (action: () => Promise<unknown>, failure: string) => {
+    action()
+      .catch((error: unknown) => {
+        report(failure)(error)
+        setNotice({ tone: 'error', text: failure })
+      })
+      .finally(reload)
   }
+
+  const move = (id: number, parentId: number, index: number) => {
+    if (bridge === undefined) return
+    const api = bridge.bookmarks
+    change(() => api.move(id, parentId, index), 'That could not be moved there.')
+  }
+
+  const removeNode = async (node: BookmarkNode) => {
+    if (bridge === undefined) return
+    const api = bridge.bookmarks
+    if (node.kind === 'url') {
+      change(() => api.remove(node.id), 'The bookmark could not be deleted.')
+      return
+    }
+    try {
+      const contents = await api.getContents(node.id)
+      if (contents.bookmarks + contents.folders === 0) {
+        change(() => api.remove(node.id), 'The folder could not be deleted.')
+      } else {
+        setDialog({ kind: 'delete', folder: node, contents })
+      }
+    } catch (error) {
+      report('count folder')(error)
+      setNotice({ tone: 'error', text: 'The folder could not be deleted.' })
+    }
+  }
+
+  const runTransfer = (action: 'import' | 'export' | 'chrome') => {
+    if (bridge === undefined) return
+    const api = bridge.bookmarks
+    setBusy(true)
+    setNotice(null)
+    const done = () => {
+      setBusy(false)
+    }
+    if (action === 'export') {
+      api
+        .exportHtml()
+        .then((outcome) => {
+          if (outcome.outcome === 'exported') {
+            setNotice({
+              tone: 'success',
+              text: `Exported ${outcome.bookmarks.toLocaleString('en-US')} bookmarks.`,
+            })
+          }
+        })
+        .catch((error: unknown) => {
+          report('export')(error)
+          setNotice({ tone: 'error', text: 'Bookmarks could not be exported.' })
+        })
+        .finally(done)
+      return
+    }
+    if (action === 'chrome') {
+      api
+        .listChromeProfiles()
+        .then((profiles) => {
+          setDialog({ kind: 'chrome', profiles })
+        })
+        .catch((error: unknown) => {
+          report('list Chrome profiles')(error)
+          setNotice({ tone: 'error', text: 'Google Chrome’s profiles could not be read.' })
+        })
+        .finally(done)
+      return
+    }
+    api
+      .importHtml()
+      .then((outcome) => {
+        const message = importMessage(outcome)
+        if (message.text !== '') setNotice(message)
+        if (outcome.outcome === 'imported') select(outcome.folderId)
+        else reload()
+      })
+      .catch((error: unknown) => {
+        report('import')(error)
+        setNotice({ tone: 'error', text: 'Bookmarks could not be imported.' })
+      })
+      .finally(done)
+  }
+
+  const current = listing.status === 'ready' ? listing.listing : null
 
   return (
-    <PageLayout title="Bookmarks">
+    <PageLayout
+      title="Bookmarks"
+      wide
+      actions={
+        <>
+          <Button
+            data-testid="bookmarks-import"
+            disabled={busy}
+            onClick={() => {
+              runTransfer('import')
+            }}
+          >
+            <Upload size={14} strokeWidth={1.75} aria-hidden="true" />
+            Import…
+          </Button>
+          <Button
+            data-testid="bookmarks-import-chrome"
+            disabled={busy}
+            onClick={() => {
+              runTransfer('chrome')
+            }}
+          >
+            Import from Chrome…
+          </Button>
+          <Button
+            data-testid="bookmarks-export"
+            disabled={busy}
+            onClick={() => {
+              runTransfer('export')
+            }}
+          >
+            <Download size={14} strokeWidth={1.75} aria-hidden="true" />
+            Export…
+          </Button>
+        </>
+      }
+    >
+      {notice !== null && notice.text !== '' && (
+        <p
+          role={notice.tone === 'error' ? 'alert' : 'status'}
+          data-testid="bookmarks-notice"
+          data-tone={notice.tone}
+          className={cx(
+            'mb-3 rounded-md border px-3 py-2 text-[13px]',
+            notice.tone === 'error'
+              ? 'border-danger/40 text-danger'
+              : 'border-border bg-surface-2 text-text-muted',
+          )}
+        >
+          {notice.text}
+        </p>
+      )}
       {listing.status === 'error' && (
         <p role="alert" className="py-16 text-center text-[13px] text-danger">
           Bookmarks could not be loaded.
         </p>
       )}
-      {listing.status === 'ready' && listing.bookmarks.length === 0 && (
-        <p data-testid="bookmarks-empty" className="py-16 text-center text-[13px] text-text-muted">
-          No bookmarks yet. Click the star in the address bar to bookmark a page.
-        </p>
+      {current !== null && (
+        <div className="flex gap-6">
+          <FolderTree
+            outline={outline}
+            selected={current.folder.id}
+            onSelect={select}
+            onDropInto={(id, parentId) => {
+              move(id, parentId, MAX_BOOKMARK_NODES)
+            }}
+          />
+          <section aria-label="Folder contents" className="min-w-0 flex-1">
+            <FolderHeader
+              listing={current}
+              onSelect={select}
+              onNewFolder={() => {
+                setDialog({ kind: 'new-folder' })
+              }}
+              onRename={() => {
+                setDialog({ kind: 'rename', folder: current.folder })
+              }}
+              onDelete={() => {
+                void removeNode(current.folder)
+              }}
+            />
+            <FolderContents
+              listing={current}
+              editingId={editingId}
+              onOpenFolder={select}
+              onEdit={(node) => {
+                if (node.kind === 'folder') setDialog({ kind: 'rename', folder: node })
+                else setEditingId(node.id)
+              }}
+              onEditDone={() => {
+                setEditingId(null)
+                reload()
+              }}
+              onMove={(node) => {
+                setDialog({ kind: 'move', node })
+              }}
+              onRemove={(node) => {
+                void removeNode(node)
+              }}
+              onReorder={(id, index) => {
+                move(id, current.folder.id, index)
+              }}
+              onDropInto={(id, parentId) => {
+                move(id, parentId, MAX_BOOKMARK_NODES)
+              }}
+            />
+            {current.children.length < current.total && (
+              <div className="flex items-center justify-between gap-3 py-3 text-[12px] text-text-muted">
+                <span data-testid="bookmarks-shown">
+                  Showing {current.children.length.toLocaleString()} of{' '}
+                  {current.total.toLocaleString()}
+                </span>
+                <Button
+                  data-testid="bookmarks-show-more"
+                  onClick={() => {
+                    setShownCount(current.children.length + BOOKMARK_LIST_PAGE)
+                  }}
+                >
+                  Show more
+                </Button>
+              </div>
+            )}
+          </section>
+        </div>
       )}
-      {listing.status === 'ready' && listing.bookmarks.length > 0 && (
-        <ul className="mt-2 flex flex-col">
-          {listing.bookmarks.map((bookmark) =>
-            editingId === bookmark.id ? (
-              <BookmarkEditForm
-                key={bookmark.id}
-                bookmark={bookmark}
-                onCancel={() => {
-                  setEditingId(null)
-                }}
-                onSaved={saved}
-              />
-            ) : (
-              <BookmarkItem
-                key={bookmark.id}
-                bookmark={bookmark}
-                onEdit={() => {
-                  setEditingId(bookmark.id)
-                }}
-                onRemove={() => {
-                  remove(bookmark)
-                }}
-              />
-            ),
-          )}
-        </ul>
+      {dialog !== null && bridge !== undefined && (
+        <PageDialog
+          dialog={dialog}
+          outline={outline}
+          folderId={folderId}
+          api={bridge.bookmarks}
+          onClose={() => {
+            setDialog(null)
+          }}
+          onDone={(next) => {
+            setDialog(null)
+            if (next?.notice !== undefined) setNotice(next.notice)
+            if (next?.select !== undefined) select(next.select)
+            else reload()
+          }}
+        />
       )}
     </PageLayout>
   )
 }
 
-function BookmarkItem({
-  bookmark,
-  onEdit,
-  onRemove,
+type BookmarksApi = NonNullable<typeof bridge>['bookmarks']
+
+function PageDialog({
+  dialog,
+  outline,
+  folderId,
+  api,
+  onClose,
+  onDone,
 }: {
-  readonly bookmark: Bookmark
-  readonly onEdit: () => void
-  readonly onRemove: () => void
+  readonly dialog: Dialog
+  readonly outline: Outline
+  readonly folderId: number | null
+  readonly api: BookmarksApi
+  readonly onClose: () => void
+  readonly onDone: (next?: { readonly notice?: Notice; readonly select?: number }) => void
 }) {
+  switch (dialog.kind) {
+    case 'new-folder':
+      return (
+        <FolderNameDialog
+          title="New folder"
+          initial=""
+          confirmLabel="Create"
+          onCancel={onClose}
+          onSubmit={async (name) => {
+            if (folderId === null) return
+            await api.createFolder(folderId, name)
+            onDone()
+          }}
+        />
+      )
+    case 'rename':
+      return (
+        <FolderNameDialog
+          title="Rename folder"
+          initial={dialog.folder.title}
+          confirmLabel="Save"
+          onCancel={onClose}
+          onSubmit={async (name) => {
+            await api.update(dialog.folder.id, { title: name })
+            onDone()
+          }}
+        />
+      )
+    case 'delete':
+      return (
+        <DeleteFolderDialog
+          folder={dialog.folder}
+          contents={dialog.contents}
+          onCancel={onClose}
+          onConfirm={async () => {
+            await api.remove(dialog.folder.id)
+            onDone()
+          }}
+        />
+      )
+    case 'move':
+      return (
+        <MoveDialog
+          node={dialog.node}
+          folders={outline}
+          onCancel={onClose}
+          onMove={async (target) => {
+            await api.move(dialog.node.id, target, MAX_BOOKMARK_NODES)
+            onDone()
+          }}
+        />
+      )
+    case 'chrome':
+      return (
+        <ChromeImportDialog
+          profiles={dialog.profiles}
+          onCancel={onClose}
+          onImport={async (profile) => {
+            const outcome = await api.importChrome(profile)
+            const message = importMessage(outcome)
+            onDone({
+              ...(message.text !== '' && { notice: message }),
+              ...(outcome.outcome === 'imported' && { select: outcome.folderId }),
+            })
+          }}
+        />
+      )
+  }
+}
+
+/** Reads a dragged bookmark id, if the drag is one of ours. */
+function draggedId(event: DragEvent): number | null {
+  const raw = event.dataTransfer.getData(DRAG_TYPE)
+  const id = Number(raw)
+  return raw !== '' && Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+function isOurDrag(event: DragEvent): boolean {
+  return event.dataTransfer.types.includes(DRAG_TYPE)
+}
+
+function FolderTree({
+  outline,
+  selected,
+  onSelect,
+  onDropInto,
+}: {
+  readonly outline: Outline
+  readonly selected: number
+  readonly onSelect: (id: number) => void
+  readonly onDropInto: (id: number, parentId: number) => void
+}) {
+  const [dropTarget, setDropTarget] = useState<number | null>(null)
+  return (
+    <nav aria-label="Bookmark folders" className="w-56 shrink-0">
+      <ul data-testid="bookmark-folder-tree" className="flex flex-col gap-0.5">
+        {outline.map(({ folder, depth }) => (
+          <li key={folder.id}>
+            <button
+              type="button"
+              data-testid="bookmark-folder-tree-item"
+              data-folder-id={folder.id}
+              aria-current={folder.id === selected ? 'page' : undefined}
+              title={folder.title}
+              className={cx(
+                'flex h-8 w-full min-w-0 items-center gap-2 rounded-md pr-2 text-left text-[13px]',
+                folder.id === selected
+                  ? 'bg-surface-3 text-text'
+                  : 'text-text-muted hover:bg-surface-2 hover:text-text',
+                dropTarget === folder.id && 'ring-2 ring-accent/50',
+              )}
+              style={{ paddingLeft: 8 + Math.min(depth, 12) * 14 }}
+              onClick={() => {
+                onSelect(folder.id)
+              }}
+              onDragOver={(event) => {
+                if (!isOurDrag(event)) return
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'move'
+                setDropTarget(folder.id)
+              }}
+              onDragLeave={() => {
+                setDropTarget(null)
+              }}
+              onDrop={(event) => {
+                setDropTarget(null)
+                const id = draggedId(event)
+                if (id === null) return
+                event.preventDefault()
+                if (id !== folder.id) onDropInto(id, folder.id)
+              }}
+            >
+              <Folder size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
+              <span className="truncate">{folder.title}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}
+
+function FolderHeader({
+  listing,
+  onSelect,
+  onNewFolder,
+  onRename,
+  onDelete,
+}: {
+  readonly listing: BookmarkFolderListing
+  readonly onSelect: (id: number) => void
+  readonly onNewFolder: () => void
+  readonly onRename: () => void
+  readonly onDelete: () => void
+}) {
+  const isRoot = listing.folder.root !== null
+  return (
+    <div className="mb-2 flex min-h-9 items-center gap-2">
+      <ol
+        aria-label="Folder path"
+        data-testid="bookmark-folder-path"
+        className="flex min-w-0 flex-1 items-center gap-1 text-[13px]"
+      >
+        {listing.path.map((folder, index) => {
+          const last = index === listing.path.length - 1
+          return (
+            <li key={folder.id} className="flex min-w-0 items-center gap-1">
+              {index > 0 && (
+                <ChevronRight
+                  size={12}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                  className="shrink-0 text-text-subtle"
+                />
+              )}
+              {last ? (
+                <span
+                  data-testid="bookmark-folder-title"
+                  aria-current="page"
+                  className="truncate font-medium text-text"
+                >
+                  {folder.title}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="truncate text-text-muted hover:text-text"
+                  onClick={() => {
+                    onSelect(folder.id)
+                  }}
+                >
+                  {folder.title}
+                </button>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+      <Button data-testid="bookmark-new-folder" onClick={onNewFolder}>
+        <FolderPlus size={14} strokeWidth={1.75} aria-hidden="true" />
+        New folder
+      </Button>
+      {!isRoot && (
+        <>
+          <IconButton data-testid="bookmark-folder-rename" label="Rename folder" onClick={onRename}>
+            <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
+          </IconButton>
+          <IconButton data-testid="bookmark-folder-delete" label="Delete folder" onClick={onDelete}>
+            <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+          </IconButton>
+        </>
+      )}
+    </div>
+  )
+}
+
+interface DropIndicator {
+  readonly id: number
+  readonly place: DropPlace
+}
+
+function FolderContents({
+  listing,
+  editingId,
+  onOpenFolder,
+  onEdit,
+  onEditDone,
+  onMove,
+  onRemove,
+  onReorder,
+  onDropInto,
+}: {
+  readonly listing: BookmarkFolderListing
+  readonly editingId: number | null
+  readonly onOpenFolder: (id: number) => void
+  readonly onEdit: (node: BookmarkNode) => void
+  readonly onEditDone: () => void
+  readonly onMove: (node: BookmarkNode) => void
+  readonly onRemove: (node: BookmarkNode) => void
+  readonly onReorder: (id: number, index: number) => void
+  readonly onDropInto: (id: number, parentId: number) => void
+}) {
+  const [drop, setDrop] = useState<DropIndicator | null>(null)
+  const { children } = listing
+  const listRef = useRef<HTMLUListElement>(null)
+  /** A row moved with Alt+Up/Down keeps the focus once the new order arrives. */
+  const pendingFocus = useRef<number | null>(null)
+
+  useEffect(() => {
+    const id = pendingFocus.current
+    if (id === null) return
+    const link = listRef.current?.querySelector<HTMLElement>(
+      `[data-bookmark-id="${id}"] [data-testid="bookmark-entry-link"]`,
+    )
+    if (link === null || link === undefined) return
+    pendingFocus.current = null
+    link.focus()
+  }, [children])
+
+  if (children.length === 0) {
+    return (
+      <p data-testid="bookmarks-empty" className="py-16 text-center text-[13px] text-text-muted">
+        {listing.folder.root === 'bar'
+          ? 'No bookmarks yet. Click the star in the address bar to bookmark a page.'
+          : 'This folder is empty.'}
+      </p>
+    )
+  }
+
+  const indexOf = (id: number) => children.findIndex((child) => child.id === id)
+
+  return (
+    <ul ref={listRef} className="flex flex-col" data-testid="bookmark-list">
+      {children.map((node, index) =>
+        editingId === node.id ? (
+          <BookmarkEditForm key={node.id} bookmark={node} onDone={onEditDone} />
+        ) : (
+          <BookmarkRow
+            key={node.id}
+            node={node}
+            drop={drop?.id === node.id ? drop.place : null}
+            onOpenFolder={onOpenFolder}
+            onEdit={() => {
+              onEdit(node)
+            }}
+            onMove={() => {
+              onMove(node)
+            }}
+            onRemove={() => {
+              onRemove(node)
+            }}
+            onKeyMove={(step) => {
+              const target = index + step
+              if (target < 0 || target >= children.length) return
+              pendingFocus.current = node.id
+              onReorder(node.id, target)
+            }}
+            onDragOverRow={(place) => {
+              setDrop({ id: node.id, place })
+            }}
+            onDragLeaveRow={() => {
+              setDrop((current) => (current?.id === node.id ? null : current))
+            }}
+            onDropRow={(id, place) => {
+              setDrop(null)
+              if (id === node.id) return
+              if (place === 'into') {
+                onDropInto(id, node.id)
+                return
+              }
+              const from = indexOf(id)
+              onReorder(id, moveIndexFor(from === -1 ? null : from, index, place))
+            }}
+          />
+        ),
+      )}
+    </ul>
+  )
+}
+
+function BookmarkRow({
+  node,
+  drop,
+  onOpenFolder,
+  onEdit,
+  onMove,
+  onRemove,
+  onKeyMove,
+  onDragOverRow,
+  onDragLeaveRow,
+  onDropRow,
+}: {
+  readonly node: BookmarkNode
+  readonly drop: DropPlace | null
+  readonly onOpenFolder: (id: number) => void
+  readonly onEdit: () => void
+  readonly onMove: () => void
+  readonly onRemove: () => void
+  readonly onKeyMove: (step: -1 | 1) => void
+  readonly onDragOverRow: (place: DropPlace) => void
+  readonly onDragLeaveRow: () => void
+  readonly onDropRow: (id: number, place: DropPlace) => void
+}) {
+  const isFolder = node.kind === 'folder'
+  const placeOf = (event: DragEvent<HTMLLIElement>): DropPlace => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    return dropPlaceOf(event.clientY - rect.top, rect.height, isFolder)
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+    event.preventDefault()
+    onKeyMove(event.key === 'ArrowUp' ? -1 : 1)
+  }
+  const kindLabel = isFolder ? 'folder' : 'bookmark'
+
   return (
     <li
       data-testid="bookmark-entry"
-      className="group flex h-12 items-center gap-1 rounded-md pr-1 hover:bg-surface-2"
+      data-bookmark-id={node.id}
+      data-kind={node.kind}
+      draggable
+      className={cx(
+        'group relative flex h-12 items-center gap-1 rounded-md pr-1 hover:bg-surface-2',
+        drop === 'into' && 'bg-surface-2 ring-2 ring-accent/50',
+        drop === 'before' && 'shadow-[inset_0_2px_0_var(--color-accent)]',
+        drop === 'after' && 'shadow-[inset_0_-2px_0_var(--color-accent)]',
+      )}
+      onDragStart={(event) => {
+        event.dataTransfer.setData(DRAG_TYPE, String(node.id))
+        event.dataTransfer.effectAllowed = 'move'
+      }}
+      onDragOver={(event) => {
+        if (!isOurDrag(event)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        onDragOverRow(placeOf(event))
+      }}
+      onDragLeave={onDragLeaveRow}
+      onDrop={(event) => {
+        const id = draggedId(event)
+        if (id === null) return
+        event.preventDefault()
+        onDropRow(id, placeOf(event))
+      }}
     >
       <button
         type="button"
         data-testid="bookmark-entry-link"
-        title={bookmark.url}
+        title={isFolder ? node.title : node.url}
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
         className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-md px-2 text-left"
+        onKeyDown={onKeyDown}
         onMouseDown={(event) => {
           if (event.button === 1) event.preventDefault()
         }}
         onClick={(event) => {
-          openLink(bookmark.url, dispositionOf(event))
+          if (isFolder) onOpenFolder(node.id)
+          else openLink(node.url, dispositionOf(event))
         }}
         onAuxClick={(event) => {
-          if (event.button === 1) openLink(bookmark.url, dispositionOf(event))
+          if (event.button === 1 && !isFolder) openLink(node.url, dispositionOf(event))
         }}
       >
-        <PageIcon url={bookmark.url} />
+        {isFolder ? (
+          <span className="flex size-6 shrink-0 items-center justify-center text-text-muted">
+            <Folder size={16} strokeWidth={1.75} aria-hidden="true" />
+          </span>
+        ) : (
+          <PageIcon url={node.url} />
+        )}
         <span className="flex min-w-0 flex-col">
           <span data-testid="bookmark-entry-title" className="truncate text-[13px] text-text">
-            {bookmark.title === '' ? bookmark.url : bookmark.title}
+            {node.title === '' ? node.url : node.title}
           </span>
-          <span data-testid="bookmark-entry-url" className="truncate text-[12px] text-text-subtle">
-            {bookmark.url}
-          </span>
+          {!isFolder && (
+            <span
+              data-testid="bookmark-entry-url"
+              className="truncate text-[12px] text-text-subtle"
+            >
+              {node.url}
+            </span>
+          )}
         </span>
       </button>
       <div className="flex shrink-0 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-        <IconButton data-testid="bookmark-entry-edit" label="Edit bookmark" onClick={onEdit}>
+        <IconButton
+          data-testid="bookmark-entry-edit"
+          label={isFolder ? 'Rename folder' : 'Edit bookmark'}
+          onClick={onEdit}
+        >
           <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
         </IconButton>
-        <IconButton data-testid="bookmark-entry-delete" label="Delete bookmark" onClick={onRemove}>
+        <IconButton
+          data-testid="bookmark-entry-move"
+          label={`Move ${kindLabel} to…`}
+          onClick={onMove}
+        >
+          <FolderInput size={14} strokeWidth={1.75} aria-hidden="true" />
+        </IconButton>
+        <IconButton
+          data-testid="bookmark-entry-delete"
+          label={`Delete ${kindLabel}`}
+          onClick={onRemove}
+        >
           <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
         </IconButton>
       </div>
@@ -166,19 +850,12 @@ function BookmarkItem({
   )
 }
 
-const fieldClass = cx(
-  'h-8 w-full rounded-md border border-border bg-surface-3 px-2 text-[13px] text-text outline-none',
-  'focus:border-accent/50 focus:ring-2 focus:ring-accent/15 aria-invalid:border-danger/60',
-)
-
 function BookmarkEditForm({
   bookmark,
-  onCancel,
-  onSaved,
+  onDone,
 }: {
-  readonly bookmark: Bookmark
-  readonly onCancel: () => void
-  readonly onSaved: (bookmark: Bookmark) => void
+  readonly bookmark: BookmarkNode
+  readonly onDone: () => void
 }) {
   const [title, setTitle] = useState(bookmark.title)
   const [url, setUrl] = useState(bookmark.url)
@@ -198,7 +875,7 @@ function BookmarkEditForm({
     setBusy(true)
     bridge.bookmarks
       .update(bookmark.id, { title: title.trim(), url: trimmedUrl })
-      .then(onSaved)
+      .then(onDone)
       .catch((reason: unknown) => {
         console.error('[bookmarks] update failed', reason)
         setError('The bookmark could not be saved.')
@@ -222,7 +899,7 @@ function BookmarkEditForm({
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault()
-            onCancel()
+            onDone()
           }
         }}
       >
@@ -268,7 +945,7 @@ function BookmarkEditForm({
           </p>
         )}
         <div className="mt-1 flex justify-end gap-2">
-          <Button disabled={busy} onClick={onCancel}>
+          <Button disabled={busy} onClick={onDone}>
             Cancel
           </Button>
           <Button type="submit" variant="primary" data-testid="bookmark-edit-save" disabled={busy}>

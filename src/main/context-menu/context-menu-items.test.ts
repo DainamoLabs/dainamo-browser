@@ -403,30 +403,57 @@ describe('actsOnDocument', () => {
 })
 
 describe('buildTabContextMenu', () => {
+  const base = {
+    othersToClose: 0,
+    rightToClose: 0,
+    canReopen: false,
+    canMove: false,
+    pinned: false,
+    muted: false,
+  }
+  const enabled = (entries: ReturnType<typeof buildTabContextMenu>) =>
+    Object.fromEntries(
+      entries.flatMap((entry) => (entry.type === 'item' ? [[entry.id, entry.enabled]] : [])),
+    )
+
   it('enables closing others and to the right only when there are such tabs', () => {
-    const only = buildTabContextMenu({ index: 0, count: 1, canReopen: false })
-    const enabled = (entries: ReturnType<typeof buildTabContextMenu>) =>
-      Object.fromEntries(
-        entries.flatMap((entry) => (entry.type === 'item' ? [[entry.id, entry.enabled]] : [])),
-      )
-    expect(enabled(only)).toEqual({
+    expect(enabled(buildTabContextMenu(base))).toEqual({
       'new-tab-to-right': true,
       reload: true,
       duplicate: true,
       'move-to-new-window': false,
+      pin: true,
+      mute: true,
       close: true,
       'close-others': false,
       'close-to-right': false,
       'reopen-closed': false,
     })
-    expect(enabled(buildTabContextMenu({ index: 1, count: 3, canReopen: true }))).toMatchObject({
+    expect(
+      enabled(
+        buildTabContextMenu({
+          ...base,
+          othersToClose: 2,
+          rightToClose: 1,
+          canReopen: true,
+          canMove: true,
+        }),
+      ),
+    ).toMatchObject({
       'move-to-new-window': true,
       'close-others': true,
       'close-to-right': true,
       'reopen-closed': true,
     })
-    expect(enabled(buildTabContextMenu({ index: 2, count: 3, canReopen: true }))).toMatchObject({
-      'close-to-right': false,
-    })
+  })
+
+  it('offers unpin and unmute for pinned and muted tabs', () => {
+    const labels = buildTabContextMenu({ ...base, pinned: true, muted: true }).flatMap((entry) =>
+      entry.type === 'item' ? [entry.label] : [],
+    )
+    expect(labels).toContain('Unpin Tab')
+    expect(labels).toContain('Unmute Tab')
+    expect(labels).not.toContain('Pin Tab')
+    expect(labels).not.toContain('Mute Tab')
   })
 })

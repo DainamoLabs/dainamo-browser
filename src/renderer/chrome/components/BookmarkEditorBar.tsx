@@ -6,12 +6,14 @@ import { bridge } from '../bridge'
 import {
   closeBookmarkEditor,
   isBookmarkable,
+  moveEditedBookmark,
   openBookmarkEditor,
   removeEditedBookmark,
   setBookmarkTitleDraft,
   useBookmarkEditor,
 } from '../state/bookmark-editor'
 import { selectActiveTab, useTabs, whenActive } from '../state/tabs'
+import { BookmarkFolderPicker } from './BookmarkFolderPicker'
 
 /**
  * Edits the bookmark of the active page: its name, or removing it. Drawn as a bar between
@@ -25,6 +27,7 @@ export function BookmarkEditorBar() {
   const tab = useTabs(selectActiveTab)
   const inputRef = useRef<HTMLInputElement>(null)
   const inputId = useId()
+  const folderPickerId = useId()
   const bookmarkId = editor?.bookmark.id
   /** The session whose bookmark has shown up in a tab snapshot (a new one takes a moment). */
   const seenStarred = useRef<number | null>(null)
@@ -103,6 +106,15 @@ export function BookmarkEditorBar() {
             closeBookmarkEditor({ discardName: event.key === 'Escape' })
           }
         }}
+      />
+      <label htmlFor={folderPickerId} className="ml-2 shrink-0 text-[12px] text-text-muted">
+        Folder
+      </label>
+      <BookmarkFolderPicker
+        id={folderPickerId}
+        value={editor.folderId}
+        session={editor.session}
+        onChange={moveEditedBookmark}
       />
       <div className="ml-auto flex shrink-0 gap-2">
         <Button data-testid="bookmark-remove" onClick={removeEditedBookmark}>

@@ -45,6 +45,10 @@ export function resolveExternalRequest(tabId: TabId, requestId: number, allow: b
     .catch(report(allow ? 'allow external request' : 'deny external request', tabId))
 }
 
+export function setTabMuted(tabId: TabId, muted: boolean): void {
+  bridge.tabs.setMuted(tabId, muted).catch(report(muted ? 'mute' : 'unmute', tabId))
+}
+
 export function showTabContextMenu(tabId: TabId): void {
   bridge.tabs.showContextMenu(tabId).catch(report('show tab menu', tabId))
 }

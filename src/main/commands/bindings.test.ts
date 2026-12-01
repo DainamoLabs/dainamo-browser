@@ -112,6 +112,9 @@ describe.each(PLATFORMS)('shortcuts on %s', (platform) => {
         platform,
       )?.id,
     ).toBe('toggle-ai-sidebar')
+    // Shift makes the letter upper case.
+    expect(press(platform, 'B', { ...mod, shift: true })).toBe('toggle-bookmarks-bar')
+    expect(press(platform, 'b', mod)).toBeUndefined()
   })
 
   it('needs exact modifiers and key-down events', () => {

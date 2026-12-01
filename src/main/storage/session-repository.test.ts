@@ -25,6 +25,18 @@ describe('session repository', () => {
     await expect(repository.load()).resolves.toEqual(windows)
   })
 
+  it('keeps the pinned flag of each tab (D-055)', async () => {
+    const repository = createSessionRepository(openTestDatabase(), testLogger())
+    const windows: SavedWindow[] = [
+      {
+        tabs: [{ ...tab(['https://a.example/']), pinned: true }, tab(['https://b.example/'])],
+        activeIndex: 1,
+      },
+    ]
+    await repository.save(windows)
+    await expect(repository.load()).resolves.toEqual(windows)
+  })
+
   it('replaces the previous save and can be cleared', async () => {
     const repository = createSessionRepository(openTestDatabase(), testLogger())
     await repository.save([
@@ -41,7 +53,7 @@ describe('session repository', () => {
   it('re-sanitises what it reads and skips rows it cannot use', async () => {
     const db = openTestDatabase()
     const log = testLogger()
-    const insert = db.prepare('INSERT INTO session_tabs VALUES (0, ?, ?, ?, ?, ?)')
+    const insert = db.prepare('INSERT INTO session_tabs VALUES (0, ?, ?, ?, ?, ?, 0)')
     insert.run(0, 0, 'Bad JSON', '{', 0)
     insert.run(1, 0, 'Wrong shape', JSON.stringify([{ href: 'https://a.example/' }]), 0)
     insert.run(2, 0, 'Only unsafe', JSON.stringify([{ url: 'file:///etc/passwd', title: '' }]), 0)

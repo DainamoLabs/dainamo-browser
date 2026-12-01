@@ -6,10 +6,11 @@ import { bridge } from '../bridge'
 import { activateTab, createTab } from '../state/tab-actions'
 import { useTabs } from '../state/tabs'
 import { useWindowState } from '../state/window-state'
-import { Tab, TAB_MAX_WIDTH } from './Tab'
+import { PINNED_TAB_WIDTH, Tab, TAB_MAX_WIDTH } from './Tab'
 import {
   computeDragOffset,
   computeDropIndex,
+  dragGroup,
   exceedsDragThreshold,
   moveItem,
   type TabSlot,
@@ -28,7 +29,9 @@ interface Press {
   readonly fromIndex: number
   readonly startX: number
   readonly startY: number
-  /** Measured when the press crosses the drag threshold. */
+  /** The run of tabs it can move within (pinned or not, D-055); `end` is exclusive. */
+  readonly group: { readonly start: number; readonly end: number }
+  /** Measured when the press crosses the drag threshold: the group's tabs only. */
   slots: TabSlot[] | null
   toIndex: number
 }
@@ -186,15 +189,20 @@ export function TabStrip() {
     if (strip === null) return
     // Capture on the strip, which never moves, so the preview can reorder the tab nodes.
     strip.setPointerCapture(event.pointerId)
+    const fromIndex = displayOrder.indexOf(tab.id)
     press.current = {
       pointerId: event.pointerId,
       tabId: tab.id,
       order: displayOrder,
-      fromIndex: displayOrder.indexOf(tab.id),
+      fromIndex,
       startX: event.clientX,
       startY: event.clientY,
+      group: dragGroup(
+        displayOrder.map((id) => tabsById.get(id)?.isPinned === true),
+        fromIndex,
+      ),
       slots: null,
-      toIndex: displayOrder.indexOf(tab.id),
+      toIndex: fromIndex,
     }
   }
 
@@ -204,19 +212,22 @@ export function TabStrip() {
     const deltaX = event.clientX - current.startX
     if (current.slots === null) {
       if (!exceedsDragThreshold(deltaX, event.clientY - current.startY)) return
-      current.slots = current.order.map((id) => {
+      current.slots = current.order.slice(current.group.start, current.group.end).map((id) => {
         const rect = tabElements.current.get(id)?.getBoundingClientRect()
         return { left: rect?.left ?? 0, width: rect?.width ?? 0 }
       })
     }
-    const input = { slots: current.slots, fromIndex: current.fromIndex, deltaX }
-    current.toIndex = computeDropIndex(input)
+    // Geometry within the group, so a tab never crosses between pinned and unpinned tabs.
+    const { start } = current.group
+    const input = { slots: current.slots, fromIndex: current.fromIndex - start, deltaX }
+    const groupIndex = computeDropIndex(input)
+    current.toIndex = start + groupIndex
     setDrag({
       tabId: current.tabId,
       order: current.order,
       fromIndex: current.fromIndex,
       toIndex: current.toIndex,
-      offset: computeDragOffset(input, current.toIndex),
+      offset: computeDragOffset(input, groupIndex),
     })
   }
 
@@ -295,7 +306,7 @@ export function TabStrip() {
         data-testid="tab-strip"
         className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
         style={{
-          flex: `0 1 ${displayTabs.length * TAB_MAX_WIDTH + Math.max(0, displayTabs.length - 1) * TAB_GAP}px`,
+          flex: `0 1 ${displayTabs.reduce((sum, tab) => sum + (tab.isPinned ? PINNED_TAB_WIDTH : TAB_MAX_WIDTH), 0) + Math.max(0, displayTabs.length - 1) * TAB_GAP}px`,
         }}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

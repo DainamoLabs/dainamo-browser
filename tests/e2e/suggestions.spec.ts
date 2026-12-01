@@ -68,8 +68,8 @@ test.beforeEach(async () => {
       }),
     )
     db.prepare(
-      `INSERT INTO bookmarks (url, title, position, created_at, updated_at)
-       VALUES (?, 'Kept for later', 0, 1, 1)`,
+      `INSERT INTO bookmarks (parent_id, url, title, position, created_at, updated_at)
+       VALUES ((SELECT id FROM bookmarks WHERE root = 'other'), ?, 'Kept for later', 0, 1, 1)`,
     ).run(fixtures.url('/saved'))
   })
   launched = await launchApp({ userDataDir: profile })

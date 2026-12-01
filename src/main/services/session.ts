@@ -8,13 +8,20 @@ export const SESSION_SAVE_DELAY_MS = 1_000
 
 /**
  * What of a window's tab strip the saved session depends on: tab order, the active tab, and
- * each tab's URL, title and back/forward availability (a history position change). Loading
+ * each tab's URL, title, pinned flag and back/forward availability (a history position change). Loading
  * spinners, icons and audio do not change it, so they schedule no save.
  */
 export function sessionSignature(snapshot: TabsSnapshot): string {
   return JSON.stringify([
     snapshot.activeTabId,
-    snapshot.tabs.map((tab) => [tab.id, tab.url, tab.title, tab.canGoBack, tab.canGoForward]),
+    snapshot.tabs.map((tab) => [
+      tab.id,
+      tab.url,
+      tab.title,
+      tab.canGoBack,
+      tab.canGoForward,
+      tab.isPinned,
+    ]),
   ])
 }
 

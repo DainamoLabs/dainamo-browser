@@ -102,7 +102,10 @@ interface PendingPermission {
   readonly resolvers: ((answer: PermissionAnswer) => void)[]
 }
 
-type MutableState = Omit<TabState, 'id' | 'isBookmarked'>
+type MutableState = Omit<TabState, 'id' | 'isBookmarked' | 'isPinned'>
+
+/** A tab's state without its pinned flag, which the TabManager owns (D-055). */
+export type TabSnapshot = Omit<TabState, 'isPinned'>
 
 /** One tab: exactly one WebContentsView and its webContents (docs/architecture.md). */
 export class Tab {
@@ -192,6 +195,7 @@ export class Tab {
       canGoForward: false,
       isCrashed: false,
       isAudible: false,
+      isMuted: false,
       error: null,
       externalRequest: null,
       zoomPercent: 100,
@@ -228,7 +232,7 @@ export class Tab {
     return parseInternalUrl(this.pageUrl())
   }
 
-  snapshot(): TabState {
+  snapshot(): TabSnapshot {
     const isBookmarked =
       this.state.error === null && (this.options.isBookmarked?.(this.state.url) ?? false)
     return { id: this.id, ...this.state, isBookmarked }
@@ -484,6 +488,13 @@ export class Tab {
       end()
     })
     return true
+  }
+
+  /** Mutes or unmutes the tab's audio (the speaker button, the tab menu; D-055). */
+  setMuted(muted: boolean): void {
+    if (this.contents.isDestroyed()) return
+    this.contents.setAudioMuted(muted)
+    this.update({ isMuted: this.contents.isAudioMuted() })
   }
 
   /** Zooms the page one step, or back to 100%. Chromium keeps zoom per host. */

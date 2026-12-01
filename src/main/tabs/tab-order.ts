@@ -18,6 +18,16 @@ export function moveTo<T>(order: readonly T[], id: T, toIndex: number): readonly
 }
 
 /**
+ * `order` with every pinned tab before every other one, each group keeping its own order
+ * (D-055). The TabManager passes every new order through this, so a tab can never be placed
+ * among the other group: a pinned tab dragged right stops at the last pinned slot, an
+ * unpinned one dragged left stops at the first unpinned slot.
+ */
+export function pinnedFirst<T>(order: readonly T[], isPinned: (id: T) => boolean): T[] {
+  return [...order.filter(isPinned), ...order.filter((id) => !isPinned(id))]
+}
+
+/**
  * Where a tab opened from `openerId` goes: after the opener and after any tabs the opener
  * already opened directly to its right (so links opened in sequence keep their order, like
  * desktop browsers). Falls back to the end.

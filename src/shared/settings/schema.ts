@@ -60,6 +60,13 @@ export const SETTINGS = {
     z.number().int().min(AI_SIDEBAR_WIDTH.min).max(AI_SIDEBAR_WIDTH.max),
     AI_SIDEBAR_WIDTH.default,
   ),
+  /** The bookmarks bar under the toolbar (D5): hidden until the user shows it (D-054). */
+  'bookmarksBar.visible': define(z.boolean(), false),
+  /**
+   * The folder last chosen in the star's editor, where the next new bookmark goes (D-054);
+   * null (or a folder that is gone) means the bookmarks bar. Written by main only.
+   */
+  'bookmarks.lastFolder': define(z.number().int().positive().nullable(), null),
 } as const
 
 export type SettingKey = keyof typeof SETTINGS

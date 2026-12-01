@@ -35,6 +35,7 @@ const bridge: ChromeBridge = Object.freeze({
     zoom: (tabId: number, direction: Parameters<ChromeBridge['tabs']['zoom']>[1]) =>
       invoke('tabs:zoom', { tabId, direction }),
     showContextMenu: (tabId: number) => invoke('tabs:show-context-menu', { tabId }),
+    setMuted: (tabId: number, muted: boolean) => invoke('tabs:set-muted', { tabId, muted }),
     onStateChanged: (listener: Parameters<ChromeBridge['tabs']['onStateChanged']>[0]) =>
       subscribe('tabs:state-changed', listener),
   }),
@@ -66,7 +67,28 @@ const bridge: ChromeBridge = Object.freeze({
   bookmarks: Object.freeze({
     bookmarkTab: (tabId: number, url: string) => invoke('bookmarks:bookmark-tab', { tabId, url }),
     rename: (id: number, title: string) => invoke('bookmarks:update', { id, title }),
+    update: (id: number, changes: { readonly title?: string; readonly url?: string }) =>
+      invoke('bookmarks:update', {
+        id,
+        ...(changes.title !== undefined && { title: changes.title }),
+        ...(changes.url !== undefined && { url: changes.url }),
+      }),
     remove: (id: number) => invoke('bookmarks:remove', { id }),
+    getFolders: () => invoke('bookmarks:get-folders'),
+    move: (id: number, parentId: number, index: number) =>
+      invoke('bookmarks:move', { id, parentId, index }),
+    getBar: () => invoke('bookmarks:get-bar'),
+    open: (id: number, disposition: Parameters<ChromeBridge['bookmarks']['open']>[1]) =>
+      invoke('bookmarks:open', { id, disposition }),
+    showFolderMenu: (id: number, anchor: { readonly x: number; readonly y: number }) =>
+      invoke('bookmarks:show-folder-menu', { id, anchor: { x: anchor.x, y: anchor.y } }),
+    showOverflow: (fromIndex: number, anchor: { readonly x: number; readonly y: number }) =>
+      invoke('bookmarks:show-bar-overflow', { fromIndex, anchor: { x: anchor.x, y: anchor.y } }),
+    showContextMenu: (id: number) => invoke('bookmarks:show-context-menu', { id }),
+    onBarChanged: (listener: Parameters<ChromeBridge['bookmarks']['onBarChanged']>[0]) =>
+      subscribe('bookmarks:bar-changed', listener),
+    onEditRequest: (listener: Parameters<ChromeBridge['bookmarks']['onEditRequest']>[0]) =>
+      subscribe('bookmarks:edit-request', listener),
   }),
   permissions: Object.freeze({
     resolveRequest: (tabId: number, requestId: number, allow: boolean) =>

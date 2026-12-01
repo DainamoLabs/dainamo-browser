@@ -1521,3 +1521,234 @@ disk; nothing protects against that.
 
 **Not done:** Windows "Default apps" registration (NSIS registry capabilities) beyond what
 electron-builder writes; opening local HTML files; Windows and Linux never run.
+
+### D-053 — Bookmark folders: one tree under two fixed roots, existing bookmarks into "Other bookmarks" (2026-11-30)
+
+**Context:** Phase 1 stored bookmarks in a table that already had `parent_id` and
+`position` (003) but showed a flat list. D5 adds folders, a bookmarks bar and import.
+
+**Decision:**
+
+- **Chrome's model.** Migration 008 adds two root folders, "Bookmarks bar" (`root = 'bar'`)
+  and "Other bookmarks" (`'other'`). They have no parent and cannot be renamed, moved or
+  deleted. Every other row (a bookmark, or a folder: a row without a URL) has a folder as
+  its parent. Triggers back this up (roots kept and fixed, the parent must be a folder,
+  the kind is fixed); the repository enforces the rest in transactions: no cycles (a
+  recursive ancestor query), depth ≤ 20 below a root, at most 100,000 nodes, dense
+  positions per folder.
+- **Existing bookmarks move into "Other bookmarks"**, in their old order (positions
+  renumbered: Phase 1 left gaps). The bar starts empty, so turning it on does not show a
+  crowded row. New bookmarks go to the bar (D-054).
+- **Deleting a folder deletes its subtree** (`ON DELETE CASCADE` from 003, in one
+  transaction that also shifts the siblings), so no row is ever orphaned. URLs that lose
+  their last bookmark are released as before (D-029 favicon links), **in one batch per
+  change**: history builds the set of saved pages once and forgets the icon links of all
+  released pages in one transaction. Releasing them one at a time rebuilt that set per URL
+  (a 5,000-bookmark folder took about 9 s of main-process time; a unit test now holds it
+  under 1.5 s, and failed at about 16 s with the per-URL release restored).
+- **Folders need a name:** creating or renaming a folder to a name that is empty once
+  cleaned (D-058) is refused (`empty-name`). Bookmarks may have empty titles.
+- **Queries stay indexed and bounded:** children through `bookmarks_parent_position` (003),
+  the folder tree through a new partial index `bookmarks_folders` (folders only), D2's
+  `searchRecent` through `created_at`, unchanged. The query plans are unit-tested.
+- **The bookmarks page lists a folder a page at a time:** `bookmarks:list-folder {folderId,
+offset}` returns at most 500 children from position `offset` (positions are dense, so
+  the query seeks through the index) and the folder's total. The page shows 500 rows and
+  "Show more" adds 500 more; it never renders a 100,000-row folder at once unless asked
+  to, 500 rows per click.
+- **IPC:** main validates every id. The tree errors (`not-found`, `not-a-folder`, `root`,
+  `cycle`, `too-deep`, `too-many`, `empty-name`) become `invalid-request` with a user-safe message. The
+  page's channels are for `dainamo://bookmarks` only; the browser UI gets the folder list
+  (the star's picker), move (the star's folder) and the bar's channels (D-054).
+
+**Rejected:** a separate folders table (two kinds of ids for drag and drop and moves);
+putting old bookmarks on the bar; fractional positions (renumbering is cheap at these
+sizes).
+
+**Not done:** sorting, search inside the bookmarks page, multi-select, undo for deletes.
+The folder tree on the bookmarks page (`bookmarks:get-folders`) is not paged: a profile
+with tens of thousands of folders renders them all.
+
+### D-054 — Bookmarks bar: off by default, opens bookmarks by id through main, native menus (2026-11-30)
+
+**Decision:**
+
+- **The setting `bookmarksBar.visible` shows it; default off,** so existing users get no
+  new row of chrome uninvited. Cmd/Ctrl+Shift+B (command `toggle-bookmarks-bar`, also in
+  the Bookmarks menu), Settings → Appearance and the bar's "Hide Bookmarks Bar" change it;
+  every window follows (settings broadcast).
+- **Layout:** a 32px row under the toolbar. The content area measures itself, so the tab
+  view moves down when the bar appears (e2e-checked).
+- **Main sends the bar's items** (`bookmarks:get-bar`, `bookmarks:bar-changed`): at most
+  100 children of the bar root, with title, URL and the stored favicon (data URL), sent 50
+  ms after the last bookmark change. The UI renders text only, truncated, and measures
+  which items fit; the rest are behind "»".
+- **Opening is by id:** `bookmarks:open {id, disposition}`. Main reads the URL, refuses
+  folders and anything but http(s), and opens it in the sender's window. A click opens it
+  in this tab, Cmd/Ctrl-click or a middle click in a background tab, Shift-click in a new
+  tab.
+- **Folders, "»" and right click open native menus** built in main (`Menu.popup`), which
+  draw over the page without an overlay view. Menus are bounded: 500 entries per folder,
+  8 levels and 3,000 entries in total, then "Show All in Bookmarks" (opens
+  `dainamo://bookmarks/#folder=<id>`). Labels go through D1's `menuLabelText` (70
+  characters). The item menu has Open, Open in New Tab, Edit…/Rename…, Delete (a native
+  confirmation for a non-empty folder), Bookmark Manager and Hide Bookmarks Bar. Edit…
+  asks the browser UI (`bookmarks:edit-request`) to show an editor bar (name, URL); main
+  validates the result again.
+- **The star's editor gets a folder picker.** New bookmarks go to the bar unless the user
+  picked another folder in the editor. That choice is remembered (`bookmarks.lastFolder`,
+  set only by moves from the browser UI) for the next new bookmark, falling back to the bar
+  if the folder is gone.
+
+- **Private windows (with D4):** the bar shows in private windows too, as in Chrome,
+  because D-051 allows bookmarking there; the setting is the same for every window. Its
+  items open through the private window's own `TabManager`, so pages load in that
+  window's in-memory session (e2e-checked). The item editor (Edit…/Rename…) is a bar in
+  the window it was asked from, like the star's editor. "Bookmark Manager" and "Show All
+  in Bookmarks" open `dainamo://bookmarks` through the manager, whose `openElsewhere`
+  sends it to the most recent regular window (D-050; e2e-checked). The bar's log
+  messages for a private window go through `privateLogger`. The bookmarks page, import
+  and export never run in a private window (its protocol does not serve that page).
+
+**Rejected:** drawing folder menus in the DOM (the page view paints over it, D-020); an
+overlay view like D-040 (more code and focus handling than native menus need); the bar
+sending URLs (main would have to trust them).
+
+**Not done:** drag and drop on the bar, arrow-key navigation between bar items (Tab works),
+"Other bookmarks" on the bar. Windows and Linux were never run.
+
+### D-055 — Pinned tabs and muting: main owns both; pinned tabs persist, mute does not (2026-11-30)
+
+**Decision:**
+
+- **Pinned tabs** are a set in the `TabManager`. Every order change goes through
+  `pinnedFirst`, so pinned tabs are always the leftmost run, whatever index a move asks for.
+  The strip only lets a tab be dragged within its own group, and main enforces it anyway.
+  Pinning moves a tab to the end of the pinned run; unpinning moves it to the start of the
+  others.
+- **Pinned tabs are compact:** 40px, icon only, the title in the tooltip and `aria-label`,
+  no close button. "Close Other Tabs" and "Close Tabs to the Right" skip them, as in Chrome.
+  **Cmd/Ctrl+W closes a pinned tab**, as in Chrome (Firefox and Safari refuse); it reopens
+  pinned. Cmd/Ctrl+1–8 count pinned tabs, which come first.
+- **Persisted:** `session_tabs.pinned` (migration 008) restores them pinned, and the
+  reopen-closed stack keeps the flag. The session signature includes it, so pinning saves
+  the session.
+- **Mute:** `tabs:set-muted {tabId, muted}` (browser UI only) and the tab menu's
+  Mute/Unmute call `webContents.setAudioMuted`; the snapshot's `isMuted` is read back from
+  `isAudioMuted()`. The speaker button shows on audible or muted tabs (a badge on pinned
+  tabs, which use the menu). A restored tab that has not loaded yet keeps a Mute choice
+  and applies it when it loads (e2e-checked). **Mute is per tab and not persisted:** a
+  restored tab plays sound again. Chrome mutes per site; per-site muting is not built.
+- **With D4's windows:** "Move Tab to New Window" keeps both: `release` hands over the
+  pinned flag (a restored tab's mute choice too; a loaded tab's webContents keeps its own
+  mute state) and `adoptMoved` re-pins the tab, so pinned tabs stay first in both windows
+  (e2e-checked for a loaded tab). Private windows pin and mute like regular ones; their
+  tabs are never saved, so nothing about them reaches `session_tabs`.
+
+**Rejected:** a pinned flag kept by the renderer (main owns tab order); refusing Cmd/Ctrl+W
+on pinned tabs (surprising for Chrome users).
+
+**Not done:** tab groups and discarding (`MISSING_FEATURES.md`), per-site mute, pinning by
+dragging a tab across the groups (only the menu pins and unpins).
+
+### D-056 — Netscape bookmark HTML import and export: our own bounded tokenizer, web URLs only (2026-11-30)
+
+**Context:** every browser exports bookmarks as a "Netscape bookmark file" (HTML). The file
+is untrusted input, parsed in the main process.
+
+**Decision:**
+
+- **No DOM and no dependency.** `src/main/bookmarks/netscape-html.ts` is a small tokenizer.
+  It reads tags (`<DT>`, `<H3>`, `<A HREF>`, `<DL>`, `</DL>`) and the text up to the next
+  tag, in one linear pass. Bounds: 10 MB per file, 25,000 items, depth 18 below the import
+  folder (20 in the tree), 1 MB per tag, 256 open lists, titles of 1,024 characters
+  (cleaned as in D-058). Hostile 20 MB inputs of each kind tested still parse in under 5 s
+  (unit-tested). Markup inside a title ends the title there; exporters escape titles, so
+  real files are unaffected.
+- **Parsing stays on the main process, so the limits are what bound the stall** (decided
+  after review, 2026-12-01). Measured on an M-series Mac at the old limits (20 MB, 50,000
+  items): up to about 0.35 s to parse HTML, 0.4 s for Chrome JSON of hostile shapes (a
+  reviewer measured up to 1.3 s), and 0.3 s to insert 50,000 rows. At 10 MB and 25,000
+  items: at most about 0.17 s to parse and 0.15 s to insert. A unit test imports the
+  largest allowed file (10 MB, cut at 25,000 items) in under 1.5 s. Moving parsing into a
+  `utilityProcess` was rejected for now: the insert stays on main anyway (SQLite lives
+  there), and a new bundled entry would change the build and packaging checks for a
+  one-off action the user starts and waits for. A Firefox export with `ICON` data can pass
+  10 MB with a few thousand bookmarks; such files are refused with a message giving the
+  limit. Revisit with Phase 5's move of heavy storage work off the main process.
+- **Web URLs only.** Every HREF goes through `bookmarkUrlOf` (http(s), credentials
+  dropped). `javascript:`, `data:`, `file:`, `place:`, `chrome:` and the rest are skipped
+  and counted. `ICON` attributes are never kept. The bookmark service checks every imported
+  URL again and refuses the whole import if one is not a normalised web URL (defence in
+  depth; both layers were mutation-checked).
+- **Encoding:** UTF-8, unless a BOM says UTF-16 or a `<META … charset=…>` names an encoding
+  `TextDecoder` knows. Entities are decoded once.
+- **Where imports go:** a new folder "Imported (YYYY-MM-DD)" at the end of the bookmarks
+  bar, in one transaction, never merged into existing folders (no duplicate check).
+- **Export** writes every bookmark: the bar as an `H3` with
+  `PERSONAL_TOOLBAR_FOLDER="true"`, then "Other bookmarks" (even when empty, as Chrome
+  does), everything HTML-escaped. It writes a temporary file next to the target and renames
+  it over the target. Known effects: if the target is a symbolic link, the link is
+  replaced by a regular file (its target is untouched); the new file gets default
+  permissions and no extended attributes of the old one; a crash between the write and the
+  rename leaves a hidden `.<name>.<random>.dainamo-tmp` file next to the target.
+- **Paths come from native dialogs that main opens** (behind the dialog guard) for the
+  window of the page that asked. The page never sends a path. Both channels are for
+  `dainamo://bookmarks` only.
+
+**Rejected:** `DOMParser` in a hidden renderer (a whole renderer for one file parse, with
+HTML parsing semantics these files don't need); an npm parser (a new runtime dependency
+for about 300 lines); merging imports into the user's folders.
+
+**Not done:** duplicate detection; importing into a chosen folder. Windows and Linux were
+never run.
+
+### D-057 — Import from Google Chrome: explicit, read-only, by profile name (2026-11-30)
+
+**Decision:**
+
+- **Only on request**, from the bookmarks page's "Import from Chrome…". Nothing reads
+  another browser's profile at startup.
+- **Where:**
+  - macOS: `~/Library/Application Support/Google/Chrome`. Verified with a fixture profile
+    only, never against a real Chrome install.
+  - Windows: `%LOCALAPPDATA%\Google\Chrome\User Data`. Documented, never run.
+  - Linux: `$XDG_CONFIG_HOME/google-chrome` (default `~/.config`). Documented, never run.
+
+  The home folder is looked up on each use.
+
+- **Profiles** come from `Local State` (display names). Each must be a folder named
+  `Default`, `Profile N` or `Guest Profile` that has a `Bookmarks` file; at most 50 are
+  listed. The page sends one of those names, never a path, and main checks it against a
+  fresh listing.
+- **Read-only and bounded:** a file must be a regular file (checked before opening, so a
+  FIFO or device is refused instead of blocking; opened non-blocking in case it is swapped
+  in between), at most 10 MB, read until end of file and refused if it grows meanwhile.
+  The JSON is walked with D-056's item and depth bounds and web-URL filter. Chrome's roots become
+  folders ("Bookmarks bar", "Other bookmarks", "Mobile bookmarks", when not empty) inside
+  "Imported from Chrome (YYYY-MM-DD)" on the bar.
+
+**Rejected for now:** Firefox (`places.sqlite` is locked while Firefox runs and would need
+a copy) and Safari (`~/Library/Safari/Bookmarks.plist` needs Full Disk Access and a
+binary plist parser). History and password import are out of scope
+(`MISSING_FEATURES.md`).
+
+### D-058 — Untrusted bookmark text in menus, dialogs and pages (2026-11-30)
+
+**Decision:** bookmark titles and URLs (typed by users, imported from files or from Chrome)
+are untrusted strings everywhere they appear:
+
+- native menus: through `menuLabelText` (invisible and bidi characters removed, whitespace
+  collapsed, 70 characters, `&` doubled so it cannot set a mnemonic); the native delete
+  confirmation uses `untrustedLine`;
+- pages and the browser UI: React text only (no `dangerouslySetInnerHTML`), and favicons
+  only as `data:` images that main produced;
+- stored titles are cleaned when written (the star, the page, the bar's editor) and when
+  imported (by the parsers, and again by the service): C0 and C1 controls, bidi controls
+  (such as U+202E), zero-width characters and BOMs are removed with D1's `cleanText`,
+  whitespace runs collapse to one space, and titles are cut to 1,024 UTF-16 code units
+  without splitting a surrogate pair. Rows stored before this rule are cleaned again at
+  display time only in native menus (`menuLabelText`).
+
+**Rejected:** sanitizing once at import and trusting stored titles: the page and the star
+editor write them too.

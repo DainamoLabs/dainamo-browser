@@ -334,6 +334,10 @@ export type TabMenuAction =
   | 'reload'
   | 'duplicate'
   | 'move-to-new-window'
+  | 'pin'
+  | 'unpin'
+  | 'mute'
+  | 'unmute'
   | 'close'
   | 'close-others'
   | 'close-to-right'
@@ -346,16 +350,25 @@ export interface TabMenuEntry {
   readonly enabled: boolean
 }
 
-/** The tab strip's menu for the tab at `index` of `count` tabs. */
+/** The tab strip's menu for one tab. */
 export function buildTabContextMenu({
-  index,
-  count,
+  othersToClose,
+  rightToClose,
   canReopen,
+  canMove,
+  pinned,
+  muted,
 }: {
-  readonly index: number
-  readonly count: number
+  /** Tabs "Close Other Tabs" would close (pinned tabs are kept, D-055). */
+  readonly othersToClose: number
+  /** Tabs "Close Tabs to the Right" would close. */
+  readonly rightToClose: number
   /** A closed tab can be reopened. */
   readonly canReopen: boolean
+  /** The window has another tab, so this one can move to a new window (D-048). */
+  readonly canMove: boolean
+  readonly pinned: boolean
+  readonly muted: boolean
 }): (TabMenuEntry | { readonly type: 'separator' })[] {
   const entry = (id: TabMenuAction, label: string, enabled = true): TabMenuEntry => ({
     type: 'item',
@@ -368,11 +381,13 @@ export function buildTabContextMenu({
     { type: 'separator' },
     entry('reload', 'Reload'),
     entry('duplicate', 'Duplicate'),
-    entry('move-to-new-window', 'Move Tab to New Window', count > 1),
+    entry('move-to-new-window', 'Move Tab to New Window', canMove),
+    pinned ? entry('unpin', 'Unpin Tab') : entry('pin', 'Pin Tab'),
+    muted ? entry('unmute', 'Unmute Tab') : entry('mute', 'Mute Tab'),
     { type: 'separator' },
     entry('close', 'Close Tab'),
-    entry('close-others', 'Close Other Tabs', count > 1),
-    entry('close-to-right', 'Close Tabs to the Right', index < count - 1),
+    entry('close-others', 'Close Other Tabs', othersToClose > 0),
+    entry('close-to-right', 'Close Tabs to the Right', rightToClose > 0),
     { type: 'separator' },
     entry('reopen-closed', 'Reopen Closed Tab', canReopen),
   ]

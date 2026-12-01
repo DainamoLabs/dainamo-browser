@@ -130,6 +130,8 @@ describe('sessionSignature', () => {
     canGoForward: false,
     isCrashed: false,
     isAudible: false,
+    isMuted: false,
+    isPinned: false,
     error: null,
     externalRequest: null,
     zoomPercent: 100,
@@ -142,7 +144,9 @@ describe('sessionSignature', () => {
     sessionSignature({ tabs: [{ ...tab, ...changes }], activeTabId })
 
   it('ignores loading, icons and audio', () => {
-    expect(signature({ isLoading: true, favicon: 'data:x', isAudible: true })).toBe(signature({}))
+    expect(signature({ isLoading: true, favicon: 'data:x', isAudible: true, isMuted: true })).toBe(
+      signature({}),
+    )
   })
 
   it('changes with the URL, title, history position and active tab', () => {
@@ -152,6 +156,7 @@ describe('sessionSignature', () => {
       signature({ title: 'B' }),
       signature({ canGoBack: true }),
       signature({ canGoForward: true }),
+      signature({ isPinned: true }),
       signature({}, 2),
     ]) {
       expect(changed).not.toBe(base)

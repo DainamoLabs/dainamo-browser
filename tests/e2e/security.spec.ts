@@ -29,9 +29,34 @@ test.describe('browser UI renderer', () => {
         // contextBridge throws unless contextIsolation is on, so a bridge proves isolation.
         bridgeFrozen: Object.isFrozen(bridge),
         bridgeKeys: Object.keys(bridge).sort(),
+        bookmarkKeys: Object.keys(bridge.bookmarks).sort(),
+        tabKeys: Object.keys(bridge.tabs).sort(),
       }
     })
-    expect(globals).toEqual({
+    // Typed methods only (D5): the bar opens bookmarks by id, never by a URL it sends.
+    expect(globals.bookmarkKeys).toEqual([
+      'bookmarkTab',
+      'getBar',
+      'getFolders',
+      'move',
+      'onBarChanged',
+      'onEditRequest',
+      'open',
+      'remove',
+      'rename',
+      'showContextMenu',
+      'showFolderMenu',
+      'showOverflow',
+      'update',
+    ])
+    expect(globals.tabKeys).toContain('setMuted')
+    expect(globals.tabKeys).not.toContain('setPinned')
+    expect({
+      require: globals.require,
+      process: globals.process,
+      bridgeFrozen: globals.bridgeFrozen,
+      bridgeKeys: globals.bridgeKeys,
+    }).toEqual({
       require: 'undefined',
       process: 'undefined',
       bridgeFrozen: true,

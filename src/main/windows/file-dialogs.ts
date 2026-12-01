@@ -52,6 +52,42 @@ export async function chooseDirectory(
   return result.filePaths[0] ?? null
 }
 
+/** A bookmark file to import (Netscape bookmark HTML). */
+export async function chooseBookmarkFile(uiContentsId: number): Promise<string | null | undefined> {
+  const parent = windowOf(uiContentsId)
+  if (parent === undefined) return undefined
+  const result = await dialogs.run(parent.id, () =>
+    dialog.showOpenDialog(parent, {
+      title: 'Import bookmarks',
+      buttonLabel: 'Import',
+      properties: ['openFile'],
+      filters: [{ name: 'Bookmark files', extensions: ['html', 'htm'] }],
+    }),
+  )
+  if (result.canceled) return null
+  return result.filePaths[0] ?? null
+}
+
+/** Where to save exported bookmarks. */
+export async function chooseBookmarkExportPath(
+  uiContentsId: number,
+  defaultPath: string,
+): Promise<string | null | undefined> {
+  const parent = windowOf(uiContentsId)
+  if (parent === undefined) return undefined
+  const result = await dialogs.run(parent.id, () =>
+    dialog.showSaveDialog(parent, {
+      title: 'Export bookmarks',
+      buttonLabel: 'Export',
+      defaultPath,
+      filters: [{ name: 'Bookmark files', extensions: ['html'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    }),
+  )
+  if (result.canceled || result.filePath === '') return null
+  return result.filePath
+}
+
 /** Where to save a download ("Ask where to save each file"). */
 export async function chooseSavePath(
   uiContentsId: number,

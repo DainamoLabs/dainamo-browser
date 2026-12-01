@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { MAX_BOOKMARK_NODES } from '@shared/bookmarks'
 import type { Bookmark, TabId, TabState } from '@shared/ipc/contract'
 import { bridge } from '../bridge'
 import { useTabs } from './tabs'
@@ -13,6 +14,8 @@ export interface BookmarkEditor {
   readonly bookmark: Bookmark
   /** True when opening the editor created the bookmark. */
   readonly created: boolean
+  /** The folder holding the bookmark (the folder picker). */
+  readonly folderId: number
   /** The name being typed (saved on Done, Enter or when the editor closes; Escape drops it). */
   readonly title: string
 }
@@ -43,7 +46,7 @@ export function openBookmarkEditor(tab: TabState): void {
   const { id: tabId, url: pageUrl } = tab
   bridge.bookmarks
     .bookmarkTab(tabId, pageUrl)
-    .then(({ bookmark, created }) => {
+    .then(({ bookmark, created, folderId }) => {
       // The user may have switched tabs or navigated while the call was in flight.
       const active = useTabs.getState()
       const current = active.tabs.find((t) => t.id === active.activeTabId)
@@ -55,6 +58,7 @@ export function openBookmarkEditor(tab: TabState): void {
           pageUrl,
           bookmark,
           created,
+          folderId,
           title: bookmark.title,
         },
       })
@@ -80,6 +84,25 @@ export function closeBookmarkEditor({ discardName = false } = {}): void {
   const title = editor.title.trim()
   if (title === editor.bookmark.title) return
   bridge.bookmarks.rename(editor.bookmark.id, title).catch(report('rename bookmark'))
+}
+
+/**
+ * Moves the edited bookmark to the end of `folderId`. Main remembers the folder for the next
+ * new bookmark (D-054).
+ */
+export function moveEditedBookmark(folderId: number): void {
+  const { editor } = useBookmarkEditor.getState()
+  if (editor === null || editor.folderId === folderId) return
+  const previous = editor.folderId
+  useBookmarkEditor.setState({ editor: { ...editor, folderId } })
+  bridge.bookmarks
+    .move(editor.bookmark.id, folderId, MAX_BOOKMARK_NODES)
+    .catch((error: unknown) => {
+      report('move bookmark')(error)
+      useBookmarkEditor.setState(({ editor: current }) =>
+        current?.session === editor.session ? { editor: { ...current, folderId: previous } } : {},
+      )
+    })
 }
 
 /** Removes the edited bookmark and closes the editor. */

@@ -74,6 +74,9 @@ export function registerTabHandlers(
   router.handle('tabs:resolve-external-request', ({ tabId, requestId, allow }, { senderId }) => {
     managerFor(senderId).resolveExternalRequest(tabId, requestId, allow)
   })
+  router.handle('tabs:set-muted', ({ tabId, muted }, { senderId }) => {
+    managerFor(senderId).setMuted(tabId, muted)
+  })
   router.handle('tabs:zoom', ({ tabId, direction }, { senderId }) => {
     managerFor(senderId).zoom(tabId, direction)
   })

@@ -35,6 +35,8 @@ export interface BrowserCommandDeps {
   readonly openWindow: (content?: WindowContent, kind?: WindowKind) => void
   /** Browser windows by recency: a command without a focused window acts on the latest. */
   readonly windowOrder: Pick<WindowOrder, 'mostRecent'>
+  /** Shows or hides the bookmarks bar (every window shows the same state). */
+  readonly toggleBookmarksBar: () => void
   /** Opens or closes the AI sidebar (every window shows the same state). */
   readonly toggleAiSidebar: () => void
 }
@@ -53,6 +55,7 @@ export function createBrowserCommands({
   openWindow,
   windowOrder,
   toggleAiSidebar,
+  toggleBookmarksBar,
 }: BrowserCommandDeps): CommandHandlers {
   /**
    * The browser UI and tab manager of the window a command applies to: the one it came
@@ -198,6 +201,9 @@ export function createBrowserCommands({
     },
     'show-bookmarks': (context) => {
       openPage(context, 'bookmarks')
+    },
+    'toggle-bookmarks-bar': () => {
+      toggleBookmarksBar()
     },
     'show-history': (context) => {
       openPage(context, 'history')

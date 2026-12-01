@@ -64,3 +64,30 @@ describe('profile storage: favicon links after clearing history', () => {
     await expect.poll(() => hasIcon(userShortcut)).toBe(false)
   })
 })
+
+describe('profile storage: deleting a big bookmark folder', () => {
+  it('forgets the icon links of thousands of released pages in one pass, quickly', async () => {
+    const icon = 'https://icons.example/icon.png'
+    await storage.favicons.saveIcon(icon, png)
+    const tree = (prefix: string) =>
+      Array.from({ length: 5000 }, (_, index) => ({
+        kind: 'url' as const,
+        title: `${prefix} ${String(index)}`,
+        url: `https://${prefix}.example/${String(index)}`,
+      }))
+    const doomed = await storage.bookmarks.importTree('Doomed', tree('doomed'))
+    await storage.bookmarks.importTree('Kept', tree('kept'))
+    for (const item of [...tree('doomed'), ...tree('kept')]) {
+      await storage.favicons.linkPage(item.url, icon)
+    }
+
+    const started = performance.now()
+    await storage.bookmarks.remove(doomed.folder.id)
+    await expect.poll(() => hasIcon('https://doomed.example/4999'), { timeout: 5000 }).toBe(false)
+    // One release for the whole folder. Per-URL work rebuilt the saved set 5,000 times (~9 s).
+    expect(performance.now() - started).toBeLessThan(1500)
+    expect(await hasIcon('https://doomed.example/0')).toBe(false)
+    expect(await hasIcon('https://kept.example/0')).toBe(true)
+    expect(await hasIcon('https://kept.example/4999')).toBe(true)
+  })
+})

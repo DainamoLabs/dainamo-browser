@@ -1,9 +1,14 @@
+import { BOOKMARK_LIST_PAGE } from '@shared/bookmarks'
 import type { TabId } from '@shared/ipc/contract'
+import { BarItemGoneError, type BookmarkBar } from '../../bookmarks/bookmark-bar'
+import type { BookmarkTransfer } from '../../bookmarks/bookmark-transfer'
 import {
   BookmarkNotFoundError,
+  BookmarkTreeError,
   InvalidBookmarkUrlError,
   type BookmarkService,
 } from '../../services/bookmarks'
+import { NavigationRefused } from '../../tabs/errors'
 import { IpcRejection, type IpcRouter } from '../router'
 
 /** The committed page of a tab in the calling browser UI's window, if the tab exists. */
@@ -12,15 +17,49 @@ export type TabPageLookup = (
   tabId: TabId,
 ) => { readonly url: string; readonly title: string; readonly failed: boolean } | undefined
 
+export interface BookmarkHandlerDeps {
+  readonly bookmarks: Pick<
+    BookmarkService,
+    | 'list'
+    | 'bookmarkPage'
+    | 'update'
+    | 'remove'
+    | 'folders'
+    | 'children'
+    | 'path'
+    | 'node'
+    | 'createFolder'
+    | 'addBookmark'
+    | 'move'
+    | 'contentsOf'
+    | 'childCount'
+  >
+  readonly tabPage: TabPageLookup
+  readonly transfer: BookmarkTransfer
+  readonly bar: Pick<
+    BookmarkBar,
+    'state' | 'open' | 'showFolderMenu' | 'showOverflow' | 'showContextMenu'
+  >
+}
+
+const TREE_ERRORS: Readonly<Record<BookmarkTreeError['code'], string>> = {
+  'not-found': 'no such bookmark or folder',
+  'not-a-folder': 'that is not a folder',
+  root: 'the bookmarks bar and other bookmarks cannot be moved or deleted',
+  cycle: 'a folder cannot go inside itself',
+  'too-deep': 'folders cannot be nested that deep',
+  'too-many': 'there are too many bookmarks',
+  'empty-name': 'a folder needs a name',
+}
+
 /**
- * Bookmarks: the star and its editor in the browser UI, and dainamo://bookmarks. Service
- * errors that describe a bad request become `invalid-request` rejections.
+ * Bookmarks: the star, its editor and the bookmarks bar in the browser UI, and
+ * dainamo://bookmarks. Service errors that describe a bad request become `invalid-request`
+ * rejections with a user-safe message.
  */
-export function registerBookmarkHandlers(
-  router: IpcRouter,
-  bookmarks: Pick<BookmarkService, 'list' | 'bookmarkPage' | 'update' | 'remove'>,
-  tabPage: TabPageLookup,
-): void {
+export function registerBookmarkHandlers(router: IpcRouter, deps: BookmarkHandlerDeps): void {
+  const { bookmarks, tabPage, transfer, bar } = deps
+
   const rejectBadRequests = async <T>(run: () => Promise<T>): Promise<T> => {
     try {
       return await run()
@@ -28,8 +67,14 @@ export function registerBookmarkHandlers(
       if (error instanceof InvalidBookmarkUrlError) {
         throw new IpcRejection('invalid-request', 'only web pages can be bookmarked')
       }
-      if (error instanceof BookmarkNotFoundError) {
+      if (error instanceof BookmarkNotFoundError || error instanceof BarItemGoneError) {
         throw new IpcRejection('invalid-request', 'no such bookmark')
+      }
+      if (error instanceof BookmarkTreeError) {
+        throw new IpcRejection('invalid-request', TREE_ERRORS[error.code])
+      }
+      if (error instanceof NavigationRefused) {
+        throw new IpcRejection('invalid-request', 'only web pages open from bookmarks')
       }
       throw error
     }
@@ -42,7 +87,12 @@ export function registerBookmarkHandlers(
     if (page === undefined) throw new IpcRejection('invalid-request', 'no such tab')
     if (page.failed) throw new IpcRejection('invalid-request', 'the page did not load')
     if (page.url !== url) throw new IpcRejection('invalid-request', 'the tab shows another page')
-    return rejectBadRequests(() => bookmarks.bookmarkPage(page.url, page.title))
+    return rejectBadRequests(async () => {
+      const { bookmark, created } = await bookmarks.bookmarkPage(page.url, page.title)
+      const parentId = (await bookmarks.node(bookmark.id))?.parentId ?? null
+      if (parentId === null) throw new BookmarkNotFoundError(bookmark.id)
+      return { bookmark, created, folderId: parentId }
+    })
   })
 
   router.handle('bookmarks:update', ({ id, title, url }) =>
@@ -57,4 +107,57 @@ export function registerBookmarkHandlers(
   router.handle('bookmarks:remove', async ({ id }) => {
     await bookmarks.remove(id)
   })
+
+  router.handle('bookmarks:get-folders', () => bookmarks.folders())
+
+  router.handle('bookmarks:list-folder', ({ folderId, offset = 0 }) =>
+    rejectBadRequests(async () => {
+      const folder = await bookmarks.node(folderId)
+      if (folder?.kind !== 'folder') throw new BookmarkNotFoundError(folderId)
+      const [path, children, total] = await Promise.all([
+        bookmarks.path(folderId),
+        bookmarks.children(folderId, BOOKMARK_LIST_PAGE, offset),
+        bookmarks.childCount(folderId),
+      ])
+      return { folder, path, children, total }
+    }),
+  )
+
+  router.handle('bookmarks:get-contents', ({ id }) =>
+    rejectBadRequests(() => bookmarks.contentsOf(id)),
+  )
+
+  router.handle('bookmarks:create-folder', ({ parentId, title, index }) =>
+    rejectBadRequests(() => bookmarks.createFolder(parentId, title, index)),
+  )
+
+  router.handle('bookmarks:add', ({ parentId, url, title, index }) =>
+    rejectBadRequests(() => bookmarks.addBookmark(parentId, url, title, index)),
+  )
+
+  router.handle('bookmarks:move', ({ id, parentId, index }, { surface }) =>
+    rejectBadRequests(() =>
+      // From the browser UI, the move is the star editor's folder choice (D-054).
+      bookmarks.move(id, parentId, index, { remember: surface.kind === 'chrome' }),
+    ),
+  )
+
+  router.handle('bookmarks:import-html', (_request, { senderId }) => transfer.importHtml(senderId))
+  router.handle('bookmarks:export-html', (_request, { senderId }) => transfer.exportHtml(senderId))
+  router.handle('bookmarks:list-chrome-profiles', () => transfer.listChromeProfiles())
+  router.handle('bookmarks:import-chrome', ({ profile }) => transfer.importChrome(profile))
+
+  router.handle('bookmarks:get-bar', () => bar.state())
+  router.handle('bookmarks:open', ({ id, disposition }, { senderId }) =>
+    rejectBadRequests(() => bar.open(senderId, id, disposition)),
+  )
+  router.handle('bookmarks:show-folder-menu', ({ id, anchor }, { senderId }) =>
+    rejectBadRequests(() => bar.showFolderMenu(senderId, id, anchor)),
+  )
+  router.handle('bookmarks:show-bar-overflow', ({ fromIndex, anchor }, { senderId }) =>
+    bar.showOverflow(senderId, fromIndex, anchor),
+  )
+  router.handle('bookmarks:show-context-menu', ({ id }, { senderId }) =>
+    rejectBadRequests(() => bar.showContextMenu(senderId, id)),
+  )
 }

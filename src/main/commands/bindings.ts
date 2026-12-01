@@ -26,6 +26,7 @@ export type CommandId =
   | 'select-last-tab'
   | 'bookmark-tab'
   | 'show-bookmarks'
+  | 'toggle-bookmarks-bar'
   | 'show-history'
   | 'show-downloads'
   | 'show-settings'
@@ -154,6 +155,7 @@ export function commandDefinitions(platform: Platform): readonly CommandDefiniti
     define('select-last-tab', 'Select Last Tab', [primary('9')]),
     define('bookmark-tab', 'Bookmark This Tab…', [primary('d')]),
     define('show-bookmarks', 'Show All Bookmarks', []),
+    define('toggle-bookmarks-bar', 'Toggle Bookmarks Bar', [primary('b', { shift: true })]),
     define(
       'show-history',
       'Show Full History',

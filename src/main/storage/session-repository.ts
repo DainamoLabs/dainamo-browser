@@ -7,6 +7,8 @@ import { settled, transaction } from './transaction'
 /** A saved tab: its back/forward list and the title the tab strip showed. */
 export interface SavedTab extends SessionTab {
   readonly title: string
+  /** Pinned at the left of the strip (D-055); absent means not pinned. */
+  readonly pinned?: boolean
 }
 
 /** A saved window: its tabs in strip order and which one was active. */
@@ -45,15 +47,16 @@ interface SessionRow {
   title: string
   entries: string
   entry_index: number
+  pinned: number
 }
 
 export function createSessionRepository(db: DatabaseSync, log: Logger): SessionRepository {
   const selectAll = db.prepare(
-    'SELECT window_ordinal, position, active, title, entries, entry_index FROM session_tabs ORDER BY window_ordinal, position',
+    'SELECT window_ordinal, position, active, title, entries, entry_index, pinned FROM session_tabs ORDER BY window_ordinal, position',
   )
   const deleteAll = db.prepare('DELETE FROM session_tabs')
   const insert = db.prepare(
-    'INSERT INTO session_tabs (window_ordinal, position, active, title, entries, entry_index) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO session_tabs (window_ordinal, position, active, title, entries, entry_index, pinned) VALUES (?, ?, ?, ?, ?, ?, ?)',
   )
 
   const parseRow = (row: SessionRow): { tab: SavedTab; active: boolean } | null => {
@@ -78,7 +81,10 @@ export function createSessionRepository(db: DatabaseSync, log: Logger): SessionR
       })
       return null
     }
-    return { tab: { ...tab, title: row.title.slice(0, 1024) }, active: row.active === 1 }
+    return {
+      tab: { ...tab, title: row.title.slice(0, 1024), ...(row.pinned === 1 && { pinned: true }) },
+      active: row.active === 1,
+    }
   }
 
   return {
@@ -115,6 +121,7 @@ export function createSessionRepository(db: DatabaseSync, log: Logger): SessionR
                 tab.title.slice(0, 1024),
                 JSON.stringify(tab.entries.map(({ url, title }) => ({ url, title }))),
                 tab.index,
+                tab.pinned === true ? 1 : 0,
               )
             })
           })

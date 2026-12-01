@@ -280,12 +280,14 @@ export interface TabContextMenuDeps {
 /** The tab strip's menu for `tabId` (the browser UI asked with `tabs:show-context-menu`). */
 export function showTabContextMenu(tabId: TabId, deps: TabContextMenuDeps): void {
   const { manager } = deps
-  const index = manager.indexOf(tabId)
-  if (index === -1) return
+  if (manager.indexOf(tabId) === -1) return
   const entries = buildTabContextMenu({
-    index,
-    count: manager.size,
+    othersToClose: manager.othersOf(tabId).length,
+    rightToClose: manager.rightOf(tabId).length,
     canReopen: deps.canReopen(),
+    canMove: manager.size > 1,
+    pinned: manager.isPinned(tabId),
+    muted: manager.isMuted(tabId),
   })
   const run = (action: TabMenuAction) => {
     // The tab may have closed while the menu was open.
@@ -302,6 +304,14 @@ export function showTabContextMenu(tabId: TabId, deps: TabContextMenuDeps): void
         return
       case 'move-to-new-window':
         deps.moveToNewWindow(tabId)
+        return
+      case 'pin':
+      case 'unpin':
+        manager.setPinned(tabId, action === 'pin')
+        return
+      case 'mute':
+      case 'unmute':
+        manager.setMuted(tabId, action === 'mute')
         return
       case 'close':
         manager.close(tabId)

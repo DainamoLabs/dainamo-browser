@@ -53,7 +53,10 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
       const favicons = createFaviconStore(db)
       const pruned = await favicons.prune(FAVICON_STORE_LIMITS)
       if (pruned.pages > 0 || pruned.icons > 0) log.info('pruned favicons', pruned)
-      const bookmarks = await createBookmarkService(createBookmarkRepository(db), log)
+      const bookmarks = await createBookmarkService(createBookmarkRepository(db), log, {
+        get: () => settings.get('bookmarks.lastFolder'),
+        set: (folderId) => settings.set('bookmarks.lastFolder', folderId),
+      })
       const shortcuts = await createShortcutService(createShortcutRepository(db), log)
       const history = createHistoryService({
         repository: createHistoryRepository(db),
@@ -64,13 +67,15 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
       const expired = await history.expire()
       if (expired > 0) log.info('expired old history', { pages: expired })
       // A page that is neither saved nor in history keeps no favicon link.
-      const forgetIcon = (url: string) => {
-        history.forgetIconIfUnused(url).catch((error: unknown) => {
-          log.error('failed to forget a favicon link', { error })
+      const forgetIcons = (urls: readonly string[]) => {
+        history.forgetIconsIfUnused(urls).catch((error: unknown) => {
+          log.error('failed to forget favicon links', { error, pages: urls.length })
         })
       }
-      bookmarks.onUrlReleased(forgetIcon)
-      shortcuts.onUrlReleased(forgetIcon)
+      bookmarks.onUrlReleased(forgetIcons)
+      shortcuts.onUrlReleased((url) => {
+        forgetIcons([url])
+      })
       const downloads = createDownloadRepository(db)
       // Downloads still "in progress" were cut off by a crash or quit.
       const recovered = await downloads.recover(Date.now())

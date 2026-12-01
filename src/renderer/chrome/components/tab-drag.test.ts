@@ -3,11 +3,22 @@ import {
   clampDragDelta,
   computeDragOffset,
   computeDropIndex,
+  dragGroup,
   exceedsDragThreshold,
   moveItem,
   previewLeft,
   type TabSlot,
 } from './tab-drag'
+
+describe('dragGroup', () => {
+  it('keeps pinned tabs among the pinned ones and the others after them', () => {
+    const pinned = [true, true, false, false, false]
+    expect(dragGroup(pinned, 0)).toEqual({ start: 0, end: 2 })
+    expect(dragGroup(pinned, 1)).toEqual({ start: 0, end: 2 })
+    expect(dragGroup(pinned, 2)).toEqual({ start: 2, end: 5 })
+    expect(dragGroup([false, false], 1)).toEqual({ start: 0, end: 2 })
+  })
+})
 
 /** Three 100px tabs with 2px gaps, starting at x = 10. */
 const slots: TabSlot[] = [

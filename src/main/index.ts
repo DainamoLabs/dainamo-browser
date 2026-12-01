@@ -18,6 +18,7 @@ import { resolveSearchEngine } from '@shared/settings/schema'
 import { parsePlatform } from '@shared/platform'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
+import { setupBookmarkFeatures } from './bookmarks/setup'
 import {
   createBrowserCommands,
   type WindowContent,
@@ -40,7 +41,6 @@ import {
 } from './downloads/download-manager'
 import { createDownloadMarker } from './downloads/mark-downloaded'
 import { installDownloadEvents } from './ipc/download-events'
-import { registerBookmarkHandlers } from './ipc/handlers/bookmarks'
 import { registerDefaultBrowserHandlers } from './ipc/handlers/default-browser'
 import { registerDownloadHandlers } from './ipc/handlers/downloads'
 import { registerHistoryHandlers } from './ipc/handlers/history'
@@ -290,9 +290,22 @@ function start(): void {
         byOverlay: (id) =>
           [...suggestionSessions.values()].find((session) => session.overlayContentsId === id),
       })
-      registerBookmarkHandlers(router, storage.bookmarks, (uiId, tabId) =>
-        tabManagers.get(uiId)?.pageOf(tabId),
-      )
+      const favicons = createFaviconLoader({
+        log: createLogger('favicons'),
+        store: storage.favicons,
+      })
+      const bookmarkFeatures = setupBookmarkFeatures({
+        router,
+        bookmarks: storage.bookmarks,
+        settings: storage.settings,
+        tabManagers,
+        windowUiOf,
+        storedIcon: (pageUrl) => favicons.storedIcon(pageUrl),
+        allContents: () => webContents.getAllWebContents(),
+        resolveSurface,
+        log: createLogger('bookmarks'),
+      })
+      onShutdown('bookmarks', bookmarkFeatures.dispose)
       registerPageHandlers(
         router,
         (contentsId, url, disposition) =>
@@ -489,6 +502,11 @@ function start(): void {
           openWindow: (content, kind) => {
             openWindow(content, kind)
           },
+          toggleBookmarksBar: () => {
+            bookmarkFeatures.bar.toggle().catch((error: unknown) => {
+              commandsLog.error('could not toggle the bookmarks bar', { error })
+            })
+          },
           toggleAiSidebar: () => {
             const open = !storage.settings.get('aiSidebar.open')
             storage.settings.set('aiSidebar.open', open).catch((error: unknown) => {
@@ -498,10 +516,6 @@ function start(): void {
         }),
       })
       installApplicationMenu(commands)
-      const favicons = createFaviconLoader({
-        log: createLogger('favicons'),
-        store: storage.favicons,
-      })
       onShutdown('ipc', () => {
         router.dispose()
       })

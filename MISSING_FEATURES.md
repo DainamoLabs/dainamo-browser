@@ -57,11 +57,20 @@ or smaller.
   desktop entry's MIME types are **unverified** (never run there), as are multiple
   windows, private windows and incoming links on Windows and Linux in general. The OS may
   still page a private window's memory to disk.
-- **Importing from other browsers.** No bookmark, history or password import from Chrome,
-  Safari or Firefox, and no bookmark HTML import.
-- **Bookmark folders.** The bookmarks list is flat, with no folder UI.
-- **Tab conveniences.** No tab muting (`setAudioMuted`), no pinned tabs, no tab groups, and
-  no tab discarding under memory pressure.
+- **Importing from other browsers.** Bookmark HTML import and export and Chrome bookmark
+  import exist (D5); Chrome import was checked against a fixture profile only, and its
+  Windows and Linux paths were never run. Missing: Firefox bookmarks (`places.sqlite`,
+  locked while Firefox runs), Safari bookmarks (`~/Library/Safari/Bookmarks.plist` needs
+  Full Disk Access and a binary plist parser), and history and password import from any
+  browser. Imports never detect duplicates. Imports parse and insert on the main process,
+  so files are limited to 10 MB and 25,000 items (D-056; a Firefox export with icons can
+  pass 10 MB); moving parsing to a utility process would allow larger files.
+- **Tab conveniences.** Muting and pinned tabs exist (D5). Missing: tab groups, tab
+  discarding under memory pressure, per-site mute (mute is per tab and not restored), and
+  pinning by dragging across the pinned group.
+- **Bookmarks bar and page polish.** No drag and drop on the bar and no arrow-key
+  navigation between its items (D-054). The bookmarks page pages a folder's rows (500 at a
+  time) but renders the whole folder tree, however many folders there are.
 - **Light theme.** It shows in Settings with a "WIP" label.
 - **Local network access.** macOS (15+) asks the user to "allow Electron/Dainamo Browser
   to find devices on local network" when a web page reaches the local network, e.g.

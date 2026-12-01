@@ -156,9 +156,12 @@ describe('history service', () => {
     await favicons.linkPage('https://kept.example/a', 'https://visited.example/icon.png')
     await bookmarks.bookmarkPage('https://kept.example/a#other-anchor', 'Kept')
 
-    await history.forgetIconIfUnused('https://visited.example/#x')
-    await history.forgetIconIfUnused('https://gone.example/a#x')
-    await history.forgetIconIfUnused('https://kept.example/a')
+    await history.forgetIconsIfUnused([
+      'https://visited.example/#x',
+      'https://gone.example/a#x',
+      'https://kept.example/a',
+    ])
+    await history.forgetIconsIfUnused([])
     expect(iconPages(db)).toEqual(['https://kept.example/a', 'https://visited.example/'])
   })
 

@@ -35,7 +35,7 @@ import { NavigationRefused } from './errors'
 import type { SavedTab, SavedWindow } from '../storage/session-repository'
 import { currentEntry, type HistoryRemoval } from './session-entries'
 import { Tab, type ExternalApps, type TabHooks } from './tab'
-import { insertAt, insertionIndexForChild, moveTo, successorOf } from './tab-order'
+import { insertAt, insertionIndexForChild, moveTo, pinnedFirst, successorOf } from './tab-order'
 import { UnloadedTab } from './unloaded-tab'
 
 /** The window a TabManager lays its views out in. */
@@ -88,11 +88,14 @@ export interface TabManagerOptions {
   readonly coalesceMs?: number
 }
 
-/** A tab taken out of its window to be adopted by another one (D-048). */
+/**
+ * A tab taken out of its window to be adopted by another one (D-048). It stays pinned
+ * (D-055) and muted: a loaded tab's webContents keeps its mute state itself.
+ */
 export type MovedTab =
-  | { readonly kind: 'loaded'; readonly tab: Tab }
-  /** A restored tab that never loaded: only its saved state moves. */
-  | { readonly kind: 'unloaded'; readonly saved: SavedTab }
+  | { readonly kind: 'loaded'; readonly tab: Tab; readonly pinned: boolean }
+  /** A restored tab that never loaded: only its saved state (pinned flag included) moves. */
+  | { readonly kind: 'unloaded'; readonly saved: SavedTab; readonly muted: boolean }
 
 /** A closed tab, as "reopen closed tab" brings it back. */
 export interface ClosedTab extends SavedTab {
@@ -106,6 +109,7 @@ type AnyTab = Tab | UnloadedTab
 export interface CreateTabOptions {
   readonly url?: string
   readonly active?: boolean
+  /** Where in the strip; clamped to the unpinned tabs (pinned tabs come first, D-055). */
   readonly index?: number
   /** The tab this one was opened from (placement and return-on-close). */
   readonly openerId?: TabId
@@ -145,6 +149,8 @@ export interface TabPage {
 export class TabManager {
   private readonly tabs = new Map<TabId, AnyTab>()
   private order: readonly TabId[] = []
+  /** Pinned tabs (D-055): always first in `order`, which only `setOrder` changes. */
+  private readonly pinned = new Set<TabId>()
   private activeId: TabId | null = null
   /** Tab that opened each tab, for placement. */
   private readonly openers = new Map<TabId, TabId>()
@@ -195,7 +201,7 @@ export class TabManager {
     return {
       tabs: this.order.flatMap((id) => {
         const tab = this.tabs.get(id)
-        return tab === undefined ? [] : [tab.snapshot()]
+        return tab === undefined ? [] : [{ ...tab.snapshot(), isPinned: this.pinned.has(id) }]
       }),
       activeTabId: this.activeId,
     }
@@ -245,7 +251,8 @@ export class TabManager {
         },
       })
       this.tabs.set(id, unloaded)
-      this.order = insertAt(this.order, id, this.order.length)
+      if (savedTab.pinned === true) this.pinned.add(id)
+      this.setOrder(insertAt(this.order, id, this.order.length))
       this.options.favicons
         .storedIcon(unloaded.url)
         .then((icon) => {
@@ -273,6 +280,7 @@ export class TabManager {
       openerId: undefined,
       url: currentEntry(closed).url,
       title: closed.title,
+      pinned: closed.pinned === true,
     })
     tab.restore(closed)
     return tab.id
@@ -287,7 +295,7 @@ export class TabManager {
       const session = tab?.sessionTab() ?? null
       if (tab === undefined || session === null) continue
       if (id === this.activeId) activeIndex = tabs.length
-      tabs.push({ ...session, title: tab.title })
+      tabs.push({ ...session, title: tab.title, ...(this.pinned.has(id) && { pinned: true }) })
     }
     return tabs.length === 0 ? null : { tabs, activeIndex }
   }
@@ -311,13 +319,14 @@ export class TabManager {
     if (this.attachedId === id) this.detach()
 
     const position = this.order.indexOf(id)
-    this.order = this.order.filter((other) => other !== id)
+    this.rememberClosed(tab, position)
+    this.setOrder(this.order.filter((other) => other !== id))
+    this.pinned.delete(id)
     this.tabs.delete(id)
     if (tab instanceof Tab) {
       tabsByContents.delete(tab.contentsId)
       managersByContents.delete(tab.contentsId)
     }
-    this.rememberClosed(tab, position)
     this.openers.delete(id)
     for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
     this.popupBudgetOf.delete(id)
@@ -440,25 +449,64 @@ export class TabManager {
       openerId: id,
       url: currentEntry(session).url,
       title: tab.title,
+      pinned: this.pinned.has(id),
     })
     copy.restore(session)
     return true
   }
 
-  /** Closes every tab but `id` (the tab menu). */
-  closeOthers(id: TabId): void {
-    if (!this.tabs.has(id)) return
-    this.activate(id)
-    for (const other of this.order.filter((candidate) => candidate !== id)) this.close(other)
+  /** The tabs "Close other tabs" closes for `id`: every unpinned tab but it (D-055). */
+  othersOf(id: TabId): TabId[] {
+    return this.order.filter((other) => other !== id && !this.pinned.has(other))
   }
 
-  /** Closes the tabs after `id` in the strip (the tab menu). */
-  closeToRight(id: TabId): void {
+  /** The tabs "Close tabs to the right" closes for `id`: unpinned ones after it (D-055). */
+  rightOf(id: TabId): TabId[] {
     const index = this.order.indexOf(id)
-    if (index === -1) return
-    const closing = this.order.slice(index + 1)
+    if (index === -1) return []
+    return this.order.slice(index + 1).filter((other) => !this.pinned.has(other))
+  }
+
+  /** Closes every unpinned tab but `id` (the tab menu); pinned tabs stay, as in Chrome. */
+  closeOthers(id: TabId): void {
+    if (!this.tabs.has(id)) return
+    const closing = this.othersOf(id)
     if (this.activeId !== null && closing.includes(this.activeId)) this.activate(id)
     for (const other of closing) this.close(other)
+  }
+
+  /** Closes the unpinned tabs after `id` in the strip (the tab menu). */
+  closeToRight(id: TabId): void {
+    const closing = this.rightOf(id)
+    if (this.activeId !== null && closing.includes(this.activeId)) this.activate(id)
+    for (const other of closing) this.close(other)
+  }
+
+  isPinned(id: TabId): boolean {
+    return this.pinned.has(id)
+  }
+
+  /**
+   * Pins or unpins a tab (the tab menu). A pinned tab moves to the end of the pinned tabs,
+   * an unpinned one to the start of the others, as in Chrome.
+   */
+  setPinned(id: TabId, pinned: boolean): void {
+    if (!this.tabs.has(id) || this.pinned.has(id) === pinned) return
+    const pinnedBefore = this.pinned.size
+    if (pinned) this.pinned.add(id)
+    else this.pinned.delete(id)
+    this.setOrder(moveTo(this.order, id, pinned ? pinnedBefore : this.pinned.size))
+    this.schedulePublish()
+  }
+
+  isMuted(id: TabId): boolean {
+    return this.tabs.get(id)?.snapshot().isMuted ?? false
+  }
+
+  /** Mutes or unmutes a tab's audio (its speaker button, the tab menu). */
+  setMuted(id: TabId, muted: boolean): void {
+    // A restored tab that has not loaded yet keeps the choice and applies it when it loads.
+    this.tabs.get(id)?.setMuted(muted)
   }
 
   isLoading(id: TabId): boolean {
@@ -581,8 +629,25 @@ export class TabManager {
     return true
   }
 
+  /**
+   * Opens a bookmark (the bookmarks bar and its menus) in the active tab, or a new tab at
+   * the end of the strip. Web pages only: throws NavigationRefused for anything else.
+   */
+  openBookmark(url: string, disposition: OpenDisposition): void {
+    if (!/^https?:\/\//i.test(url) || !isOpenableUrl(url)) {
+      throw new NavigationRefused('only web pages open from bookmarks')
+    }
+    const active = this.activeId === null ? undefined : this.loadedTab(this.activeId)
+    if (disposition === 'current' && active !== undefined) {
+      active.load(url)
+      active.focus()
+      return
+    }
+    this.create({ url, active: disposition !== 'background-tab' })
+  }
+
   move(id: TabId, toIndex: number): void {
-    this.order = moveTo(this.order, id, toIndex)
+    this.setOrder(moveTo(this.order, id, toIndex))
     // Publish even for a no-op so the UI drops its optimistic drag preview.
     this.schedulePublish()
   }
@@ -606,6 +671,7 @@ export class TabManager {
       if (next !== null) this.setActive(next)
     }
     if (this.attachedId === id) this.detach()
+    const pinned = this.pinned.delete(id)
     this.order = this.order.filter((other) => other !== id)
     this.tabs.delete(id)
     this.openers.delete(id)
@@ -617,11 +683,15 @@ export class TabManager {
     this.schedulePublish()
     if (tab instanceof UnloadedTab) {
       tab.dispose()
-      return { kind: 'unloaded', saved: { ...tab.saved, title: tab.title } }
+      return {
+        kind: 'unloaded',
+        saved: { ...tab.saved, title: tab.title, ...(pinned && { pinned: true }) },
+        muted: tab.muted,
+      }
     }
     tabsByContents.delete(tab.contentsId)
     managersByContents.delete(tab.contentsId)
-    return { kind: 'loaded', tab }
+    return { kind: 'loaded', tab, pinned }
   }
 
   /**
@@ -630,13 +700,19 @@ export class TabManager {
    */
   adoptMoved(moved: MovedTab): void {
     if (moved.kind === 'unloaded') {
+      const before = new Set(this.tabs.keys())
       this.restoreSession({ tabs: [moved.saved], activeIndex: 0 })
+      if (moved.muted) {
+        for (const id of this.tabs.keys()) if (!before.has(id)) this.setMuted(id, true)
+      }
       return
     }
     const { tab } = moved
     tab.setHooks(this.hooksFor(tab.id))
     this.register(tab)
-    this.order = insertAt(this.order, tab.id, this.order.length)
+    if (moved.pinned) this.pinned.add(tab.id)
+    // Last among its group: a pinned tab joins the end of the pinned run (D-055).
+    this.setOrder(insertAt(this.order, tab.id, this.order.length))
     this.setActive(tab.id)
     this.schedulePublish()
   }
@@ -660,6 +736,7 @@ export class TabManager {
     }
     this.tabs.clear()
     this.openers.clear()
+    this.pinned.clear()
     this.order = []
     this.activeId = null
   }
@@ -673,6 +750,7 @@ export class TabManager {
       url,
       title,
       isPopup = false,
+      pinned = false,
     }: {
       index: number
       active: boolean
@@ -680,11 +758,13 @@ export class TabManager {
       url?: string
       title?: string
       isPopup?: boolean
+      pinned?: boolean
     },
   ): Tab {
     const id = nextTabId++
     const tab = this.makeTab(id, view, { url, title, isPopup })
-    this.order = insertAt(this.order, id, index)
+    if (pinned) this.pinned.add(id)
+    this.setOrder(insertAt(this.order, id, index))
     const knownOpener = openerId !== undefined && this.tabs.has(openerId) ? openerId : undefined
     if (knownOpener !== undefined) this.openers.set(id, knownOpener)
     if (active || this.activeId === null) {
@@ -812,6 +892,7 @@ export class TabManager {
       isPopup: false,
     })
     unloaded.dispose()
+    if (unloaded.muted) tab.setMuted(true)
     tab.restore(unloaded.saved)
     return tab
   }
@@ -820,7 +901,17 @@ export class TabManager {
     if (this.options.onTabClosed === undefined || this.disposed) return
     const session = tab.sessionTab()
     if (session === null) return
-    this.options.onTabClosed({ ...session, title: tab.title, position })
+    this.options.onTabClosed({
+      ...session,
+      title: tab.title,
+      position,
+      ...(this.pinned.has(tab.id) && { pinned: true }),
+    })
+  }
+
+  /** The only way `order` changes: pinned tabs stay first whatever asked (D-055). */
+  private setOrder(next: readonly TabId[]): void {
+    this.order = pinnedFirst(next, (id) => this.pinned.has(id))
   }
 
   private setActive(id: TabId): void {

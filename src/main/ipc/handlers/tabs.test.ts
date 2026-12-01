@@ -34,6 +34,7 @@ const fakeManager = () => ({
   stop: vi.fn(),
   resolveExternalRequest: vi.fn(),
   zoom: vi.fn(),
+  setMuted: vi.fn(),
   has: vi.fn((tabId: number) => tabId === 3),
 })
 
@@ -83,6 +84,8 @@ describe('navigation IPC handlers', () => {
     await call('tabs:resolve-external-request', CHROME_ID, { tabId: 2, requestId: 5, allow: false })
     await call('tabs:zoom', CHROME_ID, { tabId: 2, direction: 'reset' })
     expect(manager.zoom).toHaveBeenCalledWith(2, 'reset')
+    await call('tabs:set-muted', CHROME_ID, { tabId: 2, muted: true })
+    expect(manager.setMuted).toHaveBeenCalledWith(2, true)
     expect(manager.navigate).toHaveBeenCalledWith(2, 'example.com')
     expect(manager.goBack).toHaveBeenCalledWith(2)
     expect(manager.goForward).toHaveBeenCalledWith(2)
@@ -106,6 +109,8 @@ describe('navigation IPC handlers', () => {
     ['tabs:resolve-external-request', { tabId: 2, requestId: 0, allow: true }],
     ['tabs:zoom', { tabId: 2, direction: 'sideways' }],
     ['tabs:zoom', { tabId: 2 }],
+    ['tabs:set-muted', { tabId: 2 }],
+    ['tabs:set-muted', { tabId: 2, muted: 'yes' }],
   ])('rejects malformed %s payloads', async (channel, payload) => {
     await expect(call(channel, CHROME_ID, payload)).resolves.toMatchObject({
       ok: false,
@@ -125,6 +130,7 @@ describe('navigation IPC handlers', () => {
       'tabs:navigate',
       'tabs:resolve-external-request',
       'tabs:zoom',
+      'tabs:set-muted',
     ]) {
       await expect(call(channel, SETTINGS_ID)).resolves.toMatchObject({
         ok: false,

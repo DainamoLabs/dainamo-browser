@@ -49,10 +49,11 @@ export interface HistoryService extends VisitRecorder {
   /** Deletes visits older than the retention period. Resolves to the pages removed. */
   expire(): Promise<number>
   /**
-   * Forgets `url`'s favicon link unless the page is in history or saved (called when a
-   * bookmark or shortcut goes away).
+   * Forgets the favicon links of `urls` whose pages are neither in history nor saved (called
+   * when bookmarks or shortcuts go away). The saved set is built once per call, so deleting
+   * a folder of thousands of bookmarks costs one pass, not one per URL.
    */
-  forgetIconIfUnused(url: string): Promise<void>
+  forgetIconsIfUnused(urls: readonly string[]): Promise<void>
   /**
    * The user deleted pages from history (a row, a time range, everything): back/forward
    * lists and closed tabs forget them too (D-029). Not called for retention expiry.
@@ -192,10 +193,16 @@ export function createHistoryService(options: HistoryServiceOptions): HistorySer
       }
     },
 
-    async forgetIconIfUnused(url) {
-      const key = pageKey(url)
-      if (key === null || keptIconPages().has(key) || (await repository.hasUrl(key))) return
-      await favicons.forgetPages([key])
+    async forgetIconsIfUnused(urls) {
+      if (urls.length === 0) return
+      const kept = keptIconPages()
+      const unused: string[] = []
+      for (const url of urls) {
+        const key = pageKey(url)
+        if (key === null || kept.has(key) || (await repository.hasUrl(key))) continue
+        unused.push(key)
+      }
+      if (unused.length > 0) await favicons.forgetPages(unused)
     },
   }
 }

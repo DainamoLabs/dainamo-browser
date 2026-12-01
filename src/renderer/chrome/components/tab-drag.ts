@@ -107,3 +107,17 @@ export function moveItem<T>(items: readonly T[], from: number, to: number): T[] 
   result.splice(to, 0, moved)
   return result
 }
+
+/**
+ * The run of tabs a tab can be dragged within: pinned tabs only among the pinned ones at
+ * the start of the strip, other tabs only after them (D-055). `end` is exclusive.
+ */
+export function dragGroup(
+  pinned: readonly boolean[],
+  index: number,
+): { readonly start: number; readonly end: number } {
+  const pinnedCount = pinned.filter(Boolean).length
+  return pinned[index] === true
+    ? { start: 0, end: pinnedCount }
+    : { start: pinnedCount, end: pinned.length }
+}

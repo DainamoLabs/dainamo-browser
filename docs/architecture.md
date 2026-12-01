@@ -138,8 +138,8 @@ isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most
   - M3 adds `displayUrl` and an error state; M5 adds `isBookmarked`; M9 adds `zoomPercent`
     and `permissionRequest` (the pending prompt: id, origin, permissions); D1 adds `find`;
     D3 adds `authRequest` (the pending sign-in prompt: id, kind, origin, realm, retry,
-    insecure, takeFocus). Muting is
-    not built.
+    insecure, takeFocus); D5 adds `isMuted` (read back from `webContents.isAudioMuted()`)
+    and `isPinned`.
   - Electron exposes no load-progress event, so the UI shows a spinner, not a progress bar.
 - **Creating tabs:** each `WebContentsView` gets `secureWebPreferences()` with the internal
   preload, in the `persist:browsing` session.
@@ -170,6 +170,11 @@ isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most
   `data:` URLs, which its CSP allows. The security constraints are in
   [security.md](security.md#favicons). Icons are persisted in the favicon store (see
   "Storage"), refetched after 7 days, and a stale copy is used if a refetch fails.
+- **Pinned tabs (D5, D-055):** the manager keeps a set of pinned ids, and every order
+  change goes through `pinnedFirst` (`tab-order.ts`), so pinned tabs are always the
+  leftmost run whatever index a move asks for. "Close other tabs" and "Close tabs to the
+  right" skip them (`othersOf`, `rightOf`). The flag is saved with the session and on the
+  closed-tab stack. **Muting** (`setMuted`) calls `setAudioMuted` and is not persisted.
 - **Titles:** truncated to 1024 characters.
 - **Window title:** follows the active tab's title. The UI document's title is ignored.
 
@@ -218,7 +223,9 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   `WebContentsView`, attached above the tab view only while it is open (D-040, see
   "Address-bar suggestions").
 - The bookmark editor (M5) is a bar between the toolbar and the content area, like the
-  external-app prompt, so the view shrinks rather than covering it (D-020).
+  external-app prompt, so the view shrinks rather than covering it (D-020). The bookmarks
+  bar (D5) is a row under the toolbar, and its item editor is another bar like the
+  bookmark editor. The bar's folder, "»" and item menus are native menus (D-054).
 - The permission prompt (M9) is a bar in the same place (see "Permissions"); the AI
   sidebar (M9) sits to the right of the content area and is part of the right inset.
 - The find bar (D1) is another such row (see "Find in page").
@@ -281,8 +288,48 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   - Cmd/Ctrl+D is the `bookmark-tab` command (see "Commands and keyboard shortcuts"), so
     it works while the page has focus. It focuses the browser UI and sends
     `browser:edit-bookmark` with the window's active tab id.
-  - `dainamo://bookmarks` lists every URL bookmark (newest first) with edit (name, URL),
-    delete and open. Folders exist in the schema only.
+  - The editor bar also has a folder picker (D5). Moving the bookmark from there makes that
+    folder the default for the next new bookmark (`bookmarks.lastFolder`); otherwise new
+    bookmarks go to the bookmarks bar.
+- **Bookmark folders (D5, D-053):** bookmarks are a tree under two fixed roots, "Bookmarks
+  bar" and "Other bookmarks" (migration 008, which moved Phase 1's flat bookmarks into
+  "Other bookmarks").
+  - `BookmarkRepository` (`storage/bookmark-repository.ts`) makes every tree change in a
+    transaction: add at an index, move (no cycles, depth ≤ 20), remove a subtree, insert
+    an imported tree (≤ 100,000 nodes in all). Positions are dense per folder.
+  - `BookmarkService` validates URLs (http(s) only, imported trees included), cleans
+    titles (D-058), refuses empty folder names, keeps the in-memory URL set and announces
+    changes. URLs that lose their last bookmark are announced once per change as one
+    list, and history forgets their icon links in one pass (`forgetIconsIfUnused`).
+  - The page lists a folder 500 rows at a time (`bookmarks:list-folder` with an
+    `offset`, plus the folder's total), with "Show more".
+  - `dainamo://bookmarks` shows the folder tree on the left and a folder's contents on the
+    right. Bookmarks open, are edited (name, URL) and deleted; folders are created,
+    renamed and deleted (non-empty ones after a confirmation saying what they hold). Rows
+    move by drag and drop or "Move to…", and reorder with Alt+Up/Down. `#folder=<id>`
+    opens a folder.
+- **Bookmarks bar (D5, D-054)** (`src/main/bookmarks/bookmark-bar.ts`):
+  - Shown by the `bookmarksBar.visible` setting (default off; Cmd/Ctrl+Shift+B), in every
+    window, private ones included: their bar opens items in the private session, and its
+    bookmark manager items open in a regular window (D-054, D-050).
+  - Main sends each browser UI the bar root's first 100 children with their stored
+    favicons (`bookmarks:bar-changed`, coalesced after bookmark changes, and when the
+    setting changes). The UI measures what fits.
+  - Items open by id through main (`bookmarks:open`, http(s) only; Cmd/Ctrl or middle
+    click opens a background tab).
+  - Folders and "»" open bounded native menus (`bookmark-menu-items.ts`: 500 entries per
+    menu, 8 levels, 3,000 in all, then "Show All in Bookmarks"). A right click opens the
+    item menu (open, edit, delete, bookmark manager, hide the bar).
+- **Import and export (D5, D-056, D-057)** (`src/main/bookmarks/`):
+  - `bookmark-transfer.ts` asks for paths with native dialogs (`windows/file-dialogs.ts`)
+    and reads regular files only, bounded (10 MB, 25,000 items; D-056). Parsing and
+    inserting run on the main process; the limits bound the stall.
+  - It parses Netscape HTML (`netscape-html.ts`, a bounded tokenizer) or Chrome's
+    `Bookmarks` JSON (`chrome-bookmarks.ts`, listed profiles only) into an
+    `ImportTreeBuilder` tree (web URLs only, item and depth limits), and stores it as a new
+    folder on the bar.
+  - Export writes Netscape HTML atomically (a temporary file, then a rename).
+  - `bookmarks/setup.ts` wires the handlers and the bar's updates.
 - **Opening links from internal pages:** history and bookmark rows are buttons, not
   `href`s. They call `pages:open-url` (http(s) only) for the current tab, a background tab
   (middle or Cmd/Ctrl+click) or a foreground tab (with Shift). New tabs open next to the
@@ -520,8 +567,8 @@ identify themselves as Electron.
   never restored.
 - **When:** only while `startup.behavior` is `restore`; choosing "Open a new tab" deletes
   the saved session. A save is scheduled when a window's tab order, active tab, or a tab's
-  URL, title or back/forward availability changes (`sessionSignature`; not for spinners,
-  icons or audio), throttled to one write a second. At `before-quit` and when the last
+  URL, title, pinned flag or back/forward availability changes (`sessionSignature`; not
+  for spinners, icons, audio or muting), throttled to one write a second. At `before-quit` and when the last
   window starts closing, the session is written and then frozen, so windows closing during
   quit don't overwrite it; opening a window unfreezes it. A crash therefore restores the
   last write (at most about a second old).
@@ -973,10 +1020,10 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
   | `settings`                         | key → JSON, validated by the shared settings schema (M4)                                                                                             |
   | `history_visits` + `history_urls`  | visit log (`url_id`, `visited_at`, indexed; `typed`, D2) and per-URL title, visit count and last visit (M5); typed count and match key (indexed, D2) |
-  | `bookmarks`                        | `parent_id` (folders: rows without a URL), `url` (indexed), title, position (M5); the Phase 1 UI is a flat list                                      |
+  | `bookmarks`                        | `parent_id` (folders: rows without a URL), `url` (indexed), title, position (M5); `root` marks the two root folders, folder index (008, D-053)       |
   | `shortcuts`                        | new-tab shortcuts: url, title, position (M6); defaults inserted by the migration                                                                     |
   | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host                                     |
-  | `session_tabs`                     | per-window ordered tabs: active flag, title, entries (JSON URL + title) and current index (M8)                                                       |
+  | `session_tabs`                     | per-window ordered tabs: active flag, title, entries (JSON URL + title) and current index (M8); pinned flag (008, D-055)                             |
   | `downloads`                        | download history: URL, file name, stored path, sizes, state, start/end times (indexed) (M8)                                                          |
   | `site_permissions`                 | remembered permission answers: origin, permission, allow/block, updated (indexed) (M9)                                                               |
 

@@ -1,6 +1,11 @@
 import type {
   AppInfo,
   Bookmark,
+  BookmarkExportOutcome,
+  BookmarkFolderListing,
+  BookmarkImportOutcome,
+  BookmarkNode,
+  ChromeProfileInfo,
   ClearBrowsingDataRequest,
   DefaultBrowserStatus,
   Download,
@@ -51,8 +56,24 @@ export interface InternalBridge {
     update(
       id: number,
       changes: { readonly title?: string; readonly url?: string },
-    ): Promise<Bookmark>
+    ): Promise<BookmarkNode>
+    /** Removes a bookmark, or a folder with everything in it. */
     remove(id: number): Promise<void>
+    /** Every folder, roots first. */
+    getFolders(): Promise<BookmarkNode[]>
+    /** One page of a folder's children from position `offset` (default 0) on. */
+    listFolder(folderId: number, offset?: number): Promise<BookmarkFolderListing>
+    /** What deleting a folder would delete. */
+    getContents(id: number): Promise<{ readonly bookmarks: number; readonly folders: number }>
+    createFolder(parentId: number, title: string, index?: number): Promise<BookmarkNode>
+    add(parentId: number, url: string, title: string, index?: number): Promise<Bookmark>
+    move(id: number, parentId: number, index: number): Promise<BookmarkNode>
+    /** Main asks for the file in a native dialog. */
+    importHtml(): Promise<BookmarkImportOutcome>
+    /** Main asks where to save in a native dialog. */
+    exportHtml(): Promise<BookmarkExportOutcome>
+    listChromeProfiles(): Promise<ChromeProfileInfo[]>
+    importChrome(profile: string): Promise<BookmarkImportOutcome>
   }
   /** Opens a web link from this page (history and bookmark entries, shortcuts). */
   readonly pages: {

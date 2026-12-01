@@ -74,7 +74,22 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       "INSERT INTO site_permissions VALUES ('https://a.example', 'geolocation', 'allow', 1), ('https://a.example', 'camera', 'block', 2)",
     ).run()
   },
+  7: (db) => {
+    // Phase 1's flat bookmarks: root-level rows with gaps in their positions.
+    db.prepare(
+      "INSERT INTO bookmarks (id, parent_id, url, title, position, created_at, updated_at) VALUES (5, NULL, 'https://b.example/', 'B', 7, 3, 3), (6, NULL, 'https://c.example/', 'C', 4, 4, 4)",
+    ).run()
+    db.prepare(
+      'UPDATE history_visits SET typed = 1 WHERE id = 2; UPDATE history_urls SET typed_count = 1 WHERE id = 1',
+    ).run()
+  },
 }
+
+/**
+ * 008 moves top-level bookmarks into "Other bookmarks" and renumbers positions densely; every
+ * other value of their rows is kept.
+ */
+const MOVED_BY_008 = new Set(['parent_id', 'position'])
 
 describe('migration list', () => {
   it('matches the .sql files in migrations/', () => {
@@ -139,8 +154,29 @@ describe('migrate', () => {
       expect(schemaOf(db)).toEqual(expectedSchema)
       for (const [table, rows] of Object.entries(before)) {
         const after = db.prepare(`SELECT * FROM "${table}"`).all()
-        // Migrations that seed AUTOINCREMENT tables (004's default shortcuts) add counters.
-        if (table === 'sqlite_sequence') expect(after, table).toEqual(expect.arrayContaining(rows))
+        // Migrations that seed AUTOINCREMENT tables (004's default shortcuts, 008's bookmark
+        // roots) add counters or advance them.
+        if (table === 'sqlite_sequence') {
+          for (const row of rows as { name: string; seq: number }[]) {
+            const counter = (after as { name: string; seq: number }[]).find(
+              (candidate) => candidate.name === row.name,
+            )
+            expect(counter?.seq, row.name).toBeGreaterThanOrEqual(row.seq)
+          }
+        } else if (table === 'bookmarks' && version < 8) {
+          const kept = rows.map((row) =>
+            Object.fromEntries(
+              Object.entries(row as Record<string, unknown>).filter(
+                ([key]) => !MOVED_BY_008.has(key),
+              ),
+            ),
+          )
+          // The two roots are added.
+          expect(after, table).toHaveLength(rows.length + 2)
+          expect(after, table).toEqual(
+            expect.arrayContaining(kept.map((row): unknown => expect.objectContaining(row))),
+          )
+        }
         // Rows keep every value; columns added later (007's history_urls ones) may appear.
         else expect(after, table).toEqual(rows.map((row): unknown => expect.objectContaining(row)))
       }
@@ -170,6 +206,74 @@ describe('migrate', () => {
     migrate(db, MIGRATIONS, testLogger())
     const rows = db.prepare('SELECT url, match_key, typed_count FROM history_urls').all()
     expect(rows).toEqual(urls.map((url) => ({ url, match_key: urlMatchKey(url), typed_count: 0 })))
+  })
+
+  it('moves flat bookmarks into "Other bookmarks" in order, keeping folders (008)', () => {
+    const db = fresh()
+    migrate(db, MIGRATIONS.slice(0, 7), testLogger())
+    SEEDS[3]?.(db)
+    SEEDS[5]?.(db)
+    SEEDS[7]?.(db)
+    migrate(db, MIGRATIONS, testLogger())
+    const roots = db
+      .prepare(
+        'SELECT id, root, title, parent_id, url FROM bookmarks WHERE root IS NOT NULL ORDER BY position',
+      )
+      .all() as { id: number; root: string; title: string; parent_id: null; url: null }[]
+    expect(
+      roots.map(({ root, title, parent_id, url }) => ({ root, title, parent_id, url })),
+    ).toEqual([
+      { root: 'bar', title: 'Bookmarks bar', parent_id: null, url: null },
+      { root: 'other', title: 'Other bookmarks', parent_id: null, url: null },
+    ])
+    const other = roots[1]?.id
+    const rows = db
+      .prepare(
+        'SELECT id, parent_id, position FROM bookmarks WHERE root IS NULL ORDER BY parent_id, position',
+      )
+      .all()
+    // Folder 1 (position 0), then C (was 4) and B (was 7); A stays in the folder.
+    expect(rows).toEqual([
+      { id: 2, parent_id: 1, position: 0 },
+      { id: 1, parent_id: other, position: 0 },
+      { id: 6, parent_id: other, position: 1 },
+      { id: 5, parent_id: other, position: 2 },
+    ])
+    // A saved tab from before 008 is not pinned.
+    expect(db.prepare('SELECT pinned FROM session_tabs').all()).toEqual([{ pinned: 0 }])
+  })
+
+  it('keeps the bookmark tree well-formed (008 triggers)', () => {
+    const db = fresh()
+    migrate(db, MIGRATIONS, testLogger())
+    const bar = (db.prepare("SELECT id FROM bookmarks WHERE root = 'bar'").get() as { id: number })
+      .id
+    const insert = db.prepare(
+      'INSERT INTO bookmarks (parent_id, url, title, position, created_at, updated_at) VALUES (?, ?, ?, 0, 1, 1)',
+    )
+    expect(() => insert.run(null, 'https://a.example/', 'top level')).toThrow(/in a folder/)
+    const url = Number(insert.run(bar, 'https://a.example/', 'A').lastInsertRowid)
+    expect(() => insert.run(url, 'https://b.example/', 'inside a bookmark')).toThrow(/in a folder/)
+    const folder = Number(insert.run(bar, null, 'F').lastInsertRowid)
+    expect(() =>
+      db.prepare('UPDATE bookmarks SET parent_id = ? WHERE id = ?').run(url, folder),
+    ).toThrow(/in a folder/)
+    expect(() =>
+      db.prepare('UPDATE bookmarks SET parent_id = id WHERE id = ?').run(folder),
+    ).toThrow(/in a folder/)
+    expect(() =>
+      db.prepare("UPDATE bookmarks SET url = 'https://x.example/' WHERE id = ?").run(folder),
+    ).toThrow(/folder or the reverse/)
+    expect(() => db.prepare('DELETE FROM bookmarks WHERE id = ?').run(bar)).toThrow(/roots/)
+    expect(() => db.prepare("UPDATE bookmarks SET root = NULL WHERE root = 'other'").run()).toThrow(
+      /roots/,
+    )
+    // Deleting a folder takes its subtree.
+    insert.run(folder, 'https://c.example/', 'C')
+    db.prepare('DELETE FROM bookmarks WHERE id = ?').run(folder)
+    expect(db.prepare('SELECT count(*) AS n FROM bookmarks WHERE root IS NULL').get()).toEqual({
+      n: 1,
+    })
   })
 
   it('refuses a database from a newer version without touching it', () => {

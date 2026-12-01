@@ -1,4 +1,13 @@
 import { z } from 'zod'
+import {
+  BOOKMARK_LIST_PAGE,
+  BOOKMARK_ROOTS,
+  MAX_BAR_ITEMS,
+  MAX_BOOKMARK_DEPTH,
+  MAX_BOOKMARK_NODES,
+  MAX_BOOKMARK_TITLE_LENGTH,
+  MAX_BOOKMARK_URL_LENGTH,
+} from '../bookmarks'
 import { FIND_DIRECTIONS, FIND_STATUSES, MAX_FIND_QUERY_LENGTH } from '../find'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
 import {
@@ -83,6 +92,10 @@ export const tabStateSchema = z.object({
   canGoForward: z.boolean(),
   isCrashed: z.boolean(),
   isAudible: z.boolean(),
+  /** The tab's audio is muted (D-055); not kept across restarts or reopening. */
+  isMuted: z.boolean(),
+  /** Pinned tabs sit at the left of the strip, compact; main keeps them there (D-055). */
+  isPinned: z.boolean(),
   /** The committed URL has a bookmark (the address bar's star is filled). */
   isBookmarked: z.boolean(),
   /** The last main-frame load failed (net error code); the UI shows the error panel. */
@@ -191,6 +204,75 @@ export const bookmarkSchema = z.object({
   updatedAt: z.number().int(),
 })
 
+/** A bookmark or folder of the tree (D-053). */
+export const bookmarkNodeSchema = z.object({
+  id: rowId,
+  /** Null for the two roots. */
+  parentId: rowId.nullable(),
+  kind: z.enum(['folder', 'url']),
+  /** Which fixed root this is; null for every other node. */
+  root: z.enum(BOOKMARK_ROOTS).nullable(),
+  /** '' for folders. */
+  url: z.string(),
+  title: z.string(),
+  position: z.number().int().min(0),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+})
+
+/** A folder as the bookmarks page shows it: where it is, and what it holds in order. */
+export const bookmarkFolderListingSchema = z.object({
+  folder: bookmarkNodeSchema,
+  /** From a root down to the folder (inclusive). */
+  path: z.array(bookmarkNodeSchema).max(MAX_BOOKMARK_DEPTH + 1),
+  /** The children from `offset` on, at most `BOOKMARK_LIST_PAGE` of them. */
+  children: z.array(bookmarkNodeSchema).max(BOOKMARK_LIST_PAGE),
+  /** How many children the folder has in all. */
+  total: z.number().int().min(0).max(MAX_BOOKMARK_NODES),
+})
+
+/** One item of the bookmarks bar (text and a stored icon only). */
+export const bookmarkBarItemSchema = z.object({
+  id: rowId,
+  kind: z.enum(['folder', 'url']),
+  title: z.string(),
+  url: z.string(),
+  /** The stored favicon as a data: URL, or null. */
+  favicon: z.string().max(140_000).nullable(),
+})
+
+/** What the bookmarks bar shows: whether it is on, and the bar root's first items. */
+export const bookmarkBarStateSchema = z.object({
+  visible: z.boolean(),
+  items: z.array(bookmarkBarItemSchema).max(MAX_BAR_ITEMS),
+  /** Items in the bar root (more than `items` when some are only in the "»" menu). */
+  total: z.number().int().min(0),
+})
+
+/** The result of an import: what was added (into a new folder on the bar), or why not. */
+export const bookmarkImportOutcomeSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('imported'),
+    folderId: rowId,
+    title: z.string(),
+    bookmarks: z.number().int().min(0),
+    folders: z.number().int().min(0),
+    /** Non-web bookmarks left out (javascript:, file:, …). */
+    skipped: z.number().int().min(0),
+    /** Items past the limits were left out. */
+    truncated: z.boolean(),
+  }),
+  z.object({
+    outcome: z.enum(['cancelled', 'too-large', 'invalid', 'empty', 'too-many', 'not-found']),
+  }),
+])
+
+const folderIndex = z.number().int().min(0).max(MAX_BOOKMARK_NODES)
+const menuAnchor = z.strictObject({
+  x: z.number().int().min(0).max(10_000),
+  y: z.number().int().min(0).max(10_000),
+})
+
 export const shortcutSchema = z.object({
   id: rowId,
   url: z.string(),
@@ -226,6 +308,7 @@ export const PAGE_SETTABLE_SETTING_KEYS = [
   'newTab.showWallpaper',
   'downloads.askWhereToSave',
   'appearance.theme',
+  'bookmarksBar.visible',
 ] as const satisfies readonly SettingKey[]
 
 /**
@@ -486,8 +569,15 @@ export const invokeContract = {
     // The new-tab page describes what Enter will do, like the address bar.
     access: { chrome: true, internal: ['newtab'] },
   },
+  /** Main keeps pinned tabs before the others: a move across that line is clamped (D-055). */
   'tabs:move': {
     request: z.strictObject({ tabId: tabIdSchema, toIndex: z.number().int().min(0) }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** The tab's speaker button. */
+  'tabs:set-muted': {
+    request: z.strictObject({ tabId: tabIdSchema, muted: z.boolean() }),
     response: noResponse,
     access: { chrome: true },
   },
@@ -566,21 +656,24 @@ export const invokeContract = {
      * committed another page since, so the user never bookmarks a page they did not see.
      */
     request: z.strictObject({ tabId: tabIdSchema, url: z.string().min(1).max(8192) }),
-    response: z.object({ bookmark: bookmarkSchema, created: z.boolean() }),
+    /** `folderId`: the folder holding the bookmark (the editor's folder picker). */
+    response: z.object({ bookmark: bookmarkSchema, created: z.boolean(), folderId: rowId }),
     access: { chrome: true },
   },
+  /** Edits a bookmark's title or URL, or a folder's title (roots cannot be renamed). */
   'bookmarks:update': {
     request: z
       .strictObject({
         id: rowId,
         title: z.string().max(MAX_TITLE_LENGTH).optional(),
-        /** Must be an http(s) URL. */
+        /** Must be an http(s) URL; refused for folders. */
         url: z.string().min(1).max(MAX_URL_LENGTH).optional(),
       })
       .refine((changes) => changes.title !== undefined || changes.url !== undefined),
-    response: bookmarkSchema,
+    response: bookmarkNodeSchema,
     access: { chrome: true, internal: ['bookmarks'] },
   },
+  /** Removes a bookmark, or a folder with everything in it (the page confirms first). */
   'bookmarks:remove': {
     request: z.strictObject({ id: rowId }),
     response: noResponse,
@@ -591,6 +684,121 @@ export const invokeContract = {
     request: noRequest,
     response: z.object({ isPrivate: z.boolean() }),
     access: { internal: ['newtab', 'downloads'] },
+  },
+  /** Every folder, roots first (the bookmarks page's tree, the star's folder picker). */
+  'bookmarks:get-folders': {
+    request: noRequest,
+    response: z.array(bookmarkNodeSchema).max(MAX_BOOKMARK_NODES + 2),
+    access: { chrome: true, internal: ['bookmarks'] },
+  },
+  /** A folder's path and children. Refused for unknown ids and bookmarks. */
+  'bookmarks:list-folder': {
+    /** `offset`: the position of the first child wanted (pages of `BOOKMARK_LIST_PAGE`). */
+    request: z.strictObject({
+      folderId: rowId,
+      offset: z.number().int().min(0).max(MAX_BOOKMARK_NODES).optional(),
+    }),
+    response: bookmarkFolderListingSchema,
+    access: { internal: ['bookmarks'] },
+  },
+  /** How many bookmarks and subfolders a folder holds at any depth (delete prompts). */
+  'bookmarks:get-contents': {
+    request: z.strictObject({ id: rowId }),
+    response: z.object({ bookmarks: z.number().int().min(0), folders: z.number().int().min(0) }),
+    access: { internal: ['bookmarks'] },
+  },
+  'bookmarks:create-folder': {
+    request: z.strictObject({
+      parentId: rowId,
+      title: z.string().trim().min(1).max(MAX_BOOKMARK_TITLE_LENGTH),
+      index: folderIndex.optional(),
+    }),
+    response: bookmarkNodeSchema,
+    access: { internal: ['bookmarks'] },
+  },
+  /** Adds a bookmark to a folder; only http(s) URLs. */
+  'bookmarks:add': {
+    request: z.strictObject({
+      parentId: rowId,
+      url: z.string().min(1).max(MAX_BOOKMARK_URL_LENGTH),
+      title: z.string().max(MAX_BOOKMARK_TITLE_LENGTH),
+      index: folderIndex.optional(),
+    }),
+    response: bookmarkSchema,
+    access: { internal: ['bookmarks'] },
+  },
+  /**
+   * Moves a bookmark or folder into folder `parentId` at `index` (clamped). Refused for
+   * roots, cycles and moves past the depth limit. From the browser UI (the star's folder
+   * picker), the folder becomes the default for new bookmarks (D-054).
+   */
+  'bookmarks:move': {
+    request: z.strictObject({ id: rowId, parentId: rowId, index: folderIndex }),
+    response: bookmarkNodeSchema,
+    access: { chrome: true, internal: ['bookmarks'] },
+  },
+  /**
+   * Imports a Netscape bookmark HTML file the user picks in a native dialog opened by main
+   * (the page never names a path) into a new folder on the bookmarks bar (D-056).
+   */
+  'bookmarks:import-html': {
+    request: noRequest,
+    response: bookmarkImportOutcomeSchema,
+    access: { internal: ['bookmarks'] },
+  },
+  /** Saves every bookmark as a Netscape bookmark HTML file where the user picks (D-056). */
+  'bookmarks:export-html': {
+    request: noRequest,
+    response: z.object({
+      outcome: z.enum(['exported', 'cancelled']),
+      bookmarks: z.number().int().min(0),
+    }),
+    access: { internal: ['bookmarks'] },
+  },
+  /** Google Chrome profiles on this machine that have bookmarks (read only on request). */
+  'bookmarks:list-chrome-profiles': {
+    request: noRequest,
+    response: z.array(z.object({ id: z.string(), name: z.string() })).max(50),
+    access: { internal: ['bookmarks'] },
+  },
+  /** Imports a Chrome profile's bookmarks (`profile` from the list) into a new bar folder. */
+  'bookmarks:import-chrome': {
+    request: z.strictObject({ profile: z.string().min(1).max(64) }),
+    response: bookmarkImportOutcomeSchema,
+    access: { internal: ['bookmarks'] },
+  },
+  /** The bookmarks bar's state for this window's browser UI. */
+  'bookmarks:get-bar': {
+    request: noRequest,
+    response: bookmarkBarStateSchema,
+    access: { chrome: true },
+  },
+  /**
+   * Opens a bar bookmark (by id; main reads its URL and allows http(s) only) in the active
+   * tab or a new tab of the sender's window.
+   */
+  'bookmarks:open': {
+    request: z.strictObject({ id: rowId, disposition: openDispositionSchema }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Shows a bar folder's contents as a native menu at `anchor` (browser UI CSS px). */
+  'bookmarks:show-folder-menu': {
+    request: z.strictObject({ id: rowId, anchor: menuAnchor }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Shows the bar items from `fromIndex` on (those that did not fit) as a native menu. */
+  'bookmarks:show-bar-overflow': {
+    request: z.strictObject({ fromIndex: folderIndex, anchor: menuAnchor }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** A bar item's right-click menu (open, edit, delete); main runs its items. */
+  'bookmarks:show-context-menu': {
+    request: z.strictObject({ id: rowId }),
+    response: noResponse,
+    access: { chrome: true },
   },
   /**
    * Opens an http(s) link from an internal page (a history or bookmark entry) in the page's
@@ -892,6 +1100,21 @@ export const eventContract = {
     payload: z.strictObject({ tabId: tabIdSchema }),
     access: { chrome: true },
   },
+  /** The bookmarks bar changed (bookmarks edited anywhere, or shown or hidden). */
+  'bookmarks:bar-changed': {
+    payload: bookmarkBarStateSchema,
+    access: { chrome: true },
+  },
+  /** "Edit…" in a bar item's context menu: the browser UI shows its editor for the item. */
+  'bookmarks:edit-request': {
+    payload: z.strictObject({
+      id: rowId,
+      kind: z.enum(['folder', 'url']),
+      title: z.string(),
+      url: z.string(),
+    }),
+    access: { chrome: true },
+  },
   /** Settings changed (from any page or window): open settings pages stay in sync. */
   'settings:changed': {
     payload: settingsSchema,
@@ -976,6 +1199,14 @@ export type HistoryEntry = z.output<typeof historyEntrySchema>
 export type HistoryCursor = z.output<typeof historyCursorSchema>
 export type HistoryPage = z.output<typeof historyPageSchema>
 export type Bookmark = z.output<typeof bookmarkSchema>
+export type BookmarkNode = z.output<typeof bookmarkNodeSchema>
+export type BookmarkFolderListing = z.output<typeof bookmarkFolderListingSchema>
+export type BookmarkBarItem = z.output<typeof bookmarkBarItemSchema>
+export type BookmarkBarState = z.output<typeof bookmarkBarStateSchema>
+export type BookmarkImportOutcome = z.output<typeof bookmarkImportOutcomeSchema>
+export type BookmarkExportOutcome = InvokeResponse<'bookmarks:export-html'>
+export type ChromeProfileInfo = InvokeResponse<'bookmarks:list-chrome-profiles'>[number]
+export type BookmarkEditRequest = EventPayload<'bookmarks:edit-request'>
 export type OpenDisposition = z.output<typeof openDispositionSchema>
 export type Shortcut = z.output<typeof shortcutSchema>
 export type NewTabPreferences = z.output<typeof newTabPreferencesSchema>

@@ -58,6 +58,27 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
           ...(changes.url !== undefined && { url: changes.url }),
         }),
       remove: (id: number) => invoke('bookmarks:remove', { id }),
+      getFolders: () => invoke('bookmarks:get-folders'),
+      listFolder: (folderId: number, offset?: number) =>
+        invoke('bookmarks:list-folder', {
+          folderId,
+          ...(offset !== undefined && { offset }),
+        }),
+      getContents: (id: number) => invoke('bookmarks:get-contents', { id }),
+      createFolder: (parentId: number, title: string, index?: number) =>
+        invoke('bookmarks:create-folder', {
+          parentId,
+          title,
+          ...(index !== undefined && { index }),
+        }),
+      add: (parentId: number, url: string, title: string, index?: number) =>
+        invoke('bookmarks:add', { parentId, url, title, ...(index !== undefined && { index }) }),
+      move: (id: number, parentId: number, index: number) =>
+        invoke('bookmarks:move', { id, parentId, index }),
+      importHtml: () => invoke('bookmarks:import-html'),
+      exportHtml: () => invoke('bookmarks:export-html'),
+      listChromeProfiles: () => invoke('bookmarks:list-chrome-profiles'),
+      importChrome: (profile: string) => invoke('bookmarks:import-chrome', { profile }),
     }),
     pages: Object.freeze({
       openUrl: (url: string, disposition: OpenDisposition) =>

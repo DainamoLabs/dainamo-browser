@@ -3,8 +3,12 @@ import type {
   AppInfo,
   AuthCredentials,
   Bookmark,
+  BookmarkBarState,
+  BookmarkEditRequest,
+  BookmarkNode,
   ContentInsets,
   DownloadSummary,
+  OpenDisposition,
   SearchEngineInfo,
   SuggestionAnchor,
   SuggestionOpenOutcome,
@@ -49,6 +53,8 @@ export interface ChromeBridge {
     zoom(tabId: TabId, direction: ZoomDirection): Promise<void>
     /** Shows the tab strip's native context menu for the tab (main runs its items). */
     showContextMenu(tabId: TabId): Promise<void>
+    /** Mutes or unmutes the tab's audio (the speaker button, D-055). */
+    setMuted(tabId: TabId, muted: boolean): Promise<void>
     /** Coalesced snapshots of this window's tabs. Returns an unsubscribe function. */
     onStateChanged(listener: (snapshot: TabsSnapshot) => void): () => void
   }
@@ -76,16 +82,44 @@ export interface ChromeBridge {
     /** Closes the bar; the page gets the focus back. */
     close(tabId: TabId): Promise<void>
   }
-  /** The address bar's star and its bookmark editor. */
+  /** The address bar's star, its bookmark editor and the bookmarks bar (D-054). */
   readonly bookmarks: {
-    /** The bookmark of the tab's page, created if there is none. Web pages only. */
     /** Bookmarks the tab's page, if it still shows `url` (what the UI displays). */
     bookmarkTab(
       tabId: TabId,
       url: string,
-    ): Promise<{ readonly bookmark: Bookmark; readonly created: boolean }>
-    rename(id: number, title: string): Promise<Bookmark>
+    ): Promise<{
+      readonly bookmark: Bookmark
+      readonly created: boolean
+      readonly folderId: number
+    }>
+    rename(id: number, title: string): Promise<BookmarkNode>
+    /** Edits a bookmark's title and URL (the bar's "Edit…"). */
+    update(
+      id: number,
+      changes: { readonly title?: string; readonly url?: string },
+    ): Promise<BookmarkNode>
     remove(id: number): Promise<void>
+    /** Every folder, for the editor's folder picker. */
+    getFolders(): Promise<BookmarkNode[]>
+    /** Moves a bookmark into a folder; that folder becomes the default for new bookmarks. */
+    move(id: number, parentId: number, index: number): Promise<BookmarkNode>
+    getBar(): Promise<BookmarkBarState>
+    /** Opens a bar bookmark by id; main reads its URL. */
+    open(id: number, disposition: OpenDisposition): Promise<void>
+    /** Shows a bar folder as a native menu below `anchor` (browser UI CSS px). */
+    showFolderMenu(id: number, anchor: { readonly x: number; readonly y: number }): Promise<void>
+    /** Shows the bar items from `fromIndex` on as a native menu (the "»" button). */
+    showOverflow(
+      fromIndex: number,
+      anchor: { readonly x: number; readonly y: number },
+    ): Promise<void>
+    /** A bar item's right-click menu. */
+    showContextMenu(id: number): Promise<void>
+    /** Returns an unsubscribe function. */
+    onBarChanged(listener: (state: BookmarkBarState) => void): () => void
+    /** The bar's "Edit…" asks the UI to show its editor. Returns an unsubscribe function. */
+    onEditRequest(listener: (request: BookmarkEditRequest) => void): () => void
   }
   /** Site permission prompts (D-032). */
   readonly permissions: {

@@ -229,3 +229,127 @@ test('session restore brings back every regular window, never a private one', as
     await rm(profile, { recursive: true, force: true })
   }
 })
+
+/** The tabs of a window's strip: URL, pinned and muted, in order. */
+const strip = (ui: Page) =>
+  ui.evaluate(async () =>
+    (await window.dainamo.tabs.getState()).tabs.map((tab) => ({
+      url: tab.url,
+      pinned: tab.isPinned,
+      muted: tab.isMuted,
+    })),
+  )
+
+test('a pinned, muted tab moved to a new window stays pinned and muted (D-048, D-055)', async () => {
+  const { app, ui } = await launch()
+  await recordMenus(app)
+  await visitIn(ui, fixtures.url('/a'))
+  for (const path of ['/b', '/c']) {
+    await ui.evaluate(
+      (url) => window.dainamo.tabs.create({ url, active: false }),
+      fixtures.url(path),
+    )
+  }
+  await expect(ui.getByTestId('tab')).toHaveCount(3)
+  const [a, b, c] = ['/a', '/b', '/c'].map((path) => fixtures.url(path)) as [string, string, string]
+  const urlsOf = async (target: Page) => (await strip(target)).map((tab) => tab.url)
+  /** Waits for the strip's DOM to show main's order, then runs tab `index`'s menu item. */
+  const menu = async (index: number, id: string) => {
+    const ids = (await ui.evaluate(() => window.dainamo.tabs.getState())).tabs.map((t) =>
+      String(t.id),
+    )
+    await expect
+      .poll(() =>
+        ui
+          .getByTestId('tab')
+          .evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('data-tab-id'))),
+      )
+      .toEqual(ids)
+    await ui.getByTestId('tab').nth(index).click({ button: 'right' })
+    await chooseInLastMenu(app, id)
+  }
+  await menu(2, 'pin')
+  await expect.poll(() => urlsOf(ui)).toEqual([c, a, b])
+  await menu(0, 'mute')
+  await expect.poll(() => strip(ui).then((tabs) => tabs[0]?.muted)).toBe(true)
+  await menu(2, 'pin')
+  await expect
+    .poll(() => strip(ui))
+    .toEqual([
+      { url: c, pinned: true, muted: true },
+      { url: b, pinned: true, muted: false },
+      { url: a, pinned: false, muted: false },
+    ])
+
+  // Moving the first pinned tab: the window it left keeps its pinned tabs first.
+  await menu(0, 'move-to-new-window')
+  const moved = await newBrowserUi(app, [ui])
+  await expect.poll(() => strip(moved)).toEqual([{ url: c, pinned: true, muted: true }])
+  await expect
+    .poll(() => strip(ui))
+    .toEqual([
+      { url: b, pinned: true, muted: false },
+      { url: a, pinned: false, muted: false },
+    ])
+  const audioMuted = await app.evaluate(
+    ({ webContents }, url) =>
+      webContents
+        .getAllWebContents()
+        .find((contents) => contents.getURL() === url)
+        ?.isAudioMuted(),
+    c,
+  )
+  expect(audioMuted).toBe(true)
+  await expect(moved.getByTestId('tab').nth(0)).toHaveAttribute('data-pinned', 'true')
+  // A new tab moved before it in the new window still stays after the pinned one.
+  await moved.evaluate(async () => {
+    await window.dainamo.tabs.create()
+    const state = await window.dainamo.tabs.getState()
+    await window.dainamo.tabs.move(state.tabs.at(-1)?.id ?? 0, 0)
+  })
+  await expect
+    .poll(async () => (await strip(moved)).map((tab) => [tab.url, tab.pinned]))
+    .toEqual([
+      [c, true],
+      ['dainamo://newtab/', false],
+    ])
+})
+
+test('the bookmarks bar works in a private window; its manager opens in a regular one', async () => {
+  const { app, ui } = await launch()
+  await recordMenus(app)
+  await visitIn(ui, fixtures.url('/a'))
+  // The star puts a new bookmark on the bar; then the bar is shown (in every window).
+  await ui.evaluate(async (url) => {
+    const state = await window.dainamo.tabs.getState()
+    await window.dainamo.bookmarks.bookmarkTab(state.tabs[0]?.id ?? 0, url)
+  }, fixtures.url('/a'))
+  await clickMenuItem(app, 'toggle-bookmarks-bar')
+  await expect(ui.getByTestId('bookmarks-bar-item')).toHaveCount(1)
+
+  const known = browserUis(app)
+  await clickMenuItem(app, 'new-private-window')
+  const privateUi = await newBrowserUi(app, known)
+  await expect(privateUi.getByTestId('bookmarks-bar-item')).toHaveCount(1)
+
+  // Clicking it loads the page in the private window, in its in-memory session.
+  await privateUi.getByTestId('bookmarks-bar-item').click()
+  await expect.poll(() => tabUrls(privateUi)).toEqual([fixtures.url('/a')])
+  const sessionOfTab = await app.evaluate(
+    ({ webContents, session }, id) => {
+      const contents = webContents.fromId(id)
+      return {
+        persistent: contents?.session.isPersistent(),
+        browsing: contents?.session === session.fromPartition('persist:browsing'),
+      }
+    },
+    await activeTabContentsIdIn(app, await windowIdOf(app, privateUi)),
+  )
+  expect(sessionOfTab).toEqual({ persistent: false, browsing: false })
+
+  // "Bookmark Manager" from the private window's bar opens in the regular window (D-050).
+  await privateUi.getByTestId('bookmarks-bar-item').click({ button: 'right' })
+  await chooseInLastMenu(app, 'bookmark-manager')
+  await expect.poll(() => tabUrls(ui)).toEqual([fixtures.url('/a'), 'dainamo://bookmarks/'])
+  expect(await tabUrls(privateUi)).toEqual([fixtures.url('/a')])
+})

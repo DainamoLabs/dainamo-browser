@@ -892,6 +892,7 @@ All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public 
 | Next / previous tab                 | Ctrl+Tab / Ctrl+Shift+Tab, ⌘⌥→ / ⌘⌥← (macOS)                                     |
 | Go to tab 1–8 / last tab            | ⌘1–8 / ⌘9                                                                        |
 | Bookmark page                       | ⌘D                                                                               |
+| Toggle bookmarks bar                | ⌘⇧B (D-054)                                                                      |
 | History / downloads / settings      | ⌘Y, ⌘⇧H (macOS), Ctrl+H (Win/Linux) / ⌘⇧J (Ctrl+J on Win/Linux) / ⌘,             |
 | Zoom in / out / reset               | ⌘+ / ⌘- / ⌘0                                                                     |
 | Toggle AI sidebar                   | ⌘⇧. (confirmed, D-031)                                                           |
@@ -1190,9 +1191,86 @@ Settings; on Linux a change made outside Dainamo shows after a restart. Local HT
 opened from other apps are refused. "Add to Dictionary" in private windows was checked in
 unit tests only.
 
+### D5 — Tab conveniences, bookmark folders and the bookmarks bar, bookmark import and export
+
+- Tab conveniences (D-055):
+  - Mute: the speaker button on audible or muted tabs and the tab menu's Mute/Unmute call
+    `setAudioMuted`. Main owns `isMuted` in the snapshot; it is not persisted.
+  - Pinned tabs: Pin/Unpin in the tab menu. Pinned tabs are compact (icon only, the title in
+    the tooltip and `aria-label`) and always leftmost: main enforces the order, and the strip
+    drags a tab only within its group. Close others and close to the right skip them.
+    Cmd/Ctrl+W closes them, as in Chrome, and Cmd/Ctrl+1–8 count them. They are restored
+    pinned (session, migration 008) and reopened pinned.
+- Bookmark folders (D-053): migration 008 makes bookmarks a tree under "Bookmarks bar" and
+  "Other bookmarks"; Phase 1's bookmarks move into "Other bookmarks". The bookmarks page
+  shows the folder tree and a folder's contents: create, rename and delete folders
+  (non-empty ones after a confirmation), move by drag and drop or "Move to…", reorder
+  (Alt+Up/Down), edit; a folder lists 500 rows at a time with "Show more". The star's
+  editor has a folder picker; new bookmarks go to the bar or to the last folder chosen
+  there.
+- Bookmarks bar (D-054): under the toolbar, shown by `bookmarksBar.visible` (default off),
+  toggled with Cmd/Ctrl+Shift+B, the Bookmarks menu, Settings → Appearance or its own
+  menu. Items open by id through main (http(s) only; Cmd/Ctrl or middle click opens a
+  background tab). Folders and "»" open bounded native menus; right click offers open,
+  edit, delete, the bookmark manager and hiding the bar.
+- Import and export on the bookmarks page (D-056, D-057): Netscape bookmark HTML import and
+  export through native dialogs main opens (a bounded tokenizer, web URLs only, atomic
+  export), and import from a Google Chrome profile on request (read-only, listed profiles
+  only). Imports land in a new folder on the bar.
+
+**Status: done (2026-11-30; review fixes 2026-12-01; rebased onto D4 2026-12-01).**
+Verified results on macOS arm64, after the rebase onto D4:
+
+- `npm run check` passes: 1,457 unit tests in 124 files. New tests cover the 008 migration
+  (the move into "Other bookmarks", dense positions, the triggers), the tree repository
+  (add, move, cycles, depth and count bounds, subtree removal without orphans, query
+  plans, paging by position), the service (default folder, released URLs in one batch,
+  imported-tree URL check, title cleaning of control/bidi/zero-width/BOM characters without
+  splitting surrogate pairs, empty folder names refused), deleting a 5,000-bookmark folder
+  beside 5,000 others in under 1.5 s (profile storage), the
+  Netscape parser (browser exports, every non-web scheme, entities, malformed nesting,
+  CRLF, BOM, UTF-16, charsets, huge attributes, unterminated tags and quotes, 20 MB
+  hostile inputs under 5 s, limits, round trip), Chrome profiles and JSON, transfer
+  (atomic writes, outcomes, the largest allowed import in under 1.5 s), bounded file reads
+  (a FIFO refused), the bar's menu builder (nesting, bounds), the folder outline,
+  drop indexes, the tab menu, `pinnedFirst`, the session's pinned column and signature, the
+  new binding, and IPC valid/invalid/forbidden for every new channel.
+- `npm run test:e2e` passes: 163 tests (D4's included). With D4: a pinned, muted tab
+  moved to a new window stays pinned and muted and pinned tabs stay first in both windows;
+  the bookmarks bar in a private window opens items in its in-memory session, and its
+  "Bookmark Manager" opens in the regular window (`windows.spec.ts`). New: 2 in `tab-conveniences.spec.ts` (pin and
+  unpin order, main refusing mixed moves, close others/right keeping pinned tabs, Cmd+1,
+  pinned tabs across a restart and reopen, muting a restored tab before it loads; mute from the menu checked against
+  `isAudioMuted()`, the speaker button unmuting) and 4 in `bookmark-folders.spec.ts`
+  (folder CRUD, Move to…, Alt+Up/Down, drag and drop, cycle and root refusals, the delete
+  confirmation; the bar toggled by Cmd/Ctrl+Shift+B moving the page view by 32px, items
+  opening through main, a folder id refused, nested folder menus, the item menu and its
+  editor, "»" with the right items, hiding; HTML import with dropped schemes, export,
+  re-import of the export, a cancelled dialog, Chrome import from a fixture profile under
+  a temporary home and a path-like profile refused; a 505-bookmark folder shown 500 at a
+  time with "Show more"). Updated: the tab-strip menu, the
+  bridge keys (`security.spec.ts`), the database version and a seeded bookmark.
+- Mutation checks: accepting any URL in the import builder fails 7 unit tests; dropping
+  the service's imported-URL check fails its unit test; dropping `pinnedFirst` fails 2
+  unit tests and the pinned e2e test; releasing a deleted folder's URLs one at a time
+  again fails the big-folder test (about 16 s against its 1.5 s budget). Each file was
+  restored and compared with its backup.
+
+Limitations: **Windows and Linux were never run**, including Chrome's profile paths there
+(documented, not verified) and the bar's key. Chrome import was checked only against a
+fixture profile, never a real Chrome install. Muting was checked through the menu, the
+button and `isAudioMuted()` on silent pages; a page actually playing sound was not
+tested. Native menus were captured by replacing `Menu.prototype.popup`, so they were
+never seen on screen. Markup inside an imported title cuts the title there. Imports
+parse and insert on the main process (D-056), so files are limited to 10 MB and 25,000
+items (at most about 0.3 s measured); a Firefox export with icons can pass 10 MB. The
+bookmarks page renders the whole folder tree unpaged. Short reads in the bounded file
+reader are handled but not unit-tested. Not built:
+drag and drop on the bar, arrow keys between bar items, duplicate detection on import,
+per-site mute, tab groups and discarding, Firefox and Safari import.
+
 ## Out of scope for Phase 1 (tracked)
 
-- Bookmark folders UI and bookmark import.
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)
 - Tab discarding under memory pressure.
 - A light theme.
