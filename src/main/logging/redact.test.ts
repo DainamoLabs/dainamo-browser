@@ -55,6 +55,9 @@ describe('isSensitiveKey', () => {
     'sessionId',
     'session_id',
     'SESSIONID',
+    'username',
+    'userName',
+    'user_name',
   ])('treats %s as sensitive', (key) => {
     expect(isSensitiveKey(key)).toBe(true)
   })
@@ -90,6 +93,16 @@ describe('redact: keys', () => {
       apiKey: REDACTED,
       headers: { Authorization: REDACTED, cookie: REDACTED, 'x-api-key': REDACTED },
       credentials: REDACTED,
+    })
+  })
+
+  it('redacts a sign-in answer whole, and its fields on their own (D-046)', () => {
+    const answer = { tabId: 2, requestId: 5, credentials: { username: 'alice', password: 'pw' } }
+    expect(redact(answer)).toEqual({ tabId: 2, requestId: 5, credentials: REDACTED })
+    expect(redact({ ...answer.credentials, realm: 'Intranet' })).toEqual({
+      username: REDACTED,
+      password: REDACTED,
+      realm: 'Intranet',
     })
   })
 

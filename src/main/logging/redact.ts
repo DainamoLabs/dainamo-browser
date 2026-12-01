@@ -29,6 +29,8 @@ const SENSITIVE_KEY_PARTS = [
   'privatekey',
   'sessionid',
   'credential',
+  // HTTP auth user names (D-046): personal data, half of a login
+  'username',
   'authorization',
   'cookie',
 ]

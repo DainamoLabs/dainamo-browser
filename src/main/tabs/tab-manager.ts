@@ -8,6 +8,7 @@ import {
   type WindowOpenHandlerResponse,
 } from 'electron'
 import type { FindDirection } from '@shared/find'
+import type { AuthCredentials } from '@shared/ipc/contract'
 import { NEW_TAB_URL, parseInternalUrl, type InternalHost } from '@shared/internal-url'
 import type {
   ContentInsets,
@@ -29,6 +30,7 @@ import type { VisitRecorder } from '../services/history'
 import type { FaviconLoader } from './favicon-loader'
 import { computeViewBounds } from './layout'
 import { createPopupLimiter, WINDOW_POPUP_LIMITS } from './popup-limiter'
+import { PrintGuard } from './print-guard'
 import { NavigationRefused } from './errors'
 import type { SavedTab, SavedWindow } from '../storage/session-repository'
 import { currentEntry, type HistoryRemoval } from './session-entries'
@@ -58,6 +60,8 @@ export interface TabManagerOptions {
   readonly searchTemplate: () => string
   /** Moves keyboard focus to the browser UI's address bar. */
   readonly focusAddressBar: () => void
+  /** Moves keyboard focus to the browser UI (a sign-in prompt appeared on the active tab). */
+  readonly focusBrowserUi?: () => void
   /** Receives every tab's visits (popups included). */
   readonly history?: VisitRecorder
   /** Whether a committed URL is bookmarked; call `republish()` when the answer changes. */
@@ -138,6 +142,8 @@ export class TabManager {
   private readonly contentsDetachers = new Map<TabId, () => void>()
   private readonly popups = createPopupLimiter()
   private readonly windowPopups = createPopupLimiter(WINDOW_POPUP_LIMITS)
+  /** One browser-started print dialog per window (D-045). */
+  private readonly printGuard = new PrintGuard()
   /** Tab to return to if the active tab closes before anything else is activated. */
   private returnTo: TabId | undefined
   private insets: ContentInsets = { top: TITLE_BAR_HEIGHT, right: 0, bottom: 0, left: 0 }
@@ -287,6 +293,7 @@ export class TabManager {
     for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
     this.popupBudgetOf.delete(id)
     if (![...this.popupBudgetOf.values()].includes(id)) this.popups.forget(id)
+    this.printGuard.end(id)
     this.detachContents(id)
     tab.dispose()
     this.schedulePublish()
@@ -316,6 +323,37 @@ export class TabManager {
 
   resolvePermissionRequest(id: TabId, requestId: number, allow: boolean): void {
     this.loadedTab(id)?.resolvePermission(requestId, allow)
+  }
+
+  /** Answers the tab's sign-in prompt: credentials, or null to cancel (D-046). */
+  resolveAuthRequest(id: TabId, requestId: number, credentials: AuthCredentials | null): void {
+    this.loadedTab(id)?.resolveAuth(requestId, credentials)
+  }
+
+  /**
+   * Opens the system print dialog for the tab's page (D-045). False if the tab has nothing
+   * to print or the window already has a print dialog open.
+   */
+  print(id: TabId): boolean {
+    const tab = this.loadedTab(id)
+    if (tab === undefined) return false
+    if (!this.printGuard.begin(id)) {
+      this.options.log.info('ignored print: a print dialog is already open in this window', {
+        tabId: id,
+      })
+      return false
+    }
+    const started = tab.print(() => {
+      this.printGuard.end(id)
+    })
+    if (!started) this.printGuard.end(id)
+    return started
+  }
+
+  /** Prints the tab with webContents `contentsId` (the page's context menu). */
+  printContents(contentsId: number): boolean {
+    const tab = this.tabWithContents(contentsId)
+    return tab === undefined ? false : this.print(tab.id)
   }
 
   zoom(id: TabId, direction: ZoomDirection): void {
@@ -612,6 +650,11 @@ export class TabManager {
           this.onTabChanged(changed)
         },
         onWindowOpen: (opener, details) => this.onWindowOpen(opener, details),
+        onAuthPrompt: (prompted, takeFocus) => {
+          // Only from the page (it had the focus): the prompt takes the typing it would get.
+          // Never from the address bar or another browser UI field (D-046).
+          if (takeFocus && prompted.id === this.activeId) this.options.focusBrowserUi?.()
+        },
       },
     })
     // The tab can be destroyed from outside (e.g. window.close() in the page).

@@ -895,6 +895,7 @@ All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public 
 | Zoom in / out / reset               | ⌘+ / ⌘- / ⌘0                                                                     |
 | Toggle AI sidebar                   | ⌘⇧. (confirmed, D-031)                                                           |
 | Find / find next / find previous    | ⌘F / ⌘G, F3 (Win/Linux) / ⌘⇧G, Shift+F3 (Win/Linux); page first on macOS (D-037) |
+| Print                               | ⌘P; page first on macOS (D-045)                                                  |
 
 ## Daily-driver milestones (post-Phase 1)
 
@@ -1053,6 +1054,67 @@ Limitations:
 - There is no middle-click or modifier-click disposition, no Tab navigation through rows,
   and no remote suggestions.
 - Screenshots are of the UI and overlay views separately, not a composite.
+
+### D3 — Printing, HTTP authentication and PDF viewing
+
+- Printing: Cmd/Ctrl+P, File → Print… and the page context menu print the active tab with
+  the system dialog; page-first on macOS, reserved on Windows/Linux (as D-037); one
+  browser-started dialog per window; internal pages print, the new-tab page and the error
+  panel do not; page `window.print()` left to Chromium (D-045).
+- HTTP authentication: a sign-in bar for Basic/Digest and proxy challenges with the origin
+  (or proxy host:port) and the realm as attributed text; main-frame and same-origin
+  challenges only; main-frame prompts over the committed 401 page (Chrome's model); the
+  keyboard never taken from the user; one per tab; cancelled by navigation, crash, tab
+  close or a 3-minute timeout; credentials over a chrome-only channel, never stored or
+  logged (D-046).
+- PDF viewing: Electron's built-in viewer in place, without `plugins`; the tab keeps the
+  PDF's URL, takes its file name as title; find, print and the viewer's Download button
+  work; attachment PDFs still download (D-047).
+
+**Status: done (2026-11-30).** D2 and D3 were built in parallel and merged; after the
+merge, `npm run check` passes with 1,310 unit tests and `npm run test:e2e` with 140 tests
+(macOS arm64). Verified results for D3 alone: on macOS arm64, `npm run check` passes
+(1,167 unit tests in 101 files; new: the auth policy, the login handler, the tab's sign-in
+prompts (commit-then-prompt, the one-shot reload answer, the timeout, focus), auth IPC
+valid/invalid/forbidden, the print guard and its timeout, print bindings and the
+context-menu item, the viewer navigation exception, the viewer's save allowance, file-name
+titles, user-name redaction) and `npm run test:e2e` passes (130 tests; new: 4 print, 9 HTTP
+authentication, 5 PDF; the page context-menu test now also checks Print and its stale-page
+guard). The e2e tests cover printing through the File menu, the context menu and internal
+pages with `WebContents.prototype.print` stubbed (one dialog per window, slot freed on
+close, on tab close and on navigation, no Print on the new-tab page or the error panel, the
+macOS page-first key); the sign-in flow (origin, realm, the prompt over the 401 page,
+focus, the activation delay against clicks and Enter, wrong then right credentials with
+"Wrong user name or password.", no secrets in the log file, Cancel, a redirect to another
+site whose prompt, address bar and page are that site's and whose credentials go only
+there, typing in the address bar never landing in the prompt, a bare Enter sending nothing
+before the user engages, cross-origin image, iframe and script never prompting while a
+same-origin fetch does, navigation and tab close dismissing the prompt, one prompt per
+tab, a wrong request id ignored, a proxy named as the proxy); and PDFs (in place on their
+URL, file-name title in the tab and history, the viewer frames, find, print, the viewer's
+Download button through the pipeline twice, attachment PDFs downloading, a PDF in a
+cross-origin iframe). Mutation checks: removing the cross-origin check in
+`evaluateAuthChallenge` fails 3 unit tests and the cross-origin e2e test; showing a
+main-frame prompt before the commit fails 3 unit tests and the redirect e2e test; the
+browser UI focusing the prompt unconditionally fails the address-bar e2e test; dropping
+the engagement check fails the Enter e2e test; main always taking the focus fails 2 unit
+tests (the e2e tests still pass on the browser UI's guard); dropping the viewer's save
+allowance fails the second-download e2e check; removing `PrintGuard`'s busy check fails
+its unit test and the File → Print e2e test. `window.print()`'s throttle is Chromium's,
+not ours, so it could not be mutation-checked.
+
+Limitations: **Windows and Linux were never run** (the reserved Ctrl+P path there is
+unverified). Real print dialogs were stubbed in tests and never driven: page-initiated
+`window.print()` was observed to open an app-modal panel that main cannot see, from any
+tab including background ones, and its throttle was read from Chromium's source, not
+measured; the viewer's own Print button bypasses the one-dialog rule. `isFocused()` is
+stubbed in the e2e tests (the test window may lack the OS focus). The viewer's Download
+button was clicked from inside the viewer frame (synthetic pointer events do not reach its
+out-of-process frame); check by hand that a real double click on it saves twice.
+Cross-origin frames that need a password fail with 401 instead of prompting; signing in
+over a 401 page reached by POST re-submits it (D-046). The PDF title comes from the URL,
+not a `Content-Disposition` name. Not built: print preview, saving HTTP credentials,
+NTLM/Kerberos testing.
 
 ## Out of scope for Phase 1 (tracked)
 

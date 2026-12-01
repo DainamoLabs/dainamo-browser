@@ -15,6 +15,8 @@ import { join } from 'node:path'
 export interface FixtureResponse {
   readonly body: string | Uint8Array
   readonly type: string
+  /** The HTTP status; 200 by default. */
+  readonly status?: number
   readonly headers?: Readonly<Record<string, string>>
   /** Delays the response, e.g. to observe a page while it is loading. */
   readonly delayMs?: number
@@ -31,8 +33,11 @@ export interface FixtureResponse {
   }
 }
 
-/** A route: an HTML body, or a full response. */
-export type FixtureRoute = string | FixtureResponse
+/** A response: an HTML body, or a full response. */
+export type FixtureReply = string | FixtureResponse
+
+/** A route: a fixed response, or one computed from the request (e.g. its headers). */
+export type FixtureRoute = FixtureReply | ((request: IncomingMessage) => FixtureReply)
 
 export interface RecordedRequest {
   readonly path: string
@@ -96,12 +101,13 @@ function handler(
   return (request, response) => {
     const path = new URL(request.url ?? '/', 'http://fixture').pathname
     requests.push({ path, headers: request.headers })
-    const route = routes[path]
+    const entry = routes[path]
+    const route = typeof entry === 'function' ? entry(request) : entry
     if (route === undefined) {
       response.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found')
       return
     }
-    const { body, type, headers, delayMs, truncate, stream } =
+    const { body, type, headers, delayMs, truncate, stream, status } =
       typeof route === 'string'
         ? {
             body: route,
@@ -110,6 +116,7 @@ function handler(
             delayMs: 0,
             truncate: false,
             stream: undefined,
+            status: 200,
           }
         : route
     if (stream !== undefined) {
@@ -147,7 +154,7 @@ function handler(
     }
     const send = () => {
       if (!response.destroyed)
-        response.writeHead(200, { 'Content-Type': type, ...headers }).end(body)
+        response.writeHead(status ?? 200, { 'Content-Type': type, ...headers }).end(body)
     }
     if (delayMs === undefined || delayMs === 0) send()
     else setTimeout(send, delayMs)

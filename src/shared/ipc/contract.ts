@@ -2,6 +2,11 @@ import { z } from 'zod'
 import { FIND_DIRECTIONS, FIND_STATUSES, MAX_FIND_QUERY_LENGTH } from '../find'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
 import {
+  MAX_AUTH_PASSWORD_LENGTH,
+  MAX_AUTH_REALM_LENGTH,
+  MAX_AUTH_USERNAME_LENGTH,
+} from '../http-auth'
+import {
   MAX_PERMISSION_ORIGIN_LENGTH,
   PERMISSION_DECISIONS,
   SITE_PERMISSIONS,
@@ -90,6 +95,28 @@ export const tabStateSchema = z.object({
     .nullable(),
   /** Find in page; null while the tab's find bar is closed. */
   find: findStateSchema.nullable(),
+  /**
+   * A server (401) or proxy (407) asks for a user name and password (D-046); the UI asks the
+   * user. `origin` is the site's origin, or `host:port` for a proxy. `realm` is the server's
+   * own text, cleaned and truncated by main: untrusted, shown as such.
+   */
+  authRequest: z
+    .object({
+      id: z.number().int().positive(),
+      kind: z.enum(['server', 'proxy']),
+      origin: z.string(),
+      realm: z.string().max(MAX_AUTH_REALM_LENGTH * 2),
+      /** The server refused the credentials just sent: ask again, saying so. */
+      retry: z.boolean(),
+      /** The credentials would cross the network unencrypted (plain http, not loopback). */
+      insecure: z.boolean(),
+      /**
+       * Whether the prompt takes the keyboard focus: only when the page had it (main decides),
+       * never while the user is typing in the browser UI (D-046).
+       */
+      takeFocus: z.boolean(),
+    })
+    .nullable(),
 })
 
 export const tabsSnapshotSchema = z.object({
@@ -370,6 +397,24 @@ export const invokeContract = {
       tabId: tabIdSchema,
       requestId: z.number().int().positive(),
       allow: z.boolean(),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /**
+   * Answers the tab's pending sign-in prompt: credentials go to the waiting request and are
+   * never stored or logged by Dainamo; null cancels (the page shows the server's 401 body).
+   */
+  'auth:resolve-request': {
+    request: z.strictObject({
+      tabId: tabIdSchema,
+      requestId: z.number().int().positive(),
+      credentials: z
+        .strictObject({
+          username: z.string().max(MAX_AUTH_USERNAME_LENGTH),
+          password: z.string().max(MAX_AUTH_PASSWORD_LENGTH),
+        })
+        .nullable(),
     }),
     response: noResponse,
     access: { chrome: true },
@@ -883,6 +928,8 @@ export type SearchEngineInfo = z.output<typeof searchEngineInfoSchema>
 export type TabLoadError = NonNullable<TabState['error']>
 export type ExternalRequest = NonNullable<TabState['externalRequest']>
 export type PermissionRequest = NonNullable<TabState['permissionRequest']>
+export type AuthRequest = NonNullable<TabState['authRequest']>
+export type AuthCredentials = NonNullable<InvokeRequest<'auth:resolve-request'>['credentials']>
 export type FindState = z.output<typeof findStateSchema>
 export type ZoomDirection = InvokeRequest<'tabs:zoom'>['direction']
 export type AiSidebarState = z.output<typeof aiSidebarStateSchema>

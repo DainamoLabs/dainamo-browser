@@ -44,6 +44,31 @@ export function isExternalSchemeUrl(url: string): boolean {
   return scheme !== null && EXTERNAL_SCHEMES.has(scheme)
 }
 
+/**
+ * Chromium's built-in PDF viewer, which Electron ships as a component extension (D-047). Its
+ * page is put in a tab by the browser itself (not a renderer navigation); the viewer then
+ * loads the document into a frame of its own origin, which this policy must let through.
+ */
+export const PDF_VIEWER_ORIGIN = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai'
+
+/**
+ * `scheme://host` of a URL with a host, or null. (WHATWG `URL.origin` is opaque for schemes
+ * it does not know, such as chrome-extension:, so it is built from the parts.)
+ */
+function hostOriginOf(url: string): string | null {
+  try {
+    const { protocol, host } = new URL(url)
+    return host === '' ? null : `${protocol}//${host}`
+  } catch {
+    return null
+  }
+}
+
+/** Whether `url` is a page or frame of the built-in PDF viewer. */
+export function isPdfViewerUrl(url: string): boolean {
+  return url.startsWith('chrome-extension:') && hostOriginOf(url) === PDF_VIEWER_ORIGIN
+}
+
 const allow: NavigationDecision = { action: 'allow' }
 const deny = (reason: string): NavigationDecision => ({ action: 'deny', reason })
 
@@ -80,6 +105,17 @@ export function evaluateNavigation(request: NavigationRequest): NavigationDecisi
   // too only at the top level, since data: subframes are common on the web.
   if (target === 'data:') {
     return request.isMainFrame ? deny('top-level data: navigation') : allow
+  }
+
+  // The PDF viewer's own frames: only a subframe, and only from the viewer itself. A web page
+  // can never frame or navigate to it, and no extension page ever becomes a tab's document.
+  if (
+    target === 'chrome-extension:' &&
+    !request.isMainFrame &&
+    hostOriginOf(request.targetUrl) === PDF_VIEWER_ORIGIN &&
+    hostOriginOf(request.sourceUrl) === PDF_VIEWER_ORIGIN
+  ) {
+    return allow
   }
 
   if (FORBIDDEN_SCHEMES.has(target)) return deny(`forbidden scheme ${target}`)

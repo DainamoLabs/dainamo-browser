@@ -1207,3 +1207,151 @@ to whom. Tracked in `MISSING_FEATURES.md`.
 
 **Consequences:** there are no "people also search for" completions. Search rows only
 repeat what was typed.
+
+### D-045 — Printing: page-first Cmd+P on macOS, one browser-started dialog per window; window.print() left to Chromium (2026-11-30)
+
+**Context:** D3 adds printing. The print key collides with web apps that print their own
+way (online editors), as Cmd+F did (D-037). `webContents.print()` opens the system print
+dialog and returns at once; its callback runs when the dialog closes.
+
+**Decision:**
+
+- **Command `print`** ("Print…" on macOS, "Print" elsewhere; File menu, Cmd/Ctrl+P, and
+  "Print…" in the page context menu) prints the active tab with `webContents.print()`.
+  Like find (D-037), the key is **page-first on macOS** (a menu accelerator, which runs only
+  for keys the page did not handle) and **reserved on Windows/Linux** through the
+  `before-input-event` dispatcher.
+- **One browser-started dialog per window** (`PrintGuard` in
+  `src/main/tabs/print-guard.ts`): another Print while one is open is ignored and logged.
+  The slot is released when the dialog's callback runs, when the holding tab navigates to a
+  new document, crashes or closes (in case Chromium never calls back), and after 10 minutes
+  in any case.
+- **What prints:** web pages, PDFs (the viewer prints the PDF itself) and internal pages.
+  Not the new-tab page, not a tab whose error or crash panel shows (the panel is drawn by
+  the browser UI, not the page), and the context menu offers Print only where it works.
+- **Page-initiated `window.print()`** is left to Chromium. Observed in Electron 45 on macOS:
+  it opens an app-modal system print panel, blocks the page's renderer inside the call
+  (main keeps running), and never goes through `WebContents.prototype.print`; there is no
+  main-process event to gate or count it. Its limits are therefore Chromium's: the panel is
+  modal (one at a time), and Chromium's renderer throttles prints not started by the user
+  (`ScriptingThrottler` in `PrintRenderFrameHelper`: after 3, a 2–32 s backoff). That
+  throttle was read from Chromium's source, not measured: the system panel cannot be
+  dismissed by automation here. Closing a tab does not dismiss its panel, and quitting waits
+  for it. **Any tab can do this, including background tabs and tabs of other windows**: the
+  app-modal panel then appears over whatever the user is doing, without saying which tab
+  asked. The PDF viewer's own Print button goes the same way and bypasses `PrintGuard`.
+
+**Rejected:** overriding `window.print` with an injected script (web pages get no preload,
+and a main-world override is trivially undone); a custom print preview (large; not
+needed for a first version).
+
+**Not done:** print preview, print to PDF as its own command, page setup, gating
+`window.print()` (needs a hook Electron 45 does not have). Windows and Linux were never run.
+
+### D-046 — HTTP authentication: Chrome's model for the main frame, same-origin requests only, the keyboard never taken (2026-11-30)
+
+**Context:** sites behind Basic/Digest auth, and authenticating proxies, raise Electron's
+`login` event. Unhandled, Electron cancels it and the user sees the 401 body. A credential
+prompt is a phishing target: a page should not make the browser ask for a password in
+another site's name, show it over another site's page, or catch keys meant for something
+else.
+
+**Decision:**
+
+- **Handler:** `src/main/navigation/http-auth.ts` handles `app.on('login')` for every
+  webContents and always calls `preventDefault()`. Only tabs can prompt; the browser UI,
+  internal pages and other webContents are cancelled at once.
+- **Policy** (`evaluateAuthChallenge`, `src/shared/http-auth.ts`, pure and unit tested):
+  - the request must be http(s);
+  - the main-frame navigation itself prompts (Electron reports no frame, so it is the
+    request for navigation whose URL is the main frame's pending target, after redirects;
+    a subframe navigating to exactly that URL is taken for the main frame, which is
+    harmless because the main frame's own request is then challenged by the same server);
+  - otherwise the tab must show a web page (not `dainamo:`), and
+  - a proxy challenge prompts (named as the proxy), and
+  - a request on another origin than the tab's top-level document (cross-origin
+    subresource or iframe) is **cancelled without a prompt**; same-origin ones prompt.
+- **Main-frame challenges use Chrome's model** (`AuthPrompts`, `src/main/tabs/auth-prompts.ts`):
+  the challenge is cancelled at once so the server's 401 page commits, and the prompt is
+  shown over it. The address bar, the security chip and the page are then the site that
+  asks, also after a redirect from another site. Sign in keeps the credentials in memory
+  for at most 30 s and reloads; the reload's challenge for that URL is answered with them,
+  once. A reload of a page reached by POST re-submits the form, as in Chrome. Proxy
+  challenges and same-origin subresources and frames keep Electron's callback waiting
+  while the prompt shows (there is no page to commit), for at most 3 minutes: Electron
+  gives no signal when the page aborts the request or removes its frame.
+- **The prompt** is a bar between the toolbar and the content area (like the permission
+  prompt), not over the page: "Sign in to <origin>" with `OriginText` (cut from the left),
+  or "The proxy <host:port> requires a user name and password"; the realm is shown as
+  attributed text ("The site says: “…”"), stripped of control/bidi/zero-width characters,
+  one line, at most 100 characters. "Wrong user name or password." when the server refused
+  what was just sent (`firstAuthAttempt` false); "Not secure: sent unencrypted" for a site
+  on plain http other than loopback. User name and password (`type=password`,
+  `autocomplete=off`) fields; Sign in has the 750 ms activation delay (pointer clicks and
+  Enter are ignored until armed, and again after the window regains focus).
+- **Keyboard focus:** the prompt takes the focus only from the page: main checks
+  `webContents.isFocused()` when it shows the prompt (or the user's own answer was just
+  refused) and only then focuses the browser UI and sets `takeFocus`. The browser UI also
+  never moves the focus while another of its fields is focused and was typed in within the
+  last 2 s. Enter and Sign in work only once the user has engaged with the prompt (a click
+  in it, moving into a field themselves, or typing in it after the delay), so a page that
+  raises a prompt while the user types elsewhere cannot catch the rest of the typing and an
+  Enter.
+- **Lifetime:** one prompt per tab; other challenges while it shows are cancelled (logged
+  once). A main-frame navigation starting, committing or failing, a crash or closing the
+  tab ends it. Cancel closes it (a waiting request gets the 401).
+- **Credentials** travel only over `auth:resolve-request` (browser UI only;
+  `{tabId, requestId, credentials: {username ≤ 1,024, password ≤ 4,096} | null}`, strict
+  object), are matched to the request id, handed to Chromium (or kept ≤ 30 s for the
+  reload) and never stored or logged. `username` joins the redacted log keys (a test checks
+  a sign-in answer is redacted). Chromium's HTTP auth cache keeps them for the session's
+  lifetime; "Clear browsing data" (site data) clears it with `clearAuthCache()`.
+
+**Rejected:** a native dialog (no origin styling or activation delay); prompting over the
+old page with the pending URL faked into the address bar (two sources of truth for the
+security state); prompting for cross-origin frames as Chrome does (it shows the frame's
+origin, but an embed borrowing the top-level site's context is the phishing case this
+avoids; such frames now fail with 401); letting a newer challenge replace a stale prompt
+(a page could keep the prompt changing under the user); storing credentials (needs the
+password manager, see `MISSING_FEATURES.md`).
+
+**Not done:** saving credentials; Windows and Linux never run; NTLM/Negotiate (Kerberos)
+single sign-on was not tested. In e2e, `isFocused()` is stubbed (the test window may not
+have the OS focus), so main's focus check was verified in unit tests and by hand only.
+
+### D-047 — PDFs open in Electron's built-in viewer, with one narrow navigation exception (2026-11-30)
+
+**Context:** Electron 45 ships Chromium's PDF viewer as a component extension. Without
+changes, PDFs showed a blank viewer: our navigation guard denied its internal frame.
+
+**Decision:**
+
+- **No `plugins: true`.** The viewer works with `secureWebPreferences()` unchanged
+  (observed). PDFium runs in a sandboxed renderer on the PDF's origin.
+- **Navigation exception:** `chrome-extension:` stays forbidden except for
+  `chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/…` (the viewer's id, Chromium's
+  constant), in a **subframe**, navigated **from the viewer itself**. A web page can never
+  frame, open or navigate to it, and it can never become a tab's document.
+- **The tab** stays on the PDF's URL (address bar, history, session). Chromium titles the
+  page "host/path"; the tab instead uses the decoded file name from the URL
+  (`fileNameTitle`) when the document has no title of its own, recorded in history. A
+  `Content-Disposition` file name is not used: Electron does not expose the main frame's
+  response headers without a `webRequest` listener. Find in page searches the PDF's text;
+  Print prints it.
+- **Downloads:** a PDF sent with `Content-Disposition: attachment` downloads as before. The
+  viewer's Download button saves through the M8 pipeline (configured folder, file name,
+  quarantine flag, listed). Clicks in the viewer (an out-of-process frame) never reach the
+  tab's `input-event`, so they cannot refill the download budget (D-028); instead, while
+  the viewer shows the tab's own document (the viewer's PDF frame has the tab's URL),
+  downloads of exactly that URL are allowed up to 5 times a minute. No page script runs in
+  a PDF document, and an HTML page embedding a PDF does not qualify. e2e clicks the button
+  with a user gesture inside the viewer frame, twice: synthetic mouse events
+  (`sendInputEvent`) do not reach that frame, so a real pointer click was not automated.
+- **Cross-origin iframes:** a PDF in an iframe shows in the viewer inside that frame (its
+  own origin and process); the tab's URL and title stay the embedding page's.
+
+**Rejected:** PDF.js (a large runtime dependency); downloading every PDF (a daily-driver
+gap).
+
+**Not done:** the viewer's annotation saving and its "open with" menus were not exercised;
+Windows and Linux never run. Check by hand: click the viewer's Download button twice.

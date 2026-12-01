@@ -94,6 +94,7 @@ export class UnloadedTab {
       zoomPercent: 100,
       permissionRequest: null,
       find: null,
+      authRequest: null,
     }
   }
 

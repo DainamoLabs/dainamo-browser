@@ -410,6 +410,68 @@ It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websock
   D-044). Removing a row deletes the page from history like the history page does.
 - Row text (titles, URLs) is rendered as text only, with matches in `<strong>` elements.
 
+### Printing (D3)
+
+- The browser prints only on the user's command (menu, Cmd/Ctrl+P, context menu), at most
+  one browser-started print dialog per window (D-045). On macOS the key is page-first, like
+  find; the page can never trigger the browser's command. The slot is freed when the dialog
+  closes, the tab navigates, crashes or closes, or after 10 minutes.
+- Page-initiated `window.print()` is Chromium's: an app-modal system panel, with Chromium's
+  renderer throttle on prints not started by the user. Main has no hook to gate it
+  (observed in Electron 45). **Any tab can raise it, including background tabs and tabs in
+  other windows**, repeatedly within that throttle, and the panel does not say which tab
+  asked. Closing the tab does not dismiss an open panel. The PDF viewer's own Print button
+  takes the same path and is not counted by the browser's one-dialog rule.
+
+### HTTP authentication (D3)
+
+- **Who may prompt** (D-046): only tabs; only for the main-frame navigation itself, a proxy,
+  or a request on the same origin as the tab's top-level web page. Cross-origin
+  subresources and iframes are cancelled without a prompt, so an embed or a third-party
+  image cannot make the browser ask for a password in the top-level site's context.
+  Internal pages and the browser UI never prompt. Removing the cross-origin check fails
+  the policy unit tests and the e2e test.
+- **The prompt never shows over another site's page.** A main-frame challenge is cancelled
+  so the site's 401 page commits first (Chrome's model): the address bar, security chip
+  and page are the site that asks, also after a redirect from another site; signing in
+  reloads with the credentials, answered once and only for that URL. Showing the prompt
+  before the commit fails unit tests and the redirect e2e test.
+- **The prompt** is a bar drawn by the browser UI outside the page: the origin through
+  `OriginText` (cut from the left), a proxy named as the proxy with its host:port, and the
+  server's realm only as quoted, attributed text ("The site says: “…”") with control, bidi
+  and zero-width characters removed, one line, at most 100 characters. "Not secure: sent
+  unencrypted" for plain http other than loopback. Sign in has the 750 ms activation delay
+  (also after the window regains focus). One prompt per tab; navigation, a crash or
+  closing the tab cancels it; a prompt for a request that the page may have abandoned is
+  cancelled after 3 minutes.
+- **No stolen keystrokes:** the prompt takes the keyboard focus only when the page had it
+  (main checks `isFocused()`), never from the address bar or another browser UI field the
+  user is typing in, and Enter or Sign in submit only after the user engaged with the
+  prompt (a click in it, moving into a field, or typing in it after the delay). Removing the
+  browser UI's guard lets typing land in the prompt (e2e fails); removing the engagement
+  check lets a bare Enter submit (e2e fails); main's check fails unit tests (e2e still
+  passes on the browser UI's guard).
+- **Credentials** go over `auth:resolve-request` only (browser UI only, strict schema,
+  user name ≤ 1,024 and password ≤ 4,096 characters, tied to the tab and request id; a
+  stale or wrong id is ignored). Main hands them to Chromium, or keeps them in memory for
+  at most 30 s for the reload of a 401 page, and stores nothing. They are never logged:
+  `username` and `password`/`credentials` keys are redacted, and the e2e test checks the
+  log file holds neither. Chromium caches them for the session; "Clear browsing data"
+  clears that cache (`clearAuthCache`).
+
+### PDF viewer (D3)
+
+- Electron's built-in viewer, with no `plugins` setting (D-047). PDFium parses the
+  untrusted PDF in a sandboxed renderer process on the PDF's own origin.
+- The only exception to the forbidden `chrome-extension:` scheme is the viewer's own
+  extension id, as a subframe, navigated from the viewer itself. Pages cannot navigate a
+  tab or a frame to any extension URL, and the viewer's frames get no Dainamo preload API.
+- The viewer's Download button uses the normal download pipeline (folder, naming,
+  quarantine). Its saves of the tab's own PDF are allowed beyond the page's download budget
+  (clicks in the viewer never refill it), at most 5 a minute and only while the viewer
+  shows the tab's own document, where no page script runs. Attachment PDFs download as
+  before.
+
 ### Untrusted strings
 
 Page titles, URLs and favicons are untrusted.

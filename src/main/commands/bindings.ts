@@ -34,6 +34,7 @@ export type CommandId =
   | 'find'
   | 'find-next'
   | 'find-previous'
+  | 'print'
 
 /**
  * A key combination. `primary` is Cmd on macOS and Ctrl elsewhere; `ctrl` is the Control key
@@ -70,7 +71,7 @@ export interface CommandDefinition {
    * the `before-input-event` dispatcher leaves it alone and the command runs from its menu
    * accelerator, which Chromium only reaches with keys the page did not handle. Every
    * binding of such a command is a menu accelerator (aliases as hidden items). macOS only:
-   * elsewhere the find keys are reserved like other shortcuts.
+   * elsewhere the find and print keys are reserved like other shortcuts.
    */
   readonly pageFirst: boolean
 }
@@ -186,6 +187,8 @@ export function commandDefinitions(platform: Platform): readonly CommandDefiniti
       [primary('g', { shift: true }), ...(mac ? [] : [{ key: 'F3', shift: true }])],
       { pageFirst: mac },
     ),
+    // Like find (D-037, D-045): web apps (online editors) print their own way on macOS.
+    define('print', mac ? 'Print…' : 'Print', [primary('p')], { pageFirst: mac }),
   ]
 }
 

@@ -61,3 +61,25 @@ function decodedUri(text: string): string {
     return text
   }
 }
+
+/**
+ * A title for a document that has none of its own, such as a PDF shown in the built-in
+ * viewer: its file name (the URL's last path segment, decoded), else its host. '' for URLs
+ * that are not web pages.
+ */
+export function fileNameTitle(url: string): string {
+  const parsed = parseWebUrl(url)
+  if (parsed === null) return ''
+  const segments = parsed.pathname.split('/').filter((part) => part !== '')
+  const name = decodedComponent(segments.at(-1) ?? '').trim()
+  return name === '' ? parsed.host : name
+}
+
+/** `decodeURIComponent(text)`, or `text` itself when it is not consistently percent-encoded. */
+function decodedComponent(text: string): string {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    return text
+  }
+}

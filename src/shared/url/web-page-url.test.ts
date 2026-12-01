@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bookmarkUrlOf, committedTitle, historyUrlOf } from './web-page-url'
+import { bookmarkUrlOf, committedTitle, fileNameTitle, historyUrlOf } from './web-page-url'
 
 describe('historyUrlOf', () => {
   it('keeps http(s) URLs without credentials or fragment', () => {
@@ -50,5 +50,22 @@ describe('committedTitle', () => {
   it('keeps real titles', () => {
     expect(committedTitle('First page', 'http://127.0.0.1:57501/one')).toBe('First page')
     expect(committedTitle('one', 'http://127.0.0.1:57501/one')).toBe('one')
+  })
+})
+
+describe('fileNameTitle', () => {
+  it('is the decoded last path segment, else the host', () => {
+    expect(fileNameTitle('https://example.com/docs/Annual%20Report.pdf?x=1#page=2')).toBe(
+      'Annual Report.pdf',
+    )
+    expect(fileNameTitle('https://example.com/docs/report.pdf/')).toBe('report.pdf')
+    expect(fileNameTitle('https://user:pw@example.com/')).toBe('example.com')
+    expect(fileNameTitle('http://127.0.0.1:8080/%E0%A4%A')).toBe('%E0%A4%A')
+  })
+
+  it('is empty for anything but web pages', () => {
+    expect(fileNameTitle('dainamo://settings/')).toBe('')
+    expect(fileNameTitle('file:///tmp/a.pdf')).toBe('')
+    expect(fileNameTitle('not a url')).toBe('')
   })
 })

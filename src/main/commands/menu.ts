@@ -64,7 +64,14 @@ export function installApplicationMenu(registry: CommandRegistry): void {
     ],
   }
 
-  const tabItems = [item('new-tab'), item('focus-address-bar'), separator, item('close-tab')]
+  const tabItems = [
+    item('new-tab'),
+    item('focus-address-bar'),
+    separator,
+    item('close-tab'),
+    separator,
+    item('print'),
+  ]
   // The standard app (macOS) and File menus, with Settings where each platform expects it.
   const appMenu: MenuItemConstructorOptions[] = isMac
     ? [

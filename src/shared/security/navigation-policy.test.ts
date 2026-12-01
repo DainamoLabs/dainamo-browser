@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { evaluateNavigation, evaluateRedirect, isExternalSchemeUrl } from './navigation-policy'
+import {
+  evaluateNavigation,
+  evaluateRedirect,
+  isExternalSchemeUrl,
+  isPdfViewerUrl,
+  PDF_VIEWER_ORIGIN,
+} from './navigation-policy'
 
 const web = 'https://example.com/page'
 const internal = 'dainamo://newtab/'
@@ -51,6 +57,40 @@ describe('evaluateNavigation', () => {
     expect(nav(web, target)).toBe('deny')
     expect(nav(internal, target)).toBe('deny')
     expect(nav(web, target, false)).toBe('deny')
+  })
+
+  describe('the built-in PDF viewer (D-047)', () => {
+    const viewer = `${PDF_VIEWER_ORIGIN}/index.html`
+    const stream = `${PDF_VIEWER_ORIGIN}/517f9f92-0fd5-44d0-a677-da7dc852845f`
+
+    it('lets the viewer load the document into its own subframe', () => {
+      expect(nav(viewer, stream, false)).toBe('allow')
+    })
+
+    it('never lets anything else reach the viewer or another extension', () => {
+      // Web and internal pages, unknown initiators, in any frame.
+      for (const source of [web, internal, '', 'about:blank']) {
+        expect(nav(source, stream, false)).toBe('deny')
+        expect(nav(source, viewer, false)).toBe('deny')
+        expect(nav(source, viewer)).toBe('deny')
+      }
+      // The viewer itself may not make a tab's main frame an extension page.
+      expect(nav(viewer, stream)).toBe('deny')
+      // Nor reach another extension, or the viewer from a look-alike origin.
+      expect(nav(viewer, 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/x', false)).toBe(
+        'deny',
+      )
+      expect(nav('chrome-extension://abcdefghijklmnopabcdefghijklmnop/x', stream, false)).toBe(
+        'deny',
+      )
+      expect(nav(`${PDF_VIEWER_ORIGIN}.evil.example/x`, stream, false)).toBe('deny')
+    })
+
+    it('recognises viewer URLs', () => {
+      expect(isPdfViewerUrl(viewer)).toBe(true)
+      expect(isPdfViewerUrl('chrome-extension://abcdefghijklmnopabcdefghijklmnop/')).toBe(false)
+      expect(isPdfViewerUrl('https://mhjfbmdgcfjbbpaeojofohoefgiehjai/')).toBe(false)
+    })
   })
 
   it('handles about: and data: like Chromium', () => {

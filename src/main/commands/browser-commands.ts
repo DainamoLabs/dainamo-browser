@@ -190,6 +190,10 @@ export function createBrowserCommands({
     'toggle-ai-sidebar': () => {
       toggleAiSidebar()
     },
+    // The system print dialog for the active tab; one per window at a time (D-045).
+    print: withActiveTab((manager, tabId) => {
+      manager.print(tabId)
+    }),
     find: focusFindBar,
     'find-next': findStep('next'),
     'find-previous': findStep('previous'),

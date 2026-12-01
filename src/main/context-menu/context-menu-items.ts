@@ -53,6 +53,8 @@ export interface ContextMenuContext {
   readonly askWhereToSave: boolean
   /** Unpackaged (development) runs only: "Inspect" opens DevTools on the page. */
   readonly allowInspect: boolean
+  /** The page can be printed (not the new-tab page, an error or a crash panel; D-045). */
+  readonly canPrint: boolean
 }
 
 export type EditCommand =
@@ -70,6 +72,8 @@ export type ContextAction =
   | { readonly kind: 'add-to-dictionary'; readonly word: string }
   | { readonly kind: 'navigate'; readonly command: 'back' | 'forward' | 'reload' }
   | { readonly kind: 'inspect'; readonly x: number; readonly y: number }
+  /** The system print dialog for the page (D-045). */
+  | { readonly kind: 'print' }
 
 export type ContextMenuEntry =
   | {
@@ -307,6 +311,7 @@ export function buildContextMenu(
       item('forward', 'Forward', { kind: 'navigate', command: 'forward' }, context.canGoForward),
       item('reload', 'Reload', { kind: 'navigate', command: 'reload' }),
     ])
+    if (context.canPrint) groups.push([item('print', 'Print…', { kind: 'print' })])
   }
 
   if (page && context.allowInspect) {

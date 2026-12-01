@@ -72,6 +72,21 @@ const bridge: ChromeBridge = Object.freeze({
     resolveRequest: (tabId: number, requestId: number, allow: boolean) =>
       invoke('permissions:resolve-request', { tabId, requestId, allow }),
   }),
+  auth: Object.freeze({
+    resolveRequest: (
+      tabId: number,
+      requestId: number,
+      credentials: Parameters<ChromeBridge['auth']['resolveRequest']>[2],
+    ) =>
+      invoke('auth:resolve-request', {
+        tabId,
+        requestId,
+        credentials:
+          credentials === null
+            ? null
+            : { username: credentials.username, password: credentials.password },
+      }),
+  }),
   sidebar: Object.freeze({
     getState: () => invoke('sidebar:get-state'),
     setOpen: (open: boolean) => invoke('sidebar:set-open', { open }),

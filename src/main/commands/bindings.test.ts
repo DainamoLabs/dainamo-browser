@@ -136,7 +136,7 @@ describe.each(PLATFORMS)('shortcuts on %s', (platform) => {
   })
 
   it('leaves editing and page shortcuts to the page', () => {
-    for (const key of ['a', 'c', 'v', 'x', 'z', 's', 'p', 'e']) {
+    for (const key of ['a', 'c', 'v', 'x', 'z', 's', 'e']) {
       expect(press(platform, key, mod), key).toBeUndefined()
     }
     expect(press(platform, 'Z', { ...mod, shift: true })).toBeUndefined()
@@ -154,7 +154,9 @@ describe.each(PLATFORMS)('find on %s (D-037)', (platform) => {
     expect(press(platform, 'g', mod)).toBe('find-next')
     expect(press(platform, 'G', { ...mod, shift: true })).toBe('find-previous')
     const pageFirst = definitions.filter((definition) => definition.pageFirst).map((d) => d.id)
-    expect(pageFirst).toEqual(platform === 'darwin' ? ['find', 'find-next', 'find-previous'] : [])
+    expect(pageFirst).toEqual(
+      platform === 'darwin' ? ['find', 'find-next', 'find-previous', 'print'] : [],
+    )
   })
 
   it('uses F3 for next and previous outside macOS, as Chrome does', () => {
@@ -163,6 +165,18 @@ describe.each(PLATFORMS)('find on %s (D-037)', (platform) => {
     expect(press(platform, 'F3', { shift: true })).toBe(
       platform === 'darwin' ? undefined : 'find-previous',
     )
+  })
+})
+
+describe.each(PLATFORMS)('print on %s (D-045)', (platform) => {
+  const mod = platform === 'darwin' ? { meta: true } : { control: true }
+
+  it('binds Cmd/Ctrl+P; the page has it first on macOS only, like find', () => {
+    expect(press(platform, 'p', mod)).toBe('print')
+    expect(press(platform, 'P', { ...mod, shift: true })).toBeUndefined()
+    const print = commandDefinitions(platform).find((definition) => definition.id === 'print')
+    expect(print?.pageFirst).toBe(platform === 'darwin')
+    expect(print?.repeats).toBe(false)
   })
 })
 

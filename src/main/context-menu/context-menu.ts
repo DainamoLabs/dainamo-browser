@@ -9,6 +9,7 @@ import {
 import type { SearchEngine } from '@shared/search-engines'
 import type { TabId } from '@shared/ipc/contract'
 import type { Logger } from '../logging'
+import { isPrintablePage } from '../tabs/print-guard'
 import type { Tab } from '../tabs/tab'
 import type { TabManager } from '../tabs/tab-manager'
 import {
@@ -39,6 +40,8 @@ export interface PageContextMenuDeps {
   readonly askWhereToSave: () => boolean
   /** "Inspect" (DevTools for the page): unpackaged runs only. */
   readonly allowInspect: boolean
+  /** Prints the page of the tab with webContents `contentsId` (D-045). */
+  readonly print: (contentsId: number) => void
   readonly log: Logger
 }
 
@@ -137,6 +140,7 @@ export function attachPageContextMenu(
       searchEngine: deps.searchEngine(),
       askWhereToSave: deps.askWhereToSave(),
       allowInspect: deps.allowInspect,
+      canPrint: state.error === null && !state.isCrashed && isPrintablePage(state.url),
     }
     const document = tab.document
     popup(buildContextMenu(params, context), deps.window, (action) => {
@@ -194,6 +198,9 @@ function runPageAction(
     case 'inspect':
       if (deps.allowInspect) contents.inspectElement(action.x, action.y)
       return
+    case 'print':
+      deps.print(contents.id)
+      return
     default:
       return
   }
@@ -222,6 +229,7 @@ export function attachBrowserUiContextMenu(
       searchEngine: deps.searchEngine(),
       askWhereToSave: false,
       allowInspect: false,
+      canPrint: false,
     }
     popup(buildContextMenu(params, context), deps.window, (action) => {
       if (contents.isDestroyed()) return

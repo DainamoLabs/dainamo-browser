@@ -4,6 +4,7 @@ import {
   DownloadBudget,
   INITIAL_DOWNLOADS,
   isUserAction,
+  PDF_VIEWER_SAVES,
 } from './download-budget'
 
 const takeAll = (budget: DownloadBudget) => {
@@ -100,4 +101,32 @@ describe('isUserAction', () => {
       expect(isUserAction(type)).toBe(false)
     },
   )
+})
+
+describe('DownloadBudget: saving the PDF the built-in viewer shows (D-047)', () => {
+  const PDF = 'https://example.com/report.pdf'
+
+  it('lets the viewer save the shown PDF again after the budget is spent', () => {
+    const budget = new DownloadBudget(() => 0)
+    budget.pdfViewerShows(`${PDF}#page=2`)
+    expect(budget.take(PDF)).toBe(true)
+    expect(budget.take(PDF)).toBe(true)
+    // The page's own budget is untouched by those, and other URLs still need it.
+    expect(budget.take('https://example.com/other.pdf')).toBe(true)
+    expect(budget.take('https://example.com/other.pdf')).toBe(false)
+  })
+
+  it('bounds those saves per minute, and ends with the viewer', () => {
+    let now = 0
+    const budget = new DownloadBudget(() => now)
+    budget.pdfViewerShows(PDF)
+    takeAll(budget)
+    for (let save = 0; save < PDF_VIEWER_SAVES; save += 1) expect(budget.take(PDF)).toBe(true)
+    expect(budget.take(PDF)).toBe(false)
+    now += 60_000
+    expect(budget.take(PDF)).toBe(true)
+    budget.pdfViewerShows(null)
+    now += 60_000
+    expect(budget.take(PDF)).toBe(false)
+  })
 })

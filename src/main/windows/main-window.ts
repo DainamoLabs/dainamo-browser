@@ -171,6 +171,9 @@ export function createMainWindow({
     searchTemplate: () => searchEngine().template,
     history,
     isBookmarked: (url) => bookmarks.isBookmarked(url),
+    focusBrowserUi: () => {
+      if (!win.isDestroyed()) win.webContents.focus()
+    },
     focusAddressBar: () => {
       if (win.isDestroyed()) return
       win.webContents.focus()
@@ -212,6 +215,9 @@ export function createMainWindow({
         askWhereToSave,
         // DevTools for pages in development runs only (docs/security.md).
         allowInspect: !app.isPackaged,
+        print: (contentsId) => {
+          tabs.printContents(contentsId)
+        },
         log: contextMenuLog,
       })
       contents.on('focus', dismissSuggestions)

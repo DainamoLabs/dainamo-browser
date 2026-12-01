@@ -25,6 +25,7 @@ import { installShutdownSequence, onShutdown } from './app/lifecycle'
 import { buildPaths, devServerOrigin, separateDevelopmentProfile } from './app/paths'
 import { browsingSession } from './app/sessions'
 import { registerAppHandlers } from './ipc/handlers/app'
+import { registerAuthHandlers } from './ipc/handlers/auth'
 import { createDownloadManager, discardInterruptedDownloads } from './downloads/download-manager'
 import { createDownloadMarker } from './downloads/mark-downloaded'
 import { installDownloadEvents } from './ipc/download-events'
@@ -48,6 +49,7 @@ import { createLogger, flushLogs, initFileLogging } from './logging'
 import { installInternalRequestGate } from './protocols/internal-request-gate'
 import { registerInternalScheme, serveInternalProtocol } from './protocols/internal-protocol'
 import { BROWSER_UI_URL } from './protocols/internal-routes'
+import { installHttpAuth } from './navigation/http-auth'
 import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
 import { enforceSandbox } from './security/sandbox-guard'
@@ -99,6 +101,11 @@ function start(): void {
     },
   })
   installShutdownSequence(log)
+  // HTTP and proxy sign-in prompts: tabs only, by the auth policy (D-046).
+  onShutdown(
+    'http-auth',
+    installHttpAuth(app, { tabOf: tabForContents, log: createLogger('http-auth') }),
+  )
   // Every session, the default one (browser UI) included, as Electron creates it (D-038).
   const onSessionCreated = (created: Electron.Session) => {
     configureSpellcheck(created, process.platform)
@@ -183,6 +190,7 @@ function start(): void {
         },
       )
       registerFindHandlers(router, (id) => tabManagers.get(id))
+      registerAuthHandlers(router, (id) => tabManagers.get(id))
 
       // Session restore and reopen closed tab (docs/architecture.md, "Session restore").
       const closedTabs = createClosedTabStack()

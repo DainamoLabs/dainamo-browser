@@ -136,8 +136,10 @@ Unit tests sit next to the code they cover (`*.test.ts`).
 isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most one
   batch every 16 ms per window.
   - M3 adds `displayUrl` and an error state; M5 adds `isBookmarked`; M9 adds `zoomPercent`
-    and `permissionRequest` (the pending prompt: id, origin, permissions). Muting is not
-    built.
+    and `permissionRequest` (the pending prompt: id, origin, permissions); D1 adds `find`;
+    D3 adds `authRequest` (the pending sign-in prompt: id, kind, origin, realm, retry,
+    insecure, takeFocus). Muting is
+    not built.
   - Electron exposes no load-progress event, so the UI shows a spinner, not a progress bar.
 - **Creating tabs:** each `WebContentsView` gets `secureWebPreferences()` with the internal
   preload, in the `persist:browsing` session.
@@ -220,6 +222,8 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
 - The permission prompt (M9) is a bar in the same place (see "Permissions"); the AI
   sidebar (M9) sits to the right of the content area and is part of the right inset.
 - The find bar (D1) is another such row (see "Find in page").
+- The sign-in prompt for HTTP authentication (D3) is another such row (see "HTTP
+  authentication").
 
 ### History and bookmarks (M5)
 
@@ -751,6 +755,59 @@ D-040 to D-044. Local sources only: nothing is sent anywhere while the user type
   the window re-raises an open overlay above it.
 - **Removing** a history row calls `HistoryService.deleteUrl`: all the page's visits, its
   favicon link (unless it is bookmarked), and the D-029 removal announcement.
+
+### Printing (D3)
+
+D-045. The command `print` (File → Print…, Cmd/Ctrl+P, the page context menu) runs
+`TabManager.print(tabId)`, which takes the window's `PrintGuard` slot and calls
+`Tab.print()` → `webContents.print({}, callback)`. The slot is released once: by the
+callback (dialog closed), or by the tab navigating to a new document, crashing or closing;
+`PrintGuard` also takes it back after 10 minutes. `isPrintablePage()` excludes the new-tab
+page; a tab showing the error or crash panel does not print. Page-initiated
+`window.print()` (and the PDF viewer's Print button) never reaches main (Chromium opens its
+own app-modal panel and throttles scripted prints in the renderer).
+
+### HTTP authentication (D3)
+
+D-046. `installHttpAuth(app, { tabOf })` (`src/main/navigation/http-auth.ts`, installed by
+`index.ts`, removed at shutdown) handles `login` for every webContents:
+
+- `evaluateAuthChallenge` (`src/shared/http-auth.ts`, pure) decides prompt or cancel, and
+  whether the challenge is the main frame's own, from the request URL, whether it is a
+  navigation request, whether it is for a proxy, the tab's top-level URL and its pending
+  main-frame target (`Tab.pendingMainFrameUrl`, kept from
+  `did-start-navigation`/`did-redirect-navigation` until commit or failure).
+  `authRequestOf` adds what the prompt shows: origin or proxy, cleaned realm, `retry`
+  (`firstAuthAttempt` false) and `insecure` (plain http, not loopback).
+- `Tab.challengeAuth` hands it to the tab's `AuthPrompts` (`src/main/tabs/auth-prompts.ts`,
+  Electron-free, unit tested), which publishes `TabState.authRequest`:
+  - a main-frame site challenge is cancelled and remembered; when that URL commits
+    (`did-navigate`, the 401 page) the prompt appears; Sign in stores the credentials
+    (≤ 30 s) and reloads, and the reload's challenge for that URL is answered with them;
+  - any other allowed challenge holds Electron's callback while the prompt shows, for at
+    most 3 minutes; further challenges are cancelled;
+  - navigation start, commit, failure, a crash and `dispose()` end the prompt.
+    `takeFocus` is set when the page had the focus (`isFocused()`), or when the user's own
+    answer was just refused; `TabManager` then focuses the browser UI.
+- The browser UI's `AuthPromptBar.tsx` (keyed by request id, fields kept locally) focuses
+  its user name field only for `takeFocus`, and not while another browser UI field was
+  typed in within 2 s; it submits only after the user engaged with it, and answers with
+  `auth:resolve-request`; `TabManager.resolveAuthRequest` → `Tab.resolveAuth` →
+  `AuthPrompts.resolve` checks the request id.
+
+### PDF viewer (D3)
+
+D-047. Electron's built-in viewer (a component extension) renders PDFs in place: the
+document's child frame is `chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html`,
+and the PDF itself renders in the viewer's child frame on the PDF's origin. The navigation
+policy allows that extension only as a subframe navigated from itself
+(`isPdfViewerUrl`, `PDF_VIEWER_ORIGIN` in `navigation-policy.ts`). `Tab` watches
+`did-frame-navigate`: for the viewer frame under the main frame it titles the tab with the
+file name (`fileNameTitle`) when the document has no title of its own and records it in
+history; when the viewer's PDF frame has the tab's own URL it tells the tab's
+`DownloadBudget` (`pdfViewerShows`), which then allows downloads of that URL up to 5 a
+minute (viewer clicks never reach `input-event`). Downloads from the viewer go through the
+normal `will-download` pipeline.
 
 ### Window chrome
 

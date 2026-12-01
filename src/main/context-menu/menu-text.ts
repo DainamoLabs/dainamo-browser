@@ -50,13 +50,21 @@ function truncate(text: string, max: number, cut: boolean): string {
 }
 
 /**
- * Untrusted text as part of a menu label: cleaned, at most `max` characters, and with `&`
- * doubled so it shows as itself instead of marking a mnemonic.
+ * Untrusted text shown as one line of plain text (a menu label, a server's auth realm):
+ * cleaned and at most `max` characters, ending with an ellipsis if cut.
  */
-export function menuLabelText(text: string, max: number): string {
+export function untrustedLine(text: string, max: number): string {
   // At most 4 code units per shown character are looked at (cleaning drops invisible ones).
   const bounded = prefix(text, max * 4)
-  return truncate(cleanText(bounded), max, bounded.length < text.length).replace(/&/g, '&&')
+  return truncate(cleanText(bounded), max, bounded.length < text.length)
+}
+
+/**
+ * Untrusted text as part of a menu label: `untrustedLine`, with `&` doubled so it shows as
+ * itself instead of marking a mnemonic.
+ */
+export function menuLabelText(text: string, max: number): string {
+  return untrustedLine(text, max).replace(/&/g, '&&')
 }
 
 /** A selection as a search query: cleaned and bounded. */

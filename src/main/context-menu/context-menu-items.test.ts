@@ -43,6 +43,7 @@ const context = (overrides: Partial<ContextMenuContext> = {}): ContextMenuContex
   searchEngine: SEARCH_ENGINES.duckduckgo,
   askWhereToSave: false,
   allowInspect: false,
+  canPrint: false,
   ...overrides,
 })
 
@@ -63,6 +64,19 @@ describe('buildContextMenu: the page', () => {
     expect(find(menu, 'back').enabled).toBe(true)
     expect(find(menu, 'forward').enabled).toBe(false)
     expect(find(menu, 'reload').action).toEqual({ kind: 'navigate', command: 'reload' })
+  })
+
+  it('offers Print… for printable pages (D-045)', () => {
+    const menu = buildContextMenu(params(), context({ canPrint: true, allowInspect: true }))
+    expect(ids(menu)).toEqual(['back', 'forward', 'reload', '-', 'print', '-', 'inspect'])
+    expect(find(menu, 'print').action).toEqual({ kind: 'print' })
+    // Only for the page itself, not over a link, an image, a field or a selection.
+    expect(
+      ids(buildContextMenu(params({ linkURL: 'https://a.example/' }), context({ canPrint: true }))),
+    ).not.toContain('print')
+    expect(
+      ids(buildContextMenu(params(), context({ canPrint: true, surface: 'browser-ui' }))),
+    ).not.toContain('print')
   })
 
   it('adds Inspect only when allowed (unpackaged runs)', () => {

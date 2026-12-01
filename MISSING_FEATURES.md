@@ -31,13 +31,22 @@ or smaller.
 - **Find in page and context menus on Windows and Linux (unverified).** Shipped in D1 but
   never run there: the find keys (reserved there, unlike macOS), the find bar and the native
   menus need a manual check (D-037, D-039).
-- **Printing (Cmd/Ctrl+P).** No print command and no print preview.
-- **HTTP authentication.** The `login` event (Basic/Digest auth and proxy auth) is not
-  handled, so sites that use a browser credential prompt fail. It needs a main-owned prompt
-  with the origin clearly shown. Credentials must never be stored outside `safeStorage`.
-- **PDF viewing (unverified).** Electron's built-in PDF viewer is not enabled. There is no
-  `plugins` setting, so PDFs most likely download instead of opening in a tab. Confirm
-  before building anything.
+- **Print preview, and control over page-initiated printing.** Printing shipped in D3
+  (system dialog only, D-045). There is no in-browser preview. Page-initiated
+  `window.print()` (from any tab, background ones and other windows included) and the PDF
+  viewer's Print button are limited only by Chromium's own throttle: Electron 45 has no
+  hook to gate them.
+- **Saved HTTP credentials, and sign-in for cross-origin frames.** HTTP authentication
+  shipped in D3 (D-046) without saving credentials (that needs the password manager) and
+  deliberately without prompting for cross-origin frames, which now fail with 401.
+  NTLM/Kerberos single sign-on is untested. Main's "the page had the focus" check is
+  stubbed in e2e tests; check by hand that a prompt raised from a focused page takes the
+  focus and one raised while typing in the address bar does not.
+- **Printing, HTTP authentication and PDF viewing on Windows and Linux (unverified).**
+  Shipped in D3 but never run there (D-045 to D-047).
+- **PDF viewer checks by hand.** A real (pointer) click on the viewer's Download button,
+  twice, was not automated (D-047); the PDF's title comes from its URL, not a
+  `Content-Disposition` file name.
 - **Multiple windows and private windows.** The UI opens only one window, though the
   architecture supports more. There is no private or incognito window, which would need an
   in-memory session partition.

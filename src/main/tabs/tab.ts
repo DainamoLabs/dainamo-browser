@@ -1,6 +1,11 @@
-import type { WebContents, WebContentsView, WindowOpenHandlerResponse } from 'electron'
+import {
+  webFrameMain,
+  type WebContents,
+  type WebContentsView,
+  type WindowOpenHandlerResponse,
+} from 'electron'
 import type { FindDirection } from '@shared/find'
-import type { TabId, TabState, ZoomDirection } from '@shared/ipc/contract'
+import type { AuthCredentials, TabId, TabState, ZoomDirection } from '@shared/ipc/contract'
 import {
   INTERNAL_SCHEME,
   NEW_TAB_URL,
@@ -8,14 +13,16 @@ import {
   type InternalHost,
 } from '@shared/internal-url'
 import type { SitePermission } from '@shared/permissions'
-import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
+import { isExternalSchemeUrl, isPdfViewerUrl } from '@shared/security/navigation-policy'
 import { originOf } from '@shared/url-origin'
-import { committedTitle } from '@shared/url/web-page-url'
+import { committedTitle, fileNameTitle } from '@shared/url/web-page-url'
 import { DownloadBudget, isUserAction } from '../downloads/download-budget'
 import { urlForLog, type Logger } from '../logging'
 import type { VisitRecorder } from '../services/history'
+import { AuthPrompts, type AuthChallengeInTab } from './auth-prompts'
 import type { FaviconLoader } from './favicon-loader'
 import { FindInPage } from './find-in-page'
+import { isPrintablePage } from './print-guard'
 import {
   isRemovedEntry,
   sanitizeSessionTab,
@@ -25,6 +32,12 @@ import {
 import { TypedNavigation } from './typed-navigation'
 import { VisitTracker, type CommitKind } from './visit-tracker'
 import { nextZoomFactor, zoomPercentOf } from './zoom'
+
+/** `url` without its `#fragment`. */
+function withoutFragment(url: string): string {
+  const hash = url.indexOf('#')
+  return hash === -1 ? url : url.slice(0, hash)
+}
 
 /** Chromium's net error for a navigation superseded by another one; not a real failure. */
 const ERR_ABORTED = -3
@@ -41,6 +54,11 @@ export interface TabHooks {
   onChange(tab: Tab): void
   /** The page called window.open / followed a target=_blank link. */
   onWindowOpen(tab: Tab, details: Electron.HandlerDetails): WindowOpenHandlerResponse
+  /**
+   * The tab now shows a sign-in prompt; `takeFocus`: the page had the keyboard focus, so the
+   * browser UI takes it for the prompt (D-046).
+   */
+  onAuthPrompt?(tab: Tab, takeFocus: boolean): void
 }
 
 /** Hands URLs to the OS (shell.openExternal) and names the app that would open them. */
@@ -109,6 +127,14 @@ export class Tab {
   /** The prompt behind `state.permissionRequest` and the requests waiting for its answer. */
   private pendingPermission: PendingPermission | null = null
   private loggedIgnoredPermission = false
+  /** Sign-in prompts: the requests behind `state.authRequest` (D-046). */
+  private readonly auth: AuthPrompts
+  /** Ends the browser-started print dialog's hold on the window (D-045); at most once. */
+  private endPrint: (() => void) | null = null
+  /** Where the main frame is navigating (after redirects), until it commits or fails. */
+  private mainFrameTarget: string | null = null
+  /** The file name shown as the title of a PDF in the built-in viewer (D-047). */
+  private fileTitle: string | null = null
   /** Turns this tab's commits into history visits (none without a recorder). */
   private readonly visits: VisitTracker | undefined
   /** The current document's own title ('' while Chromium only shows its URL). */
@@ -136,6 +162,20 @@ export class Tab {
   constructor(private readonly options: TabOptions) {
     this.id = options.id
     this.view = options.view
+    this.auth = new AuthPrompts({
+      tabId: options.id,
+      log: options.log,
+      publish: (request) => {
+        this.update({ authRequest: request })
+      },
+      pageHasFocus: () => !this.contents.isDestroyed() && this.contents.isFocused(),
+      reload: () => {
+        if (!this.contents.isDestroyed()) this.contents.reload()
+      },
+      shown: (takeFocus) => {
+        options.hooks.onAuthPrompt?.(this, takeFocus)
+      },
+    })
     this.contents = options.view.webContents
     this.contentsId = this.contents.id
     this.requestedUrl = options.initialUrl ?? ''
@@ -154,6 +194,7 @@ export class Tab {
       zoomPercent: 100,
       permissionRequest: null,
       find: null,
+      authRequest: null,
     }
     this.finder = new FindInPage({
       target: this.contents,
@@ -384,6 +425,64 @@ export class Tab {
     this.settlePermission(allow ? 'allow' : 'block')
   }
 
+  /** The committed top-level URL ('' before anything committed). */
+  get topLevelUrl(): string {
+    return this.contents.isDestroyed() ? '' : this.contents.mainFrame.url
+  }
+
+  /** Where the main frame is navigating, or null when no main-frame navigation is under way. */
+  get pendingMainFrameUrl(): string | null {
+    return this.mainFrameTarget
+  }
+
+  /**
+   * A server or proxy asked for credentials and the auth policy allowed a prompt (D-046): the
+   * browser UI shows the sign-in bar (see `AuthPrompts`). `respond` is Electron's `login`
+   * callback.
+   */
+  challengeAuth(challenge: AuthChallengeInTab): void {
+    if (this.disposed || this.contents.isDestroyed()) {
+      challenge.respond()
+      return
+    }
+    this.auth.challenge(challenge)
+  }
+
+  /**
+   * The user answered the sign-in prompt `requestId` (ignored if it is no longer shown):
+   * credentials go to the waiting request (or the reload of the 401 page), null cancels.
+   */
+  resolveAuth(requestId: number, credentials: AuthCredentials | null): void {
+    this.auth.resolve(requestId, credentials)
+  }
+
+  /**
+   * Opens the system print dialog for the page (D-045); `onDone` runs when it closes. False
+   * (and `onDone` never runs) if there is nothing to print: the new-tab page, or an error or
+   * crash panel in place of the page.
+   */
+  print(onDone: () => void): boolean {
+    if (this.disposed || this.contents.isDestroyed() || this.hidesView) return false
+    if (!isPrintablePage(this.pageUrl())) return false
+    // Released when the dialog closes, and also when the page goes away (navigation, crash,
+    // close), in case Chromium never calls back.
+    let done = false
+    const end = () => {
+      if (done) return
+      done = true
+      if (this.endPrint === end) this.endPrint = null
+      onDone()
+    }
+    this.endPrint = end
+    this.contents.print({}, (success, failureReason) => {
+      if (!success && failureReason !== 'cancelled') {
+        this.options.log.info('printing did not complete', { tabId: this.id, failureReason })
+      }
+      end()
+    })
+    return true
+  }
+
   /** Zooms the page one step, or back to 100%. Chromium keeps zoom per host. */
   zoom(direction: ZoomDirection): void {
     if (this.contents.isDestroyed()) return
@@ -445,6 +544,8 @@ export class Tab {
     this.disposed = true
     // Chromium waits for an answer to every request; no state update after disposal.
     this.settlePermission('dismissed')
+    this.auth.ended()
+    this.endPrint?.()
     this.faviconAbort?.abort()
     if (!this.contents.isDestroyed()) this.contents.close()
   }
@@ -514,20 +615,31 @@ export class Tab {
         this.restoringUrl = null
       }
       this.setBackgroundFor(details.url)
+      this.mainFrameTarget = details.url
       // A prompt belongs to the page that raised it. The error state is kept until another
       // document commits: a navigation that never commits (stopped, 204, download) must not
       // reveal the blank error document with the failed URL's security indicator.
       this.dropExternalRequest()
       this.settlePermission('dismissed')
+      this.auth.navigationStarted()
+    })
+    contents.on('did-redirect-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) this.mainFrameTarget = details.url
     })
     contents.on('did-navigate', (_event, url) => {
       this.documentGeneration += 1
+      this.mainFrameTarget = null
+      this.fileTitle = null
+      this.downloadBudget.pdfViewerShows(null)
+      this.endPrint?.()
       // Find results belong to the document; the bar stays open with its query. Only on
       // commit: a navigation that never commits (204, a download) keeps the page and them.
       this.finder.onNewDocument()
       // The old document can still ask after the navigation started (a timer, pagehide):
       // its prompt must not outlive it.
       this.settlePermission('dismissed')
+      // Ends the old page's prompt; shows the one for this page's 401, if it was challenged.
+      this.auth.committed(url)
       // Electron reports error-page commits through did-fail-provisional-load, not here, so
       // failed loads never reach history. Back, forward and reload commit an entry that
       // already has its title, and send no title update if it does not change.
@@ -563,6 +675,8 @@ export class Tab {
     })
     contents.on('page-title-updated', (_event, title) => {
       const bounded = title.slice(0, MAX_TITLE_LENGTH)
+      // A PDF's file name stays rather than the URL Chromium makes its title from.
+      if (this.fileTitle !== null && committedTitle(bounded, this.contents.getURL()) === '') return
       this.update({ title: bounded })
       // (Electron's explicitSet is false only for titles it makes up for file: URLs, which
       // history never records.) A page clearing its title keeps the known one in history.
@@ -585,6 +699,9 @@ export class Tab {
         // A restore that failed or was stopped is over; what loads next is a new visit.
         this.restoringUrl = null
         this.typedNavigation.failed()
+        // The navigation is over (stopped, failed, or became a download): so is its prompt.
+        this.mainFrameTarget = null
+        this.auth.ended()
         if (errorCode === ERR_ABORTED) return
         // The error document replaces the page: its title must not land on that page's row.
         this.pageTitle = ''
@@ -603,12 +720,51 @@ export class Tab {
         })
       },
     )
+    // The built-in PDF viewer (D-047). Its frame is a child of the main frame for a PDF
+    // document, and also for any page with a PDF <embed> or <object> of its own; the viewer's
+    // child frame holds the PDF itself.
+    contents.on(
+      'did-frame-navigate',
+      (_event, url, _code, _status, isMainFrame, frameProcessId, frameRoutingId) => {
+        if (isMainFrame) return
+        const frame = webFrameMain.fromId(frameProcessId, frameRoutingId)
+        const mainFrameId = this.contents.mainFrame.frameTreeNodeId
+        const pageUrl = this.contents.getURL()
+        // The viewer showing the tab's own document (not an embed): its Download button may
+        // save it even when the page's download budget is spent (input in the viewer's
+        // out-of-process frame never reaches 'input-event').
+        const viewer = frame?.parent
+        if (
+          viewer !== null &&
+          viewer !== undefined &&
+          isPdfViewerUrl(viewer.url) &&
+          viewer.parent?.frameTreeNodeId === mainFrameId &&
+          withoutFragment(url) === withoutFragment(pageUrl)
+        ) {
+          this.downloadBudget.pdfViewerShows(pageUrl)
+          return
+        }
+        if (!isPdfViewerUrl(url) || frame?.parent?.frameTreeNodeId !== mainFrameId) return
+        // A PDF has no title of its own; Chromium shows its URL. Like Chrome, show the file
+        // name (the URL's, not a Content-Disposition name: Electron does not expose it here).
+        // The document's own title, if it has one, wins (a page around a PDF embed).
+        if (committedTitle(this.pageTitle, pageUrl) !== '') return
+        const title = fileNameTitle(pageUrl).slice(0, MAX_TITLE_LENGTH)
+        if (title === '') return
+        this.fileTitle = title
+        this.pageTitle = title
+        this.visits?.title(title)
+        this.update({ title })
+      },
+    )
     contents.on('found-in-page', (_event, result) => {
       this.finder.onResult(result)
     })
     contents.on('render-process-gone', (_event, details) => {
       this.options.log.warn('tab renderer process gone', { tabId: this.id, reason: details.reason })
       this.settlePermission('dismissed')
+      this.auth.ended()
+      this.endPrint?.()
       this.finder.onPageGone()
       this.update({ isCrashed: true, isLoading: false })
     })

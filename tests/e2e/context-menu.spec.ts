@@ -6,6 +6,7 @@ import { expect, test, type ElectronApplication, type Page } from '@playwright/t
 import { FixtureServer } from './support/fixture-server'
 import { activeTabContentsId } from './support/keyboard'
 import { browserUi, createProfileDir, launchApp, type LaunchedApp } from './support/launch'
+import { printCalls, stubPrinting } from './support/print-stub'
 import { runInActiveTab, tabsState } from './support/tabs'
 
 const PNG = Buffer.from(
@@ -348,10 +349,11 @@ test('fields: edit commands follow the edit flags', async () => {
 })
 
 test('the page menu: back, forward, reload, and nothing runs on a page that changed', async () => {
+  await stubPrinting(app)
   await visit('/other')
   await visit('/links')
   const menu = await rightClick('div')
-  expect(ids(menu)).toEqual(['back', 'forward', 'reload', ...INSPECT])
+  expect(ids(menu)).toEqual(['back', 'forward', 'reload', '-', 'print', ...INSPECT])
   expect(menu.map((item) => item.enabled).slice(0, 3)).toEqual([true, false, true])
 
   // The menu was opened on /links; by the time Reload is chosen the tab shows /target.
@@ -359,8 +361,10 @@ test('the page menu: back, forward, reload, and nothing runs on a page that chan
   await visit('/target')
   const before = reloadsOf('/target')
   await choose('reload')
+  await choose('print')
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(reloadsOf('/target')).toBe(before)
+  expect(await printCalls(app)).toEqual([])
 
   // On the page it was opened for, Back works.
   await rightClick('div')

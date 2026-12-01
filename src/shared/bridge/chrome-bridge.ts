@@ -1,6 +1,7 @@
 import type {
   AiSidebarState,
   AppInfo,
+  AuthCredentials,
   Bookmark,
   ContentInsets,
   DownloadSummary,
@@ -90,6 +91,18 @@ export interface ChromeBridge {
   readonly permissions: {
     /** Answers a tab's pending prompt; the answer is remembered for the site. */
     resolveRequest(tabId: TabId, requestId: number, allow: boolean): Promise<void>
+  }
+  /** HTTP and proxy sign-in prompts (D-046). */
+  readonly auth: {
+    /**
+     * Answers a tab's pending sign-in prompt: the credentials go to the waiting request
+     * (never stored by Dainamo); null cancels it.
+     */
+    resolveRequest(
+      tabId: TabId,
+      requestId: number,
+      credentials: AuthCredentials | null,
+    ): Promise<void>
   }
   /** The AI sidebar (D-033): state shared by every window, kept in settings. */
   readonly sidebar: {

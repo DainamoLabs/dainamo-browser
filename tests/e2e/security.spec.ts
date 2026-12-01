@@ -37,6 +37,7 @@ test.describe('browser UI renderer', () => {
       bridgeFrozen: true,
       bridgeKeys: [
         'app',
+        'auth',
         'bookmarks',
         'browser',
         'downloads',
