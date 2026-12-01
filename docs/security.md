@@ -193,9 +193,56 @@ default-src 'none'; sandbox`, `nosniff` and the internal
 
 ### Permissions
 
-Deny by default. Prompted permissions (M9) will be remembered per origin and listed in
-Settings; until then the settings page shows a WIP note and every prompted permission is
-denied.
+Deny by default (D-032; details in architecture.md, "Permissions").
+
+- **Promptable:** geolocation, notifications, camera and microphone. Fullscreen and
+  sanitized clipboard writes are granted; everything else (MIDI, devices, idle detection,
+  …) is denied without a prompt, and `setDevicePermissionHandler` refuses all devices.
+- **Only secure top-level origins** may ask: https, or http on localhost, `*.localhost`,
+  `127.x` and `[::1]`. Internal `dainamo://` pages, the browser UI (its default session
+  denies everything) and webContents that are not tabs get nothing.
+- **Iframe policy:** prompts and decisions are keyed by the top-level origin. A frame on
+  that origin shares its decision; a **cross-origin frame is denied without a prompt**,
+  even with `allow="…"` and even if the top-level site is allowed, so an embed can neither
+  borrow the site's name in the prompt nor its stored answer. The check handler applies
+  the same rule.
+- **The prompt** is drawn by the browser UI above the content area, never over the page,
+  with the origin as plain text. A long host is cut **from the left**, never at its end,
+  so `accounts.google.com.….evil.example` shows `…evil.example` (e2e test with a 200-char
+  host; the external-app prompt does the same). Allow is not focused (a stray Enter grants nothing) and
+  ignores clicks briefly after appearing and after the window regains focus
+  (clickjacking). One prompt per tab: other requests while it shows are denied and not
+  remembered; a navigation starting or committing, a crash or closing the tab dismisses
+  it unanswered, so a prompt raised by a page that is leaving never shows over the next
+  one. An answer names the tab and the request id, so a stale answer cannot grant a newer
+  request, and it is dropped unless the tab still shows the prompt's origin.
+- **Remembered** per origin+permission (allow and block) in `site_permissions`, at most
+  2,000 rows; Settings → Privacy lists and revokes them. **"Clear browsing data" does
+  not clear them** (nor zoom levels); revoking in Settings is the way. The check handler grants only a
+  stored allow, so `navigator.permissions` never reports more than was granted (Electron
+  reports undecided permissions as `denied`).
+- **IPC:** `permissions:resolve-request` is browser UI only; `permissions:list` and
+  `permissions:revoke` (origin re-checked with `isPermissionOrigin`, at most 300
+  characters) are `dainamo://settings` only. Unit and e2e tests cover allowed and refused
+  surfaces; removing the cross-origin frame check fails the policy unit tests and the
+  iframe e2e test.
+- **Not done:** macOS camera/microphone/location usage descriptions (`Info.plist`, M10);
+  the OS may refuse access the user allowed here.
+
+### Keyboard shortcuts
+
+- Browser shortcuts are handled in main from `before-input-event` on the browser UI and
+  every tab (adopted popups included), before the page sees the key. A matching key is
+  consumed with `preventDefault()`, so **a page cannot block or observe a reserved
+  shortcut** (D-030). Reserved: every binding in `src/main/commands/bindings.ts` except
+  Esc (stop), which also reaches the page. Everything else, including Cmd/Ctrl+F, S, P, A,
+  C, V, X, Z, reaches the page, as does every key during an IME composition.
+- Close Tab does not repeat while held, so a held Cmd/Ctrl+W cannot close every tab and
+  then the window.
+- Commands take no input from the page; they act on the window's active tab.
+- Internal pages cannot run commands. The new-tab page's only sidebar channel,
+  `newtab:open-ai-sidebar`, takes no arguments (the typed text is not sent) and only opens
+  the sidebar; `sidebar:*` channels are browser UI only.
 
 ### Downloads
 
@@ -296,9 +343,9 @@ Playwright e2e tests use their own launch flags, and only in tests.
 
 ### Application menu
 
-The application menu is set explicitly. Electron's default menu offers Reload and
-DevTools for the trusted browser UI. Developer tools are available only in unpackaged
-builds.
+The application menu is set explicitly (`src/main/commands/menu.ts`). Electron's default
+menu offers Reload and DevTools for the trusted browser UI. The Develop menu (Reload
+Browser UI, DevTools) exists only in unpackaged builds.
 
 ### Logging URLs
 

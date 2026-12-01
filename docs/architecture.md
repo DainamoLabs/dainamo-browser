@@ -86,7 +86,7 @@ dainamo-browser/
 │   │   ├── navigation/         navigation guards, popups, external protocols, UA
 │   │   ├── protocols/          dainamo:// handler (pages, favicons, wallpaper)
 │   │   ├── ipc/                router, sender policy, per-domain handlers
-│   │   ├── shortcuts/          command registry, accelerators, before-input-event
+│   │   ├── commands/           command registry, key bindings, menu, before-input-event
 │   │   ├── downloads/          download tracking
 │   │   ├── permissions/        permission request/check handlers, prompts
 │   │   ├── services/           history, bookmarks, settings, session, shortcuts, favicons
@@ -126,7 +126,9 @@ Unit tests sit next to the code they cover (`*.test.ts`).
 - **Snapshots:** it publishes immutable `TabState` snapshots (`id, url, title, favicon,
 isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most one
   batch every 16 ms per window.
-  - M3 adds `displayUrl` and an error state; M5 adds `isBookmarked`; M9 adds `muted`.
+  - M3 adds `displayUrl` and an error state; M5 adds `isBookmarked`; M9 adds `zoomPercent`
+    and `permissionRequest` (the pending prompt: id, origin, permissions). Muting is not
+    built.
   - Electron exposes no load-progress event, so the UI shows a spinner, not a progress bar.
 - **Creating tabs:** each `WebContentsView` gets `secureWebPreferences()` with the internal
   preload, in the `persist:browsing` session.
@@ -187,7 +189,7 @@ isLoading, canGoBack, canGoForward, isCrashed, isAudible`), coalesced to at most
 ### Layout
 
 The main process owns the content bounds. The browser UI reports **insets** (top chrome
-height, sidebar width) only when they change. Main computes view bounds from the window's
+height, AI sidebar width) only when they change. Main computes view bounds from the window's
 content size on every `resize`. The view then follows window resizes in the same frame,
 without waiting for a round trip from the renderer.
 
@@ -205,6 +207,8 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   Phase 1. When they arrive they will use a transparent overlay `WebContentsView`.
 - The bookmark editor (M5) is a bar between the toolbar and the content area, like the
   external-app prompt, so the view shrinks rather than covering it (D-020).
+- The permission prompt (M9) is a bar in the same place (see "Permissions"); the AI
+  sidebar (M9) sits to the right of the content area and is part of the right inset.
 
 ### History and bookmarks (M5)
 
@@ -259,10 +263,9 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
     bookmark yet and returns it, and the UI opens the editor bar (name, Remove, Done). The
     name is saved on Done, Enter, or when the tab changes; Escape closes the bar without
     saving the name (the bookmark stays, as in Chrome).
-  - Cmd/Ctrl+D is a `Bookmarks` menu item accelerator (`src/main/app/menu.ts`), so it works
-    while the page has focus. The menu focuses the browser UI and sends
-    `browser:edit-bookmark` with the window's active tab id. M9's command registry will
-    take it over.
+  - Cmd/Ctrl+D is the `bookmark-tab` command (see "Commands and keyboard shortcuts"), so
+    it works while the page has focus. It focuses the browser UI and sends
+    `browser:edit-bookmark` with the window's active tab id.
   - `dainamo://bookmarks` lists every URL bookmark (newest first) with edit (name, URL),
     delete and open. Folders exist in the schema only.
 - **Opening links from internal pages:** history and bookmark rows are buttons, not
@@ -285,8 +288,8 @@ Every section renders main's data; the page sends intents.
     back as an error the page shows, typed external links open their app.
   - The Enter hint reuses `addressHint()` (moved to `src/shared/url/address-text.ts`) with
     the engine from `search:get-engine`, which this page may also call.
-  - _Ask AI_ is not built: Enter shows an inline WIP note. The handler is one function, the
-    seam where M9 opens the AI sidebar.
+  - _Ask AI_: Enter opens the AI sidebar (`newtab:open-ai-sidebar`, no arguments: the
+    typed text is not sent anywhere) and shows a note that asking arrives later (WIP).
   - New tabs still focus the address bar; the page input is reached by click or Tab.
 - **Shortcuts** (`shortcuts` table, `ShortcutService`): at most 24, http(s) only. Input such
   as `github.com` is normalised by `shortcutUrlOf()` (shared with the page's own validation),
@@ -363,7 +366,9 @@ value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value m
   `clearCache()`, `clearCodeCaches()`). Electron cannot clear those by time, so the dialog
   says they are always cleared for all time (its time range applies to history and is
   disabled without it). The browser UI's default session, settings,
-  bookmarks and shortcuts are never touched. Site permissions: a WIP note until M9.
+  bookmarks and shortcuts are never touched. **Site permissions** (M9) lists remembered
+  decisions (origin, permission, Allowed/Blocked) with a remove button each
+  (`permissions:list`, `permissions:revoke`).
 - **Appearance:** Dark; Light is disabled and WIP. **AI:** a placeholder card, no controls.
   **About:** versions from `app:get-info`, the `LICENSE` text bundled at build time
   (`?raw` import), and the project link (opened through `pages:open-url`).
@@ -387,8 +392,8 @@ value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value m
 - **Address-bar hint:** the address bar shows an inline hint of what Enter will do ("Go to
   example.com", "Search DuckDuckGo"), so the heuristic is never applied silently.
 - **New-tab input (M6):** an explicit _Web_ / _Ask AI_ mode; _Web_ input is classified in main
-  exactly like address-bar input (`newtab:navigate`). _Ask AI_ shows a WIP note until M9
-  opens the sidebar from it. See "New-tab page".
+  exactly like address-bar input (`newtab:navigate`). _Ask AI_ opens the AI sidebar. See
+  "New-tab page".
 - **Focus:** activating a new-tab page focuses the address bar (`browser:focus-address-bar`).
   Other tabs focus the page.
 - **Load failures and TLS errors:**
@@ -506,8 +511,8 @@ identify themselves as Electron.
 - **Deleting history** (a row, a range, everything) removes the deleted pages' entries from
   open tabs' back/forward lists (keeping each current entry) and from closed tabs, then
   rewrites the session at once (D-029).
-- **Reopen closed tab** (`History › Reopen Closed Tab`, Cmd/Ctrl+Shift+T as a menu
-  accelerator, so it works while a page has focus): an app-wide stack of the last 25 closed
+- **Reopen closed tab** (`History › Reopen Closed Tab`, Cmd/Ctrl+Shift+T, a command, so
+  it works while a page has focus): an app-wide stack of the last 25 closed
   tabs (`closed-tabs.ts`), in memory only. A tab is reopened in the focused window at its
   old position with its back/forward entries. If its closing closed the window (the last
   tab, D-015), reopening opens a new window with it (macOS; elsewhere the app has quit).
@@ -556,15 +561,84 @@ identify themselves as Electron.
   `History › Show Downloads` (Cmd+Shift+J on macOS, Ctrl+J elsewhere). The UI receives
   only a summary (`downloads:summary-changed`).
 
-### Permissions
+### Permissions (M9)
 
-`setPermissionRequestHandler` and `setPermissionCheckHandler` deny by default.
+`src/main/permissions/`: a pure policy (`permission-policy.ts`) and the Electron glue
+(`permission-handlers.ts`), installed on `persist:browsing`. The browser UI's default
+session denies everything (`security/permissions.ts`). See D-032.
 
-| Category                 | Permissions                           | Behavior                                                |
-| ------------------------ | ------------------------------------- | ------------------------------------------------------- |
-| Granted without a prompt | fullscreen, clipboard-sanitized-write | always allowed                                          |
-| Prompted                 | media, geolocation, notifications     | UI asks the user (Allow / Block, remembered per origin) |
-| Denied                   | everything else                       | rejected in Phase 1                                     |
+| Category                 | Permissions                                               | Behavior                                                   |
+| ------------------------ | --------------------------------------------------------- | ---------------------------------------------------------- |
+| Granted without a prompt | fullscreen, clipboard-sanitized-write                     | always allowed                                             |
+| Prompted                 | geolocation, notifications, media (camera and microphone) | prompt bar; Allow / Block remembered per origin+permission |
+| Denied                   | everything else (MIDI, HID/serial/USB devices, idle, …)   | rejected without a prompt                                  |
+
+- **Who may ask:** only tabs whose top-level page is https, or http on localhost,
+  `*.localhost`, `127.x` or `[::1]` (`isPermissionOrigin`). Internal pages, other schemes
+  and anything that is not a tab are denied. **Iframes:** a frame on the top-level origin
+  shares its decisions; a cross-origin frame is denied without a prompt, even with
+  `allow="geolocation"`, so an embed never borrows the site's name or its stored answer.
+- **Prompting:** the request handler resolves the stored decision (block wins; allow is
+  not asked again) and otherwise calls `Tab.requestPermission(origin, permissions)`. Media
+  maps to `camera` / `microphone` from `mediaTypes`; only the undecided ones are asked.
+  One prompt per tab: an identical request joins it, any other is answered "dismissed"
+  (denied, not stored) while it shows. The start of a main-frame cross-document
+  navigation, its commit (`did-navigate`: the leaving page can still ask in between), a
+  renderer crash or closing the tab dismisses it. The prompt is the tab's
+  `permissionRequest`; the UI answers with `permissions:resolve-request` (tab id + request
+  id, so a stale answer is ignored), and the answer counts only while the tab's committed
+  main frame is still on the prompt's origin.
+- **Prompt bar** (`PermissionPromptBar.tsx`): above the content area (never over the
+  page), the origin as plain text (`OriginText`: the host is cut from the left like the
+  address bar's, so its registrable end stays visible; the external-app prompt uses it
+  too), Block and Allow. Allow is not focused and uses the
+  activation delay (`useActivationDelay`, as the external-app prompt).
+- **Storage:** `site_permissions (origin, permission, decision, updated_at)`, migration 6,
+  through `SitePermissionService` (in memory, written through, at most 2,000 rows, oldest
+  pruned from storage and memory alike). Both answers are remembered; Settings → Privacy lists and revokes them.
+- **Checks:** `setPermissionCheckHandler` agrees with stored decisions: true only for the
+  top-level origin (or its same-origin frames) with a stored allow. Electron's check
+  handler is boolean, so an undecided permission reads as `denied` (not `prompt`) in
+  `navigator.permissions.query` and `Notification.permission`; requests still prompt.
+  Service-worker checks come without a webContents; Electron 45 passes the worker's origin
+  as `embeddingOrigin` (observed), so a worker sees its site's notification grant (e2e).
+  A worker check without one is treated as first-party, for notifications only.
+- **Devices:** `setDevicePermissionHandler` returns false (no WebHID/serial/USB).
+
+### Commands and keyboard shortcuts (M9)
+
+`src/main/commands/` (D-030, D-031):
+
+- **`bindings.ts`:** every `CommandId` with its label, key bindings per platform, whether
+  it repeats while a key is held (zoom, tab cycling, back/forward) and whether it passes
+  through to the page (only Esc / stop). `matchCommand()` matches by key value first, then
+  by physical key (`code`) for layouts where the key value differs (shifted punctuation,
+  AZERTY digits, non-Latin scripts). `acceleratorOf()` turns a binding into an Electron
+  accelerator for the menu.
+- **`command-registry.ts`:** `run(id, { windowId }, source)`. Handlers live in
+  `browser-commands.ts` and act on the window's TabManager (or open a window when there
+  is none, for New Tab). A failing handler is logged.
+- **`keyboard-dispatcher.ts`:** `before-input-event` on every webContents a window owns:
+  the browser UI and every tab view, including adopted popups (TabManager's
+  `onTabContents`). A matching key-down runs the command and calls `preventDefault()`, so
+  the page never sees it and cannot block it; other keys (Cmd/Ctrl+F, S, P, editing keys)
+  reach the page. Esc stops a loading tab without being consumed. Listeners go with the
+  webContents; the browser UI's is detached when the window closes.
+- **`menu.ts`:** the native application menu, built from the same definitions (item id =
+  command id, accelerator from the first binding). On macOS the app menu holds Settings;
+  on Windows/Linux the File menu does. A Develop menu exists in unpackaged builds only.
+- **No double firing:** `preventDefault()` in `before-input-event` also suppresses the
+  menu accelerator for that key press. As a second guard the registry ignores a menu
+  accelerator run of a command that ran from the keyboard within 300 ms.
+- **Zoom** (`tabs/zoom.ts`): Chrome's steps (25 %–500 %), kept by Chromium's host zoom
+  map per **host** (every scheme and port of a host shares it) in the browsing session.
+  Observed: the level survives a restart with the same profile (Electron stores it with
+  the partition). The address bar shows the level when it is not 100 %; clicking it
+  resets. "Clear browsing data" does not reset zoom levels.
+- **IME:** keys pressed during an input-method composition are left to it (Esc cancels the
+  composition, it does not stop the page).
+- **Held keys** repeat only back/forward, tab cycling and zoom; Close Tab never repeats, so
+  holding Cmd/Ctrl+W closes one tab.
 
 ### Window chrome
 
@@ -695,6 +769,7 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host |
   | `session_tabs`                     | per-window ordered tabs: active flag, title, entries (JSON URL + title) and current index (M8)                   |
   | `downloads`                        | download history: URL, file name, stored path, sizes, state, start/end times (indexed) (M8)                      |
+  | `site_permissions`                 | remembered permission answers: origin, permission, allow/block, updated (indexed) (M9)                           |
 
 - **Secrets** (Phase 2 API keys): encrypted with `safeStorage` and stored as ciphertext. On
   Linux, if `safeStorage.getSelectedStorageBackend()` returns `basic_text`, the app refuses
@@ -702,21 +777,30 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
 
 ## AI infrastructure (seams only in Phase 1)
 
-`src/core/ai` defines provider-agnostic types, with no implementations:
+`src/core/ai/types.ts` (M9) defines provider-agnostic types, with no implementations:
 
-- `ModelProvider`: `listModels()`, `capabilities(model)`, and
-  `chat(request, { signal }) → AsyncIterable<ChatEvent>`
-- `ChatEvent`: text deltas, tool calls, usage, errors
-- `ModelCapabilities`: streaming, tools, vision, context window
+- `ModelProvider`: `id`, `displayName`, `location` (local or remote), `listModels()`,
+  `capabilities(model)`, and `chat(request, { signal }) → AsyncIterable<ChatEvent>`
+- `ChatMessage` (system, user, assistant with tool calls, tool results) with content parts;
+  page text enters as an `untrusted-text` part carrying its source, never as instructions
+- `ChatEvent`: text deltas, tool calls, usage, `done` with a reason, errors with a code
+- `ModelCapabilities`: streaming, tools, vision, context window, max output tokens
 
 `AbortSignal` handles cancellation throughout. Providers such as Ollama, llama.cpp,
 LM Studio, OpenAI-compatible endpoints, OpenAI, Anthropic and Gemini will be adapters behind
 this interface. They run in the main process (or a utility process), never in a renderer,
 so API keys never reach a renderer.
 
-The AI sidebar is a React panel in the browser UI with a placeholder state. Its open/closed
-state and width are part of the layout insets, so a real chat view can drop in later
-without restructuring.
+The AI sidebar (M9, `AiSidebar.tsx`) is a panel on the right of the browser UI with
+placeholder content (WIP, no input). It is toggled by the toolbar button, Cmd/Ctrl+Shift+.
+and the new-tab page's Ask AI, and resized by dragging (or the arrow keys on) its left
+edge, between 280 and 560 px and at most half the window (clamped in
+`layout/sidebar-width.ts`, so the drag, the arrow keys and `aria-valuenow` agree; the saved
+width comes back when the window is wide enough again). Its open state and width are
+the settings `aiSidebar.open` and `aiSidebar.width`, global to all windows, served to the
+UI by `sidebar:*` channels; main sends `sidebar:state-changed` when they change. Its width
+is part of the right layout inset, so a real chat view can drop in later without
+restructuring.
 
 ## Browser automation (seams only in Phase 1)
 

@@ -8,7 +8,13 @@ import {
   type WindowOpenHandlerResponse,
 } from 'electron'
 import { NEW_TAB_URL, parseInternalUrl, type InternalHost } from '@shared/internal-url'
-import type { ContentInsets, OpenDisposition, TabId, TabsSnapshot } from '@shared/ipc/contract'
+import type {
+  ContentInsets,
+  OpenDisposition,
+  TabId,
+  TabsSnapshot,
+  ZoomDirection,
+} from '@shared/ipc/contract'
 import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import { classifyInput } from '@shared/url/classify-input'
@@ -57,6 +63,11 @@ export interface TabManagerOptions {
   readonly isBookmarked?: (url: string) => boolean
   /** A tab was closed by the user or its page (not by the window closing): reopen keeps it. */
   readonly onTabClosed?: (closed: ClosedTab) => void
+  /**
+   * Called with every tab's webContents when the tab gets one (new tabs, adopted popups,
+   * restored tabs on activation): the keyboard shortcut dispatcher attaches here.
+   */
+  readonly onTabContents?: (contents: WebContents) => void
   readonly coalesceMs?: number
 }
 
@@ -296,6 +307,39 @@ export class TabManager {
     this.loadedTab(id)?.resolveExternal(requestId, allow)
   }
 
+  resolvePermissionRequest(id: TabId, requestId: number, allow: boolean): void {
+    this.loadedTab(id)?.resolvePermission(requestId, allow)
+  }
+
+  zoom(id: TabId, direction: ZoomDirection): void {
+    this.loadedTab(id)?.zoom(direction)
+  }
+
+  isLoading(id: TabId): boolean {
+    return this.tabs.get(id)?.snapshot().isLoading ?? false
+  }
+
+  /** Activates the tab `delta` places from the active one, wrapping around (Ctrl+Tab). */
+  activateRelative(delta: number): void {
+    if (this.activeId === null || this.order.length < 2) return
+    const index = this.order.indexOf(this.activeId)
+    const length = this.order.length
+    const target = this.order[(((index + delta) % length) + length) % length]
+    if (target !== undefined) this.activate(target)
+  }
+
+  /** Activates the tab at strip position `index` (Cmd/Ctrl+1–8); nothing if there is none. */
+  activateAt(index: number): void {
+    const target = this.order[index]
+    if (target !== undefined) this.activate(target)
+  }
+
+  /** Activates the last tab in the strip (Cmd/Ctrl+9). */
+  activateLast(): void {
+    const target = this.order.at(-1)
+    if (target !== undefined) this.activate(target)
+  }
+
   /** The committed page of a tab, or undefined if the tab does not exist. */
   /** Pages were deleted from browsing history: every tab's back/forward list drops them. */
   forgetHistory(removed: HistoryRemoval): void {
@@ -455,6 +499,7 @@ export class TabManager {
     },
   ): Tab {
     this.options.registry.register(view.webContents, 'tab')
+    this.options.onTabContents?.(view.webContents)
     const tab = new Tab({
       id,
       view,
@@ -526,6 +571,8 @@ export class TabManager {
     this.activeId = id
     this.layout()
     const tab = this.tabs.get(id)
+    // Zoom is per origin: another tab may have changed this one's while it was hidden.
+    if (tab instanceof Tab) tab.refreshZoom()
     if (tab?.wantsAddressBarFocus === true) this.options.focusAddressBar()
     else tab?.focus()
     this.updateWindowTitle()

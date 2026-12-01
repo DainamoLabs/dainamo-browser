@@ -115,6 +115,20 @@ describe('settings events', () => {
     expect(stranger.sent).toEqual([])
   })
 
+  it('sends the AI sidebar state to browser UIs only', async () => {
+    await settings.set('aiSidebar.open', true)
+    await settings.set('aiSidebar.width', 400)
+    expect(ui.sent).toEqual([
+      ['sidebar:state-changed', { open: true, width: 360 }],
+      ['sidebar:state-changed', { open: true, width: 400 }],
+    ])
+    for (const other of [newTab, webPage, stranger]) expect(other.sent).toEqual([])
+    expect(settingsPage.sent.map(([channel]) => channel)).toEqual([
+      'settings:changed',
+      'settings:changed',
+    ])
+  })
+
   it('tells browser UIs only about search engine changes', async () => {
     await settings.set('startup.behavior', 'restore')
     expect(settingsPage.sent).toHaveLength(1)

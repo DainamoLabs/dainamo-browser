@@ -66,6 +66,9 @@ export function registerTabHandlers(
   router.handle('tabs:resolve-external-request', ({ tabId, requestId, allow }, { senderId }) => {
     managerFor(senderId).resolveExternalRequest(tabId, requestId, allow)
   })
+  router.handle('tabs:zoom', ({ tabId, direction }, { senderId }) => {
+    managerFor(senderId).zoom(tabId, direction)
+  })
   router.handle('search:get-engine', () => {
     const { id, name, template } = searchEngine()
     return { id, name, template }

@@ -1,30 +1,41 @@
 import { useEffect } from 'react'
+import { AiSidebar } from './components/AiSidebar'
 import { BookmarkEditorBar } from './components/BookmarkEditorBar'
 import { ContentArea } from './components/ContentArea'
 import { ExternalRequestBar } from './components/ExternalRequestBar'
+import { PermissionPromptBar } from './components/PermissionPromptBar'
 import { TitleBar } from './components/TitleBar'
 import { Toolbar } from './components/Toolbar'
 import { syncDownloads } from './state/downloads'
+import { syncSidebar } from './state/sidebar'
 import { syncTabs } from './state/tabs'
 import { syncWindowState } from './state/window-state'
 
 /**
- * Browser UI shell: title bar (with the tab strip), the navigation toolbar, the bookmark
- * editor and the external-app prompt when open, then the web content area. The content area measures itself,
- * so its reported insets follow whatever sits above it.
+ * Browser UI shell: title bar (with the tab strip) and the navigation toolbar; below them
+ * the tab's bars (bookmark editor, external-app and permission prompts) above the web
+ * content area, and the AI sidebar to the right. The content area measures itself, so its
+ * reported insets follow whatever sits above or beside it.
  */
 export function App() {
   useEffect(() => syncWindowState(), [])
   useEffect(() => syncTabs(), [])
   useEffect(() => syncDownloads(), [])
+  useEffect(() => syncSidebar(), [])
 
   return (
     <div className="flex h-full flex-col">
       <TitleBar />
       <Toolbar />
-      <BookmarkEditorBar />
-      <ExternalRequestBar />
-      <ContentArea />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <BookmarkEditorBar />
+          <ExternalRequestBar />
+          <PermissionPromptBar />
+          <ContentArea />
+        </div>
+        <AiSidebar />
+      </div>
     </div>
   )
 }

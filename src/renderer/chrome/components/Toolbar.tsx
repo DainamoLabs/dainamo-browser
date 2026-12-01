@@ -1,6 +1,9 @@
-import { ArrowLeft, ArrowRight, RotateCw, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, RotateCw, Sparkles, X } from 'lucide-react'
 import type { TabState } from '@shared/ipc/contract'
 import { IconButton } from '../../ui/components/IconButton'
+import { cx } from '../../ui/cx'
+import { bridge } from '../bridge'
+import { setSidebarOpen, useSidebar } from '../state/sidebar'
 import { goBack, goForward, reloadTab, stopTab } from '../state/tab-actions'
 import { selectActiveTab, useTabs } from '../state/tabs'
 import { AddressBar } from './AddressBar'
@@ -9,8 +12,8 @@ import { DownloadsButton } from './DownloadsButton'
 const ICON = { size: 16, strokeWidth: 1.75, 'aria-hidden': true } as const
 
 /**
- * Navigation row under the title bar: back, forward, reload/stop, the address bar and (once
- * there are downloads) the downloads button.
+ * Navigation row under the title bar: back, forward, reload/stop, the address bar, (once
+ * there are downloads) the downloads button, and the AI sidebar toggle.
  */
 export function Toolbar() {
   const tab = useTabs(selectActiveTab)
@@ -46,6 +49,7 @@ export function Toolbar() {
         <AddressBar />
       </div>
       <DownloadsButton />
+      <AiSidebarButton />
     </nav>
   )
 }
@@ -79,6 +83,26 @@ function ReloadButton({ tab }: { readonly tab: TabState | null }) {
       }}
     >
       {isLoading ? <X {...ICON} /> : <RotateCw {...ICON} />}
+    </IconButton>
+  )
+}
+
+/** Opens and closes the AI sidebar (also Cmd/Ctrl+Shift+.). */
+function AiSidebarButton() {
+  const open = useSidebar((state) => state.open)
+  const shortcut = bridge.platform === 'darwin' ? '⌘⇧.' : 'Ctrl+Shift+.'
+  return (
+    <IconButton
+      data-testid="ai-sidebar-toggle"
+      label={open ? 'Close the AI sidebar' : 'Open the AI sidebar'}
+      tooltip={`${open ? 'Close' : 'Open'} the AI sidebar (${shortcut})`}
+      aria-pressed={open}
+      className={cx('ml-0.5', open && 'bg-surface-3 text-accent hover:text-accent')}
+      onClick={() => {
+        setSidebarOpen(!open)
+      }}
+    >
+      <Sparkles {...ICON} />
     </IconButton>
   )
 }

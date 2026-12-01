@@ -14,10 +14,12 @@ import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { internalUrl } from '@shared/internal-url'
 import { resolveSearchEngine } from '@shared/settings/schema'
+import { parsePlatform } from '@shared/platform'
 import { originOf } from '@shared/url-origin'
-import { createBrowserCommands, type WindowContent } from './app/browser-commands'
 import { createContentsRegistry } from './app/contents-registry'
-import { installApplicationMenu } from './app/menu'
+import { createBrowserCommands, type WindowContent } from './commands/browser-commands'
+import { createCommandRegistry } from './commands/command-registry'
+import { installApplicationMenu } from './commands/menu'
 import { installShutdownSequence, onShutdown } from './app/lifecycle'
 import { buildPaths, devServerOrigin } from './app/paths'
 import { browsingSession } from './app/sessions'
@@ -30,8 +32,10 @@ import { registerDownloadHandlers } from './ipc/handlers/downloads'
 import { registerHistoryHandlers } from './ipc/handlers/history'
 import { registerNewTabHandlers } from './ipc/handlers/new-tab'
 import { registerPageHandlers } from './ipc/handlers/pages'
+import { registerPermissionHandlers } from './ipc/handlers/permissions'
 import { registerSettingsHandlers } from './ipc/handlers/settings'
 import { registerShortcutHandlers } from './ipc/handlers/shortcuts'
+import { registerSidebarHandlers } from './ipc/handlers/sidebar'
 import { registerTabHandlers } from './ipc/handlers/tabs'
 import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
@@ -43,7 +47,8 @@ import { registerInternalScheme, serveInternalProtocol } from './protocols/inter
 import { BROWSER_UI_URL } from './protocols/internal-routes'
 import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
-import { applyPermissionPolicy } from './security/permissions'
+import { installWebPermissions } from './permissions/permission-handlers'
+import { denyAllPermissions } from './security/permissions'
 import { createBrowsingDataCleaner } from './services/browsing-data'
 import { createSessionService } from './services/session'
 import { createWallpaperStore } from './services/wallpaper'
@@ -97,8 +102,16 @@ function start(): void {
       })
 
       const securityLog = createLogger('security')
-      applyPermissionPolicy(session.defaultSession, 'browser-ui', securityLog)
-      applyPermissionPolicy(browsingSession(), 'web', securityLog)
+      denyAllPermissions(session.defaultSession, securityLog)
+      // Site permissions are asked in the tab and remembered per origin (D-032).
+      onShutdown(
+        'permissions',
+        installWebPermissions(browsingSession(), {
+          decisions: storage.sitePermissions,
+          tabOf: tabForContents,
+          log: createLogger('permissions'),
+        }),
+      )
       applyUserAgent(browsingSession())
 
       const wallpaper = createWallpaperStore({
@@ -175,6 +188,11 @@ function start(): void {
           tabManagerForContents(contentsId)?.openFromTab(contentsId, url, disposition) ?? false,
       )
       registerShortcutHandlers(router, storage.shortcuts)
+      registerPermissionHandlers(router, {
+        sitePermissions: storage.sitePermissions,
+        managerOf: (uiId) => tabManagers.get(uiId),
+      })
+      registerSidebarHandlers(router, storage.settings)
       registerNewTabHandlers(router, {
         navigateFromTab: (contentsId, input) =>
           tabManagerForContents(contentsId)?.navigateFromTab(contentsId, input) ?? false,
@@ -267,17 +285,28 @@ function start(): void {
         }),
       )
 
-      installApplicationMenu(
-        createBrowserCommands({
+      // Browser commands: the menu and every webContents' keyboard dispatcher (D-030).
+      const commandsLog = createLogger('commands')
+      const commands = createCommandRegistry({
+        platform: parsePlatform(process.platform),
+        log: commandsLog,
+        handlers: createBrowserCommands({
           router,
           tabManagers,
-          log: createLogger('commands'),
+          log: commandsLog,
           closedTabs,
           openWindow: (content) => {
             openWindow(content)
           },
+          toggleAiSidebar: () => {
+            const open = !storage.settings.get('aiSidebar.open')
+            storage.settings.set('aiSidebar.open', open).catch((error: unknown) => {
+              commandsLog.error('could not toggle the AI sidebar', { open, error })
+            })
+          },
         }),
-      )
+      })
+      installApplicationMenu(commands)
       const favicons = createFaviconLoader({
         log: createLogger('favicons'),
         store: storage.favicons,
@@ -296,6 +325,7 @@ function start(): void {
           favicons,
           searchEngine,
           tabManagers,
+          commands,
           history: storage.history,
           bookmarks: storage.bookmarks,
           ...(content !== undefined && { content }),

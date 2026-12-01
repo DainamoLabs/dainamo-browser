@@ -2,9 +2,11 @@ import { app, BrowserWindow, type BrowserWindowConstructorOptions } from 'electr
 import type { Platform } from '@shared/platform'
 import { parsePlatform } from '@shared/platform'
 import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
-import type { WindowContent } from '../app/browser-commands'
 import type { ContentsRegistry } from '../app/contents-registry'
 import { buildPaths } from '../app/paths'
+import type { WindowContent } from '../commands/browser-commands'
+import type { CommandRegistry } from '../commands/command-registry'
+import { attachKeyboardShortcuts } from '../commands/keyboard-dispatcher'
 import { windowStateOf } from '../ipc/handlers/window'
 import type { IpcRouter } from '../ipc/router'
 import type { Logger } from '../logging'
@@ -56,6 +58,8 @@ export interface MainWindowDeps {
   readonly searchEngine: () => SearchEngine
   /** Tab managers by browser UI webContents id, for the tab IPC handlers. */
   readonly tabManagers: Map<number, TabManager>
+  /** Browser commands, run by keyboard shortcuts from the UI and every tab (D-030). */
+  readonly commands: CommandRegistry
   readonly history: VisitRecorder
   readonly bookmarks: Pick<BookmarkService, 'isBookmarked' | 'onChange'>
   /** What the window opens with; a new-tab page by default. */
@@ -77,6 +81,7 @@ export function createMainWindow({
   favicons,
   searchEngine,
   tabManagers,
+  commands,
   history,
   bookmarks,
   content,
@@ -102,6 +107,13 @@ export function createMainWindow({
   })
 
   const uiContentsId = win.webContents.id
+  const windowId = win.id
+  // Shortcuts work whichever webContents has focus: the browser UI or any tab's page.
+  const detachUiShortcuts = attachKeyboardShortcuts(win.webContents, {
+    registry: commands,
+    target: 'browser-ui',
+    windowId: () => windowId,
+  })
   /** The session-relevant state last reported, so other updates schedule no save. */
   let savedSignature = ''
   const tabs = new TabManager({
@@ -129,6 +141,14 @@ export function createMainWindow({
       onTabsChanged?.()
     },
     ...(onTabClosed !== undefined && { onTabClosed }),
+    // Tab webContents (popups and restored tabs included); listeners go with the webContents.
+    onTabContents: (contents) => {
+      attachKeyboardShortcuts(contents, {
+        registry: commands,
+        target: 'tab',
+        windowId: () => windowId,
+      })
+    },
     onEmpty: () => {
       // Closing the last tab closes the window, as in other desktop browsers.
       win.close()
@@ -147,6 +167,7 @@ export function createMainWindow({
     onClosing?.(others.length === 0)
   })
   win.once('closed', () => {
+    detachUiShortcuts()
     stopWatchingBookmarks()
     tabManagers.delete(uiContentsId)
     tabs.dispose()

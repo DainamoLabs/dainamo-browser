@@ -23,6 +23,7 @@ import {
 } from '@shared/url/address-text'
 import { BookmarkStar } from './BookmarkStar'
 import { SecurityIndicator, type AddressSecurity } from './SecurityIndicator'
+import { ZoomIndicator } from './ZoomIndicator'
 
 function focusAndSelect(input: HTMLInputElement | null): void {
   if (input === null) return
@@ -204,6 +205,9 @@ export function AddressBar() {
         >
           {hint}
         </span>
+      )}
+      {!editing && tab !== null && tab.zoomPercent !== 100 && (
+        <ZoomIndicator tabId={tab.id} percent={tab.zoomPercent} />
       )}
       {!editing && <BookmarkStar />}
     </div>

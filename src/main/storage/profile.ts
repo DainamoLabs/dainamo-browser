@@ -3,6 +3,10 @@ import { createBookmarkService, type BookmarkService } from '../services/bookmar
 import { createHistoryService, type HistoryService } from '../services/history'
 import { createSettingsService, type SettingsService } from '../services/settings'
 import { createShortcutService, type ShortcutService } from '../services/shortcuts'
+import {
+  createSitePermissionService,
+  type SitePermissionService,
+} from '../services/site-permissions'
 import type { Logger } from '../logging'
 import { createBookmarkRepository } from './bookmark-repository'
 import { openDatabase } from './database'
@@ -13,6 +17,7 @@ import { MIGRATIONS } from './migrations'
 import { createSessionRepository, type SessionRepository } from './session-repository'
 import { createSettingsRepository } from './settings-repository'
 import { createShortcutRepository } from './shortcut-repository'
+import { createSitePermissionRepository } from './site-permission-repository'
 
 export interface ProfileStorage {
   readonly settings: SettingsService
@@ -22,6 +27,8 @@ export interface ProfileStorage {
   readonly shortcuts: ShortcutService
   readonly session: SessionRepository
   readonly downloads: DownloadRepository
+  /** Remembered answers to site permission prompts (D-032). */
+  readonly sitePermissions: SitePermissionService
   /** Final paths of downloads a crash or forced quit cut off (their partial files remain). */
   readonly interruptedDownloads: readonly string[]
   close(): void
@@ -73,6 +80,10 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
           pruned: recovered.pruned,
         })
       }
+      const sitePermissions = await createSitePermissionService(
+        createSitePermissionRepository(db),
+        log,
+      )
       return {
         settings,
         favicons,
@@ -81,6 +92,7 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
         shortcuts,
         session: createSessionRepository(db, log),
         downloads,
+        sitePermissions,
         interruptedDownloads: recovered.interrupted,
         close: () => {
           if (db.isOpen) db.close()

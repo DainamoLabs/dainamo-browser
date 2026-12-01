@@ -1,11 +1,12 @@
 import type { WebContents, WebContentsView, WindowOpenHandlerResponse } from 'electron'
-import type { TabId, TabState } from '@shared/ipc/contract'
+import type { TabId, TabState, ZoomDirection } from '@shared/ipc/contract'
 import {
   INTERNAL_SCHEME,
   NEW_TAB_URL,
   parseInternalUrl,
   type InternalHost,
 } from '@shared/internal-url'
+import type { SitePermission } from '@shared/permissions'
 import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
 import { originOf } from '@shared/url-origin'
 import { committedTitle } from '@shared/url/web-page-url'
@@ -20,6 +21,7 @@ import {
   type SessionTab,
 } from './session-entries'
 import { VisitTracker, type CommitKind } from './visit-tracker'
+import { nextZoomFactor, zoomPercentOf } from './zoom'
 
 /** Chromium's net error for a navigation superseded by another one; not a real failure. */
 const ERR_ABORTED = -3
@@ -68,6 +70,16 @@ export interface TabOptions {
 const EXTERNAL_COOLDOWN_MS = 3_000
 
 let nextExternalRequestId = 1
+let nextPermissionRequestId = 1
+
+/** How a permission prompt ended: the user's answer, or dropped without one. */
+export type PermissionAnswer = 'allow' | 'block' | 'dismissed'
+
+interface PendingPermission {
+  readonly origin: string
+  readonly permissions: readonly SitePermission[]
+  readonly resolvers: ((answer: PermissionAnswer) => void)[]
+}
 
 type MutableState = Omit<TabState, 'id' | 'isBookmarked'>
 
@@ -91,6 +103,9 @@ export class Tab {
   private externalUrl: string | null = null
   private externalCooldownUntil = 0
   private loggedIgnoredExternal = false
+  /** The prompt behind `state.permissionRequest` and the requests waiting for its answer. */
+  private pendingPermission: PendingPermission | null = null
+  private loggedIgnoredPermission = false
   /** Turns this tab's commits into history visits (none without a recorder). */
   private readonly visits: VisitTracker | undefined
   /** The current document's own title ('' while Chromium only shows its URL). */
@@ -124,6 +139,8 @@ export class Tab {
       isAudible: false,
       error: null,
       externalRequest: null,
+      zoomPercent: 100,
+      permissionRequest: null,
     }
     this.view.setBackgroundColor(WEB_BACKGROUND)
     this.attachListeners()
@@ -288,6 +305,75 @@ export class Tab {
     })
   }
 
+  /**
+   * A page asked for site permissions (D-032); the browser UI shows a prompt bar. Resolves
+   * with the user's answer, or 'dismissed' if the page navigates, crashes or closes first.
+   * One prompt per tab: the same request again joins it, any other is dismissed at once.
+   */
+  requestPermission(
+    origin: string,
+    permissions: readonly SitePermission[],
+  ): Promise<PermissionAnswer> {
+    return new Promise((resolve) => {
+      const pending = this.pendingPermission
+      if (this.disposed || this.contents.isDestroyed()) {
+        resolve('dismissed')
+        return
+      }
+      if (pending !== null) {
+        if (pending.origin === origin && sameMembers(pending.permissions, permissions)) {
+          pending.resolvers.push(resolve)
+          return
+        }
+        // Logged once per prompt so a looping page cannot flood the log.
+        if (!this.loggedIgnoredPermission) {
+          this.loggedIgnoredPermission = true
+          this.options.log.info('dismissed a permission request: a prompt is already shown', {
+            tabId: this.id,
+          })
+        }
+        resolve('dismissed')
+        return
+      }
+      this.loggedIgnoredPermission = false
+      this.pendingPermission = { origin, permissions, resolvers: [resolve] }
+      this.update({
+        permissionRequest: { id: nextPermissionRequestId++, origin, permissions: [...permissions] },
+      })
+    })
+  }
+
+  /**
+   * The user answered the prompt `requestId` (ignored if it is no longer shown). An answer
+   * only counts while the tab still shows a page of the origin that asked; otherwise the
+   * prompt is dismissed unanswered.
+   */
+  resolvePermission(requestId: number, allow: boolean): void {
+    const request = this.state.permissionRequest
+    if (request?.id !== requestId || this.contents.isDestroyed()) return
+    if (originOf(this.contents.mainFrame.url) !== request.origin) {
+      this.options.log.warn('dropped a permission answer: the tab shows another site now', {
+        tabId: this.id,
+      })
+      this.settlePermission('dismissed')
+      return
+    }
+    this.settlePermission(allow ? 'allow' : 'block')
+  }
+
+  /** Zooms the page one step, or back to 100%. Chromium keeps zoom per host. */
+  zoom(direction: ZoomDirection): void {
+    if (this.contents.isDestroyed()) return
+    this.contents.setZoomFactor(nextZoomFactor(this.contents.getZoomFactor(), direction))
+    this.refreshZoom()
+  }
+
+  /** Re-reads the zoom (another tab of the same host may have changed it). */
+  refreshZoom(): void {
+    if (this.contents.isDestroyed()) return
+    this.update({ zoomPercent: zoomPercentOf(this.contents.getZoomFactor()) })
+  }
+
   focus(): void {
     if (!this.contents.isDestroyed()) this.contents.focus()
   }
@@ -296,6 +382,8 @@ export class Tab {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    // Chromium waits for an answer to every request; no state update after disposal.
+    this.settlePermission('dismissed')
     this.faviconAbort?.abort()
     if (!this.contents.isDestroyed()) this.contents.close()
   }
@@ -367,8 +455,12 @@ export class Tab {
       // document commits: a navigation that never commits (stopped, 204, download) must not
       // reveal the blank error document with the failed URL's security indicator.
       this.dropExternalRequest()
+      this.settlePermission('dismissed')
     })
     contents.on('did-navigate', (_event, url) => {
+      // The old document can still ask after the navigation started (a timer, pagehide):
+      // its prompt must not outlive it.
+      this.settlePermission('dismissed')
       // Electron reports error-page commits through did-fail-provisional-load, not here, so
       // failed loads never reach history. Back, forward and reload commit an entry that
       // already has its title, and send no title update if it does not change.
@@ -390,6 +482,8 @@ export class Tab {
         error: null,
         favicon: null,
         title: this.contents.getTitle().slice(0, MAX_TITLE_LENGTH),
+        // Zoom is kept per host, so a new document may have another.
+        zoomPercent: zoomPercentOf(this.contents.getZoomFactor()),
       })
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
@@ -440,6 +534,7 @@ export class Tab {
     )
     contents.on('render-process-gone', (_event, details) => {
       this.options.log.warn('tab renderer process gone', { tabId: this.id, reason: details.reason })
+      this.settlePermission('dismissed')
       this.update({ isCrashed: true, isLoading: false })
     })
   }
@@ -452,6 +547,15 @@ export class Tab {
     this.entry = entry
     if (!sameDocument) return 'document'
     return replaced ? 'replace' : 'push'
+  }
+
+  /** Ends the pending permission prompt, if any, answering every request waiting on it. */
+  private settlePermission(answer: PermissionAnswer): void {
+    const pending = this.pendingPermission
+    if (pending === null) return
+    this.pendingPermission = null
+    this.update({ permissionRequest: null })
+    for (const resolve of pending.resolvers) resolve(answer)
   }
 
   private dropExternalRequest(): void {
@@ -475,6 +579,10 @@ export class Tab {
     // Ignore results for a page the tab has since navigated away from.
     if (request === this.faviconRequest && !abort.signal.aborted) this.update({ favicon: icon })
   }
+}
+
+function sameMembers<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((item) => b.includes(item))
 }
 
 function isAbort(error: unknown): boolean {

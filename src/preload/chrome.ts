@@ -32,6 +32,8 @@ const bridge: ChromeBridge = Object.freeze({
     resolveExternalRequest: (tabId: number, requestId: number, allow: boolean) =>
       invoke('tabs:resolve-external-request', { tabId, requestId, allow }),
     move: (tabId: number, toIndex: number) => invoke('tabs:move', { tabId, toIndex }),
+    zoom: (tabId: number, direction: Parameters<ChromeBridge['tabs']['zoom']>[1]) =>
+      invoke('tabs:zoom', { tabId, direction }),
     onStateChanged: (listener: Parameters<ChromeBridge['tabs']['onStateChanged']>[0]) =>
       subscribe('tabs:state-changed', listener),
   }),
@@ -54,6 +56,17 @@ const bridge: ChromeBridge = Object.freeze({
     bookmarkTab: (tabId: number, url: string) => invoke('bookmarks:bookmark-tab', { tabId, url }),
     rename: (id: number, title: string) => invoke('bookmarks:update', { id, title }),
     remove: (id: number) => invoke('bookmarks:remove', { id }),
+  }),
+  permissions: Object.freeze({
+    resolveRequest: (tabId: number, requestId: number, allow: boolean) =>
+      invoke('permissions:resolve-request', { tabId, requestId, allow }),
+  }),
+  sidebar: Object.freeze({
+    getState: () => invoke('sidebar:get-state'),
+    setOpen: (open: boolean) => invoke('sidebar:set-open', { open }),
+    setWidth: (width: number) => invoke('sidebar:set-width', { width }),
+    onStateChanged: (listener: Parameters<ChromeBridge['sidebar']['onStateChanged']>[0]) =>
+      subscribe('sidebar:state-changed', listener),
   }),
   layout: Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>

@@ -14,7 +14,8 @@ interface NewTabSearchProps {
 
 /**
  * The page's input, with an explicit mode: Web (a URL or a search, classified by main like
- * the address bar, with the same hint) or Ask AI (not built yet; M9 opens the AI sidebar).
+ * the address bar, with the same hint) or Ask AI, which opens the AI sidebar (a WIP
+ * placeholder; the typed question is not sent anywhere).
  */
 export function NewTabSearch({ aiAvailable }: NewTabSearchProps) {
   const [chosenMode, setMode] = useState<InputMode>('web')
@@ -35,11 +36,11 @@ export function NewTabSearch({ aiAvailable }: NewTabSearchProps) {
         : addressHint(text, engine)
 
   const submit = () => {
-    if (text.trim() === '') return
     if (mode === 'ai') {
       submitToAi()
       return
     }
+    if (text.trim() === '') return
     if (bridge === undefined) return
     bridge.newTab.navigate(text).catch((error: unknown) => {
       console.error('[newtab] navigation refused', error)
@@ -47,9 +48,18 @@ export function NewTabSearch({ aiAvailable }: NewTabSearchProps) {
     })
   }
 
-  // The seam for M9: Ask AI will open the AI sidebar with the question.
+  // Opens the sidebar only: nothing the user typed leaves this page until AI exists.
   const submitToAi = () => {
-    setNote('Ask AI is not available yet. AI features arrive in a later version.')
+    if (bridge === undefined) return
+    bridge.newTab.openAiSidebar().then(
+      () => {
+        setNote('Opened the AI sidebar. Asking questions arrives in a later version.')
+      },
+      (error: unknown) => {
+        console.error('[newtab] could not open the AI sidebar', error)
+        setNote('Ask AI is not available yet. AI features arrive in a later version.')
+      },
+    )
   }
 
   const switchMode = (next: InputMode) => {

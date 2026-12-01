@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import { Button } from '../../ui/components/Button'
-import { WipBadge } from '../../ui/components/WipBadge'
 import { bridge } from '../bridge'
 import { ClearBrowsingDataDialog } from './ClearBrowsingDataDialog'
 import { SettingsCard, SettingsSection, StatusLine } from './SettingsControls'
+import { SitePermissionsCard } from './SitePermissionsCard'
 
-/** Clearing browsing data, and (from M9) per-site permission decisions. */
+/** Clearing browsing data, and per-site permission decisions (D-032). */
 export function PrivacySection() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [cleared, setCleared] = useState(false)
@@ -38,17 +38,7 @@ export function PrivacySection() {
           Browsing data cleared.
         </StatusLine>
       )}
-      <SettingsCard
-        title="Site permissions"
-        badge={<WipBadge data-testid="permissions-wip" />}
-        data-testid="site-permissions"
-      >
-        <p className="text-[13px] text-text-muted">
-          Sites cannot use your camera, microphone, location or notifications yet: every request is
-          blocked. Asking you, and remembering your answer for each site, arrives in a later
-          version. Those decisions will be listed here.
-        </p>
-      </SettingsCard>
+      <SitePermissionsCard />
       <ClearBrowsingDataDialog
         open={dialogOpen}
         onCancel={() => {

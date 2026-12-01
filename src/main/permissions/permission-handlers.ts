@@ -1,0 +1,154 @@
+import type { Session } from 'electron'
+import type { PermissionDecision, SitePermission } from '@shared/permissions'
+import { urlForLog, type Logger } from '../logging'
+import type { SitePermissionService } from '../services/site-permissions'
+import type { PermissionAnswer } from '../tabs/tab'
+import { evaluatePermissionCheck, evaluatePermissionRequest } from './permission-policy'
+
+/** A tab that can show a permission prompt (structurally `Tab`). */
+export interface PromptingTab {
+  requestPermission(
+    origin: string,
+    permissions: readonly SitePermission[],
+  ): Promise<PermissionAnswer>
+}
+
+/** The parts of a webContents the handlers read (structurally Electron's `WebContents`). */
+export interface RequestingContents {
+  readonly id: number
+  getURL(): string
+}
+
+export interface PermissionHandlerDeps {
+  readonly decisions: Pick<SitePermissionService, 'decision' | 'remember'>
+  /** The tab whose webContents is `contentsId`; undefined for anything that is not a tab. */
+  readonly tabOf: (contentsId: number) => PromptingTab | undefined
+  readonly log: Logger
+}
+
+export interface RequestDetails {
+  readonly requestingUrl?: string
+  readonly mediaTypes?: readonly string[]
+}
+
+export interface CheckDetails {
+  readonly embeddingOrigin?: string
+  readonly mediaType?: string
+}
+
+/**
+ * The browsing session's permission request and check handlers (D-032). Requests the
+ * policy cannot settle become a prompt in the requesting tab; the user's answer is
+ * remembered for the top-level origin, which checks then report.
+ */
+export function createPermissionHandlers({ decisions, tabOf, log }: PermissionHandlerDeps) {
+  const decisionOf = (origin: string, permission: SitePermission) =>
+    decisions.decision(origin, permission)
+
+  const remember = (
+    origin: string,
+    permissions: readonly SitePermission[],
+    decision: PermissionDecision,
+  ) => {
+    decisions.remember(origin, permissions, decision).catch((error: unknown) => {
+      log.error('a permission decision was not stored', { permissions, decision, error })
+    })
+  }
+
+  return {
+    request(
+      contents: RequestingContents | null,
+      permission: string,
+      callback: (granted: boolean) => void,
+      details: RequestDetails,
+    ): void {
+      const topUrl = contents?.getURL() ?? ''
+      const verdict = evaluatePermissionRequest(
+        {
+          permission,
+          topUrl,
+          requestingUrl: details.requestingUrl ?? '',
+          ...(details.mediaTypes !== undefined && { mediaTypes: details.mediaTypes }),
+        },
+        decisionOf,
+      )
+      if (verdict.kind === 'grant') {
+        callback(true)
+        return
+      }
+      if (verdict.kind === 'deny') {
+        log.info('denied permission request', {
+          permission,
+          reason: verdict.reason,
+          url: urlForLog(details.requestingUrl ?? topUrl),
+        })
+        callback(false)
+        return
+      }
+      const tab = contents === null ? undefined : tabOf(contents.id)
+      if (tab === undefined) {
+        log.info('denied permission request from outside a tab', { permission })
+        callback(false)
+        return
+      }
+      tab.requestPermission(verdict.origin, verdict.permissions).then(
+        (answer) => {
+          if (answer === 'dismissed') {
+            callback(false)
+            return
+          }
+          // The answer covers everything the request needed; remembered allows stay allows.
+          remember(verdict.origin, verdict.permissions, answer)
+          callback(answer === 'allow')
+        },
+        (error: unknown) => {
+          log.error('permission prompt failed', { permission, error })
+          callback(false)
+        },
+      )
+    },
+
+    check(
+      contents: RequestingContents | null,
+      permission: string,
+      requestingOrigin: string,
+      details: CheckDetails,
+    ): boolean {
+      // A check without a webContents comes from a worker. Electron 45 gives service
+      // workers their own origin as `embeddingOrigin` (observed); should a worker check
+      // arrive without one, it is first-party for its own origin, for notifications only,
+      // and the policy still requires a stored allow.
+      const workerTopOrigin = () =>
+        contents === null && permission === 'notifications' ? requestingOrigin : undefined
+      const topOrigin = details.embeddingOrigin ?? contents?.getURL() ?? workerTopOrigin()
+      return evaluatePermissionCheck(
+        {
+          permission,
+          requestingOrigin,
+          topOrigin,
+          ...(details.mediaType !== undefined && { mediaType: details.mediaType }),
+        },
+        decisionOf,
+      )
+    },
+  }
+}
+
+/** Installs the handlers on the tabs' session. Device (HID/USB/serial) access stays denied. */
+export function installWebPermissions(target: Session, deps: PermissionHandlerDeps): () => void {
+  const handlers = createPermissionHandlers(deps)
+  target.setPermissionRequestHandler((contents, permission, callback, details) => {
+    handlers.request(contents, permission, callback, details)
+  })
+  target.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
+    handlers.check(contents, permission, requestingOrigin, details),
+  )
+  target.setDevicePermissionHandler(() => false)
+  return () => {
+    // Back to deny-all while the app shuts down (tabs may still be closing).
+    target.setPermissionRequestHandler((_contents, _permission, callback) => {
+      callback(false)
+    })
+    target.setPermissionCheckHandler(() => false)
+  }
+}

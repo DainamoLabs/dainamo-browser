@@ -132,6 +132,8 @@ describe('sessionSignature', () => {
     isAudible: false,
     error: null,
     externalRequest: null,
+    zoomPercent: 100,
+    permissionRequest: null,
     isBookmarked: false,
   }
   const signature = (changes: Partial<TabState>, activeTabId = 1) =>

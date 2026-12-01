@@ -91,6 +91,8 @@ export class UnloadedTab {
       isBookmarked: this.options.isBookmarked?.(this.url) ?? false,
       error: null,
       externalRequest: null,
+      zoomPercent: 100,
+      permissionRequest: null,
     }
   }
 

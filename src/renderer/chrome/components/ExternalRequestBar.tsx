@@ -5,6 +5,7 @@ import { resolveExternalRequest } from '../state/tab-actions'
 import { selectActiveTab, useTabs } from '../state/tabs'
 import { useWindowState } from '../state/window-state'
 import { externalTargetLabel } from './external-request-text'
+import { OriginText } from './OriginText'
 
 /**
  * Asks before handing a page's mailto:/tel:/app link to the OS. Part of the chrome (above
@@ -30,9 +31,9 @@ export function ExternalRequestBar() {
       className="flex h-10 shrink-0 items-center gap-3 border-b border-border bg-surface-1 px-3"
     >
       <ExternalLink size={16} strokeWidth={1.75} aria-hidden="true" className="text-text-muted" />
-      <p className="min-w-0 flex-1 truncate text-[13px] text-text-muted">
-        <span className="font-medium text-text">{request.origin}</span> wants to open{' '}
-        {externalTargetLabel(request)}
+      <p className="flex min-w-0 flex-1 overflow-hidden text-[13px] whitespace-pre text-text-muted">
+        <OriginText origin={request.origin} testId="external-origin" />
+        <span className="min-w-[8ch] truncate">{` wants to open ${externalTargetLabel(request)}`}</span>
       </p>
       <div className="flex shrink-0 gap-2">
         <Button

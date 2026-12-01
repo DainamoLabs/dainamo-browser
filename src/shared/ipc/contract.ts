@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
-import { SETTING_KEYS, settingsSchema, type SettingKey } from '../settings/schema'
+import {
+  MAX_PERMISSION_ORIGIN_LENGTH,
+  PERMISSION_DECISIONS,
+  SITE_PERMISSIONS,
+} from '../permissions'
+import { AI_SIDEBAR_WIDTH, SETTING_KEYS, settingsSchema, type SettingKey } from '../settings/schema'
 import { MAX_SHORTCUT_TITLE_LENGTH, MAX_SHORTCUT_URL_LENGTH, MAX_SHORTCUTS } from '../shortcuts'
 import type { SurfaceAccess } from './surface'
 
@@ -56,6 +61,19 @@ export const tabStateSchema = z.object({
       appName: z.string().nullable(),
       /** Origin of the page that asked. */
       origin: z.string(),
+    })
+    .nullable(),
+  /** The page's zoom in percent (100 when not zoomed). */
+  zoomPercent: z.number().int().min(1).max(1000),
+  /**
+   * The page asked for site permissions (D-032); the UI asks the user. Only the top-level
+   * origin's own frames can ask, so `origin` is the site the user sees.
+   */
+  permissionRequest: z
+    .object({
+      id: z.number().int().positive(),
+      origin: z.string(),
+      permissions: z.array(z.enum(SITE_PERMISSIONS)).min(1),
     })
     .nullable(),
 })
@@ -206,6 +224,20 @@ export const downloadSummarySchema = z.object({
   started: z.number().int().min(0),
 })
 
+/** A remembered answer to a site permission prompt (Settings → Privacy). */
+export const sitePermissionEntrySchema = z.object({
+  origin: z.string(),
+  permission: z.enum(SITE_PERMISSIONS),
+  decision: z.enum(PERMISSION_DECISIONS),
+  updatedAt: z.number().int(),
+})
+
+/** The AI sidebar's state (shared by every window; persisted in settings). */
+export const aiSidebarStateSchema = z.object({
+  open: z.boolean(),
+  width: z.number().int().min(AI_SIDEBAR_WIDTH.min).max(AI_SIDEBAR_WIDTH.max),
+})
+
 /** Where an internal page opens a link: in its own tab, or a new (background) tab. */
 export const openDispositionSchema = z.enum(['current', 'new-tab', 'background-tab'])
 
@@ -266,6 +298,65 @@ export const invokeContract = {
     }),
     response: noResponse,
     access: { chrome: true },
+  },
+  /** Zooms the tab's page (the zoom indicator's reset; shortcuts are handled in main). */
+  'tabs:zoom': {
+    request: z.strictObject({ tabId: tabIdSchema, direction: z.enum(['in', 'out', 'reset']) }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Answers the tab's pending permission prompt; the answer is remembered for its origin. */
+  'permissions:resolve-request': {
+    request: z.strictObject({
+      tabId: tabIdSchema,
+      requestId: z.number().int().positive(),
+      allow: z.boolean(),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Every remembered site permission decision. */
+  'permissions:list': {
+    request: noRequest,
+    response: z.array(sitePermissionEntrySchema),
+    access: { internal: ['settings'] },
+  },
+  /** Forgets a decision, so the site is asked again next time. */
+  'permissions:revoke': {
+    request: z.strictObject({
+      origin: z.string().min(1).max(MAX_PERMISSION_ORIGIN_LENGTH),
+      permission: z.enum(SITE_PERMISSIONS),
+    }),
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
+  'sidebar:get-state': {
+    request: noRequest,
+    response: aiSidebarStateSchema,
+    access: { chrome: true },
+  },
+  /** The toolbar button and the sidebar's close button. */
+  'sidebar:set-open': {
+    request: z.strictObject({ open: z.boolean() }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Persists the width the user dragged the sidebar to. */
+  'sidebar:set-width': {
+    request: z.strictObject({
+      width: z.number().int().min(AI_SIDEBAR_WIDTH.min).max(AI_SIDEBAR_WIDTH.max),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /**
+   * Ask AI on the new-tab page: opens the AI sidebar. Carries nothing (not the typed text):
+   * the sidebar is a placeholder until AI arrives.
+   */
+  'newtab:open-ai-sidebar': {
+    request: noRequest,
+    response: noResponse,
+    access: { internal: ['newtab'] },
   },
   'search:get-engine': {
     request: noRequest,
@@ -571,6 +662,11 @@ export const eventContract = {
     payload: downloadSummarySchema,
     access: { chrome: true },
   },
+  /** The AI sidebar was opened, closed or resized (from any window, or a shortcut). */
+  'sidebar:state-changed': {
+    payload: aiSidebarStateSchema,
+    access: { chrome: true },
+  },
 } as const satisfies Record<string, EventSpec>
 
 export interface InvokeSpec {
@@ -601,6 +697,9 @@ export type ContentInsets = z.output<typeof contentInsetsSchema>
 export type SearchEngineInfo = z.output<typeof searchEngineInfoSchema>
 export type TabLoadError = NonNullable<TabState['error']>
 export type ExternalRequest = NonNullable<TabState['externalRequest']>
+export type PermissionRequest = NonNullable<TabState['permissionRequest']>
+export type ZoomDirection = InvokeRequest<'tabs:zoom'>['direction']
+export type AiSidebarState = z.output<typeof aiSidebarStateSchema>
 export type HistoryEntry = z.output<typeof historyEntrySchema>
 export type HistoryCursor = z.output<typeof historyCursorSchema>
 export type HistoryPage = z.output<typeof historyPageSchema>

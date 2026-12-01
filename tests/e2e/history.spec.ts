@@ -265,6 +265,7 @@ test('only the history and bookmarks pages can use their APIs; web pages get no 
       'history',
       'newTab',
       'pages',
+      'permissions',
       'search',
       'settings',
       'shortcuts',

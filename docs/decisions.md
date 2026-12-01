@@ -606,3 +606,107 @@ stays in history, so its entries stay too.
 **Consequences:** the downloads list is separate from browsing history: it is cleared from
 `dainamo://downloads` ("Clear list", "Remove from list"), not by Settings → Clear browsing
 data. Internal pages in back/forward lists are kept for partial deletions.
+
+### D-030 — One command registry; shortcuts dispatched from `before-input-event` and reserved (2026-11-30)
+
+**Context:** until M8 shortcuts were menu accelerators. The plan asks for shortcuts that
+work while page content has focus and that a page cannot take over. Menu accelerators
+alone give no single place to decide which keys a page may keep, give each binding to one
+menu item only (no F6 and Cmd+L for the same command), and in development builds the
+Develop menu's Reload (Cmd/Ctrl+R) reloaded the browser UI instead of the tab. In e2e
+tests, keys sent with `webContents.sendInputEvent` never reached menu accelerators.
+
+**Decision:** `src/main/commands/` holds typed command definitions (id, label, bindings
+per platform, repeats, pass-through), a registry that runs them, the native menu built from
+them, and a dispatcher on `before-input-event` of every webContents a window owns: the
+browser UI and every tab view, adopted popups included. A key-down that matches a command
+runs it and is consumed with `preventDefault()`, so the page neither sees nor can block it.
+Only Esc (stop) passes through to the page. Keys that are not bindings (Cmd/Ctrl+F, S, P,
+editing keys) reach the page. The M5–M8 menu items (bookmark, settings, history,
+downloads, reopen closed tab) moved onto the registry.
+
+**No double firing:** Electron documents that `preventDefault()` in `before-input-event`
+also suppresses menu shortcuts; when no webContents of ours has focus the menu accelerator
+runs the command instead. As a belt-and-braces guard, the registry drops a menu-accelerator
+run of a command that ran from the keyboard less than 300 ms earlier. This rests on
+Electron's documented behavior and the registry's unit tests only: e2e keys come from
+`sendInputEvent`, which never reaches menu accelerators, so the e2e "one press, one tab"
+checks cannot catch a menu double-fire.
+
+Keys pressed during an IME composition are left to the input method. Only back/forward,
+tab cycling and zoom repeat while a key is held; Close Tab and everything else run once per
+press (a held Cmd+W must not close every tab and then the window).
+
+**Consequences:** sites lose reserved combinations (for example Google Docs' Cmd+Shift+.
+font size, see D-031). Keys are matched by key value, then physical key, so layouts work
+without per-layout tables. Commands carry no data from the page.
+
+**Rejected:** menu accelerators only (see context); `globalShortcut` (system-wide, steals
+keys from other apps); a key listener in a page preload (web content has no preload).
+
+### D-031 — Shortcut table resolutions (2026-11-30)
+
+**Decision:** the plan table as written, with these resolutions:
+
+- **Toggle AI sidebar = Cmd/Ctrl+Shift+.** (confirmed). It clashes with no Chrome or Safari
+  shortcut and with no macOS system shortcut while a browser window is focused (Finder's
+  "show hidden files" applies only in Finder and file dialogs). Known page conflict: Google
+  Docs uses it to increase font size; Docs users can use Format › Text instead. Matching
+  uses the physical Period key, since Shift+. types `>` on US layouts.
+- **History:** Cmd+Y and Cmd+Shift+H on macOS; **Ctrl+H** on Windows/Linux, not Ctrl+Y,
+  which is redo there (as in Chrome).
+- **Back/forward:** Cmd+[ / Cmd+] are macOS-only; Windows/Linux use Alt+← / Alt+→ (Ctrl+[
+  is not bound).
+- **Extras, as in Chrome:** Cmd+Shift+[ / ] (macOS) and Ctrl+PageUp/PageDown
+  (Windows/Linux) for previous/next tab; Ctrl+F5 and Shift+F5 hard reload; zoom also on
+  Cmd/Ctrl+Shift+=, Cmd/Ctrl+Shift+-, and the numeric keypad's +, - and 0.
+- **Repeat while held:** zoom, tab cycling and back/forward; everything else runs once per
+  press.
+- AltGr arrives as Ctrl+Alt on Windows, so Ctrl shortcuts require Alt to be up.
+
+### D-032 — Permission prompts: promptable set, per-origin memory and the iframe policy (2026-11-30)
+
+**Context:** M1 denied every permission. Sites need location, notifications and media.
+
+**Decision:** geolocation, notifications, camera and microphone are prompted, the rest
+stays denied. Only secure top-level origins (https, http on loopback) may ask. A prompt
+bar per tab, above the content area, shows the origin with Block and Allow (Allow uses the
+activation delay). Both answers are remembered per origin+permission in
+`site_permissions` (migration 6, at most 2,000 rows) and listed with revoke in Settings →
+Privacy. Closing the prompt by navigating is not an answer and is not stored. One prompt
+per tab; other requests while it shows are denied. **Iframes:** decisions belong to the
+top-level origin; same-origin frames share them, cross-origin frames are denied without a
+prompt (Chrome would prompt for the top-level origin when the frame is delegated with
+`allow=`; we choose the narrower rule until there is a reason not to). The check handler
+returns true only for a stored allow, so it agrees with requests.
+
+**Consequences:** Electron's check handler is boolean, so `navigator.permissions.query`
+and `Notification.permission` report `denied` (not `prompt`) before the user has answered;
+pages that check first and only then ask will not ask. Embedded maps or video calls in
+cross-origin iframes cannot use location or media. "Block" is remembered, so a site
+cannot nag; the user unblocks in Settings.
+
+**Hardening (from review):** the prompt shows the origin with the host cut from the left,
+so a long deceptive host keeps its registrable end visible. A prompt is dismissed when a
+main-frame navigation starts and again when it commits (the leaving page can ask in
+between), and an answer only counts while the tab still shows the prompt's origin. Worker
+checks without a webContents are answered for notifications only, from a stored allow.
+Decisions pruned at the 2,000-row cap are dropped from memory too. Clearing browsing data
+does not clear them; Settings → Privacy does.
+
+**Rejected:** one-time ("this time only") answers (more UI than Phase 1 needs); prompting
+for cross-origin frames.
+
+### D-033 — The AI sidebar: a global setting, part of the layout insets (2026-11-30)
+
+**Decision:** the sidebar is a browser UI panel on the right, collapsed by default, with
+placeholder content marked WIP and no input. Its open state and width (280–560 px, at most
+half the window) are settings (`aiSidebar.open`, `aiSidebar.width`) shared by all
+windows, so toggling it in one window toggles it in all. Its width is part of the right
+layout inset, so the tab view shrinks beside it rather than being covered. The new-tab
+page opens it through `newtab:open-ai-sidebar`, which takes no arguments: what the user
+typed stays in the page until a real assistant exists.
+
+**Rejected:** per-window state (multiple windows are not exposed in Phase 1); a sidebar in
+its own `WebContentsView` (not needed until it renders untrusted model output, which can
+then move without changing the insets).

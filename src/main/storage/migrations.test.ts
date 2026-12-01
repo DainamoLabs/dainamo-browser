@@ -68,6 +68,11 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       "INSERT INTO downloads (url, filename, path, total_bytes, received_bytes, state, started_at, ended_at) VALUES ('https://a.example/f.pdf', 'f.pdf', '/tmp/f.pdf', 3, 3, 'completed', 1, 2)",
     ).run()
   },
+  6: (db) => {
+    db.prepare(
+      "INSERT INTO site_permissions VALUES ('https://a.example', 'geolocation', 'allow', 1), ('https://a.example', 'camera', 'block', 2)",
+    ).run()
+  },
 }
 
 describe('migration list', () => {

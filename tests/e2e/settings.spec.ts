@@ -485,7 +485,7 @@ test('clearing browsing data removes history, cookies and site data, and keeps t
   const settings = await openSettings(session)
   await settings.getByTestId('search-engine-google').check()
   await settings.getByTestId('settings-nav-privacy').click()
-  await expect(settings.getByTestId('permissions-wip')).toBeVisible()
+  await expect(settings.getByTestId('site-permissions-empty')).toBeVisible()
   await settings.getByTestId('clear-data-open').click()
   const dialog = settings.getByTestId('clear-data-dialog')
   await expect(dialog).toBeVisible()

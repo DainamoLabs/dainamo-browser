@@ -10,6 +10,7 @@ import type {
   PageSettableSettingKey,
 } from '@shared/ipc/contract'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
+import type { SitePermission } from '@shared/permissions'
 import type { SettingKey, Settings } from '@shared/settings/schema'
 import { invoke, subscribe } from './ipc-client'
 
@@ -72,6 +73,7 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         invoke('newtab:set-preference', { key, value }),
       chooseWallpaper: () => invoke('newtab:choose-wallpaper'),
       removeWallpaper: () => invoke('newtab:remove-wallpaper'),
+      openAiSidebar: () => invoke('newtab:open-ai-sidebar'),
     }),
     shortcuts: Object.freeze({
       list: () => invoke('shortcuts:list'),
@@ -101,6 +103,11 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         }),
       onChanged: (listener: (settings: Settings) => void) =>
         subscribe('settings:changed', listener),
+    }),
+    permissions: Object.freeze({
+      list: () => invoke('permissions:list'),
+      revoke: (origin: string, permission: SitePermission) =>
+        invoke('permissions:revoke', { origin, permission }),
     }),
     downloads: Object.freeze({
       list: () => invoke('downloads:list'),

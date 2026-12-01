@@ -1,4 +1,5 @@
 import type {
+  AiSidebarState,
   AppInfo,
   Bookmark,
   ContentInsets,
@@ -7,6 +8,7 @@ import type {
   TabId,
   TabsSnapshot,
   WindowState,
+  ZoomDirection,
 } from '../ipc/contract'
 import type { Platform } from '../platform'
 
@@ -37,6 +39,8 @@ export interface ChromeBridge {
     /** Answers a tab's pending external-app request. */
     resolveExternalRequest(tabId: TabId, requestId: number, allow: boolean): Promise<void>
     move(tabId: TabId, toIndex: number): Promise<void>
+    /** Zooms the tab's page one step, or back to 100% (the zoom indicator). */
+    zoom(tabId: TabId, direction: ZoomDirection): Promise<void>
     /** Coalesced snapshots of this window's tabs. Returns an unsubscribe function. */
     onStateChanged(listener: (snapshot: TabsSnapshot) => void): () => void
   }
@@ -61,6 +65,20 @@ export interface ChromeBridge {
     ): Promise<{ readonly bookmark: Bookmark; readonly created: boolean }>
     rename(id: number, title: string): Promise<Bookmark>
     remove(id: number): Promise<void>
+  }
+  /** Site permission prompts (D-032). */
+  readonly permissions: {
+    /** Answers a tab's pending prompt; the answer is remembered for the site. */
+    resolveRequest(tabId: TabId, requestId: number, allow: boolean): Promise<void>
+  }
+  /** The AI sidebar (D-033): state shared by every window, kept in settings. */
+  readonly sidebar: {
+    getState(): Promise<AiSidebarState>
+    setOpen(open: boolean): Promise<void>
+    /** Persists a width the user chose (within the schema's bounds). */
+    setWidth(width: number): Promise<void>
+    /** Opened, closed or resized anywhere. Returns an unsubscribe function. */
+    onStateChanged(listener: (state: AiSidebarState) => void): () => void
   }
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */

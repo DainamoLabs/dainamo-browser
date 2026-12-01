@@ -33,6 +33,7 @@ const fakeManager = () => ({
   goForward: vi.fn(),
   stop: vi.fn(),
   resolveExternalRequest: vi.fn(),
+  zoom: vi.fn(),
 })
 
 let listeners: Map<string, Listener>
@@ -76,6 +77,8 @@ describe('navigation IPC handlers', () => {
     await call('tabs:stop', CHROME_ID, { tabId: 2 })
     await call('tabs:reload', CHROME_ID, { tabId: 2, bypassCache: true })
     await call('tabs:resolve-external-request', CHROME_ID, { tabId: 2, requestId: 5, allow: false })
+    await call('tabs:zoom', CHROME_ID, { tabId: 2, direction: 'reset' })
+    expect(manager.zoom).toHaveBeenCalledWith(2, 'reset')
     expect(manager.navigate).toHaveBeenCalledWith(2, 'example.com')
     expect(manager.goBack).toHaveBeenCalledWith(2)
     expect(manager.goForward).toHaveBeenCalledWith(2)
@@ -97,6 +100,8 @@ describe('navigation IPC handlers', () => {
     ['tabs:reload', { tabId: 2, bypassCache: 'yes' }],
     ['tabs:resolve-external-request', { tabId: 2, requestId: 1 }],
     ['tabs:resolve-external-request', { tabId: 2, requestId: 0, allow: true }],
+    ['tabs:zoom', { tabId: 2, direction: 'sideways' }],
+    ['tabs:zoom', { tabId: 2 }],
   ])('rejects malformed %s payloads', async (channel, payload) => {
     await expect(call(channel, CHROME_ID, payload)).resolves.toMatchObject({
       ok: false,
@@ -111,7 +116,12 @@ describe('navigation IPC handlers', () => {
         value: { id: 'duckduckgo', name: 'DuckDuckGo' },
       })
     }
-    for (const channel of ['search:get-engine', 'tabs:navigate', 'tabs:resolve-external-request']) {
+    for (const channel of [
+      'search:get-engine',
+      'tabs:navigate',
+      'tabs:resolve-external-request',
+      'tabs:zoom',
+    ]) {
       await expect(call(channel, SETTINGS_ID)).resolves.toMatchObject({
         ok: false,
         error: { code: 'forbidden' },

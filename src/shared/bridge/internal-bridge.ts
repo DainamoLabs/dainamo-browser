@@ -17,14 +17,15 @@ import type {
   WallpaperOutcome,
 } from '../ipc/contract'
 import type { HistoryClearRange } from '../history'
+import type { SitePermission, SitePermissionEntry } from '../permissions'
 import type { SettingKey, Settings } from '../settings/schema'
 
 /**
  * The API exposed as `window.dainamo` on dainamo:// pages only. Which methods actually work
  * depends on the page: the main process checks the calling page's host for every channel
  * (history only for dainamo://history, bookmarks only for dainamo://bookmarks, new tab and
- * shortcuts only for dainamo://newtab, settings only for dainamo://settings, downloads only
- * for dainamo://downloads).
+ * shortcuts only for dainamo://newtab, settings and site permissions only for
+ * dainamo://settings, downloads only for dainamo://downloads).
  */
 export interface InternalBridge {
   readonly app: {
@@ -71,6 +72,8 @@ export interface InternalBridge {
       readonly preferences: NewTabPreferences
     }>
     removeWallpaper(): Promise<NewTabPreferences>
+    /** Ask AI: opens the AI sidebar (a placeholder until AI arrives). */
+    openAiSidebar(): Promise<void>
   }
   readonly shortcuts: {
     list(): Promise<Shortcut[]>
@@ -96,6 +99,12 @@ export interface InternalBridge {
     clearBrowsingData(request: ClearBrowsingDataRequest): Promise<void>
     /** Settings changed anywhere. Returns an unsubscribe function. */
     onChanged(listener: (settings: Settings) => void): () => void
+  }
+  /** dainamo://settings only: remembered answers to site permission prompts. */
+  readonly permissions: {
+    list(): Promise<SitePermissionEntry[]>
+    /** Forgets a decision; the site is asked again next time. */
+    revoke(origin: string, permission: SitePermission): Promise<void>
   }
   /** dainamo://downloads only. Downloads are named by id; a page never sends a path. */
   readonly downloads: {

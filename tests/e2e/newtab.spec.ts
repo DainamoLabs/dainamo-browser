@@ -157,14 +157,16 @@ test('Web / Ask AI mode, Enter hints, and navigating from the new-tab page', asy
   await input.fill('hello world')
   await expect(hint).toHaveText('Search Fixture')
 
-  // Ask AI is not built: Enter explains that instead of navigating.
+  // Ask AI opens the AI sidebar (a WIP placeholder) instead of navigating.
   await page.getByTestId('newtab-mode-ai').click()
   await expect(page.getByTestId('newtab-search')).toHaveAttribute('data-mode', 'ai')
   await expect(page.getByTestId('newtab-mode-ai')).toHaveAttribute('aria-checked', 'true')
   await expect(hint).toHaveText('Ask Dainamo')
+  await expect(ui.getByTestId('ai-sidebar')).toHaveCount(0)
   await input.press('Enter')
-  await expect(page.getByTestId('newtab-ai-note')).toContainText('not available yet')
+  await expect(page.getByTestId('newtab-ai-note')).toContainText('Opened the AI sidebar')
   await expect(page.getByTestId('newtab-ai-note')).toContainText('WIP')
+  await expect(ui.getByTestId('ai-sidebar')).toBeVisible()
   expect(await activeUrl(ui)).toBe(NEW_TAB)
 
   // Unopenable input is refused by main, and the page says so.

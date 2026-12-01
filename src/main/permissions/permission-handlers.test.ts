@@ -1,0 +1,90 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { PermissionDecision, SitePermission } from '@shared/permissions'
+import { testLogger } from '../storage/testing'
+import type { PermissionAnswer } from '../tabs/tab'
+import { createPermissionHandlers, type PromptingTab } from './permission-handlers'
+
+const SITE = 'https://maps.example'
+const TAB_ID = 5
+
+function setup(answer: PermissionAnswer | Promise<PermissionAnswer> = 'allow') {
+  const stored = new Map<string, PermissionDecision>()
+  const decisions = {
+    decision: (origin: string, permission: SitePermission) => stored.get(`${origin} ${permission}`),
+    remember: vi.fn(
+      (origin: string, permissions: readonly SitePermission[], decision: PermissionDecision) => {
+        for (const permission of permissions) stored.set(`${origin} ${permission}`, decision)
+        return Promise.resolve()
+      },
+    ),
+  }
+  const requestPermission = vi.fn<PromptingTab['requestPermission']>(() => Promise.resolve(answer))
+  const tab: PromptingTab = { requestPermission }
+  const handlers = createPermissionHandlers({
+    decisions,
+    tabOf: (id) => (id === TAB_ID ? tab : undefined),
+    log: testLogger(),
+  })
+  const contents = (id: number, url = `${SITE}/page`) => ({ id, getURL: () => url })
+  const request = (permission: string, id = TAB_ID, details = { requestingUrl: `${SITE}/page` }) =>
+    new Promise<boolean>((resolve) => {
+      handlers.request(contents(id), permission, resolve, details)
+    })
+  const check = (permission: string) =>
+    handlers.check(contents(TAB_ID), permission, `${SITE}/`, { embeddingOrigin: `${SITE}/` })
+  return { handlers, decisions, requestPermission, request, check }
+}
+
+describe('permission handlers', () => {
+  it('asks the tab, remembers Allow, and checks then agree', async () => {
+    const { requestPermission, request, check, decisions } = setup('allow')
+    expect(check('geolocation')).toBe(false)
+    await expect(request('geolocation')).resolves.toBe(true)
+    expect(requestPermission).toHaveBeenCalledWith(SITE, ['geolocation'])
+    expect(decisions.remember).toHaveBeenCalledWith(SITE, ['geolocation'], 'allow')
+    expect(check('geolocation')).toBe(true)
+    // Remembered: no second prompt.
+    await expect(request('geolocation')).resolves.toBe(true)
+    expect(requestPermission).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers checks from workers (no webContents) for notifications only', async () => {
+    const { handlers, request } = setup('allow')
+    const fromWorker = (permission: string) => handlers.check(null, permission, `${SITE}/`, {})
+    expect(fromWorker('notifications')).toBe(false)
+    await request('notifications')
+    await request('geolocation')
+    expect(fromWorker('notifications')).toBe(true)
+    expect(fromWorker('geolocation')).toBe(false)
+    expect(handlers.check(null, 'notifications', 'https://other.example/', {})).toBe(false)
+  })
+
+  it('remembers Block', async () => {
+    const { requestPermission, request, check } = setup('block')
+    await expect(request('notifications')).resolves.toBe(false)
+    expect(check('notifications')).toBe(false)
+    await expect(request('notifications')).resolves.toBe(false)
+    expect(requestPermission).toHaveBeenCalledTimes(1)
+  })
+
+  it('denies a dismissed prompt without remembering anything', async () => {
+    const { request, decisions } = setup('dismissed')
+    await expect(request('geolocation')).resolves.toBe(false)
+    expect(decisions.remember).not.toHaveBeenCalled()
+  })
+
+  it('denies requests from anything that is not a tab, and unpromptable ones, without asking', async () => {
+    const { requestPermission, request } = setup('allow')
+    await expect(request('geolocation', 99)).resolves.toBe(false)
+    await expect(request('midi')).resolves.toBe(false)
+    await expect(
+      request('geolocation', TAB_ID, { requestingUrl: 'https://ads.example/' }),
+    ).resolves.toBe(false)
+    expect(requestPermission).not.toHaveBeenCalled()
+  })
+
+  it('denies when the prompt fails', async () => {
+    const { request } = setup(Promise.reject(new Error('gone')))
+    await expect(request('geolocation')).resolves.toBe(false)
+  })
+})

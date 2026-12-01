@@ -459,7 +459,7 @@ Limitations:
 
 Limitations:
 
-- **Ask AI** only shows a note; M9 opens the AI sidebar from it.
+- **Ask AI** only shows a note; M9 opens the AI sidebar from it (done in M9).
 - **Settings sync between open new-tab pages** happens when a page becomes visible again,
   not live.
 - **Drag to reorder** was exercised with Playwright's `dragTo` in the tab's page; touch and
@@ -560,7 +560,7 @@ Limitations:
 
 - **Startup and download settings** are stored but unused until M8 (labelled WIP).
 - **Cookies, site data and the cache** are always cleared for all time; Electron offers no
-  time range for them. Site permissions are a WIP note until M9.
+  time range for them. Site permissions are a WIP note until M9 (done in M9).
 - **Background new-tab pages** pick up a changed engine or toggles only when they become
   visible again. Removing the wallpaper image sends no event: an open settings page shows
   it gone when it becomes visible again.
@@ -690,6 +690,79 @@ Limitations:
 - **Validate:** e2e tests: shortcuts work while focus is inside page content; sidebar
   toggles and resizes the content view; geolocation prompt allow and block.
 
+**Status: done (2026-11-30).** Verified results:
+
+- `npm run check` passes (979 unit tests in 85 files) and `npm run test:e2e` passes (101
+  tests, 13 of them new for M9), on macOS.
+- **Shortcuts** (`shortcuts.spec.ts`, keys sent with `webContents.sendInputEvent` while a
+  page's text field has focus): new tab (one tab per press, also from the browser UI; these
+  keys never reach menu accelerators, so this does not test menu double-firing),
+  close, reopen closed, focus address bar (⌘L and F6), reload and hard reload (fixture
+  request counts), back/forward (⌘[ / ⌘]), next/previous tab with wrapping (Ctrl+Tab,
+  Ctrl+Shift+Tab, ⌘⌥←), tab 1, 2 and last (⌘9), zoom in (⌘= and ⌘⇧=), out, reset and the
+  address-bar indicator. A page calling `preventDefault` on every Cmd/Ctrl key neither
+  blocked nor saw them; Cmd+F, Cmd+S, Esc and plain letters did reach it. Shortcuts work in
+  a tab opened by `window.open`. Menu items carry the expected accelerators.
+- **Sidebar** (`sidebar.spec.ts`): the toolbar button, the close button and ⌘⇧. from page
+  content toggle it; the tab view's right edge moves by exactly the sidebar width (360 px
+  default; 440 after an 80 px drag; arrow keys step 16 px, clamped at 560); open state and
+  width survive a restart. The new-tab page's Ask AI opens it (`newtab.spec.ts`). The
+  settings page gets `[forbidden]` for `newtab:open-ai-sidebar` and has no sidebar API.
+- **Permissions** (`permissions.spec.ts`, location faked with CDP
+  `Emulation.setGeolocationOverride`): a raw click on Allow right after the prompt appears
+  does nothing; Allow then returns a position and is stored; a reload asks nothing; Block on
+  a second origin (localhost vs 127.0.0.1) gives PERMISSION_DENIED and is remembered;
+  Settings lists both and removing one makes the site ask again. A second request while a
+  prompt shows is denied; navigating drops the prompt without storing anything;
+  notifications get their own prompt and `Notification.permission` becomes `granted`. A
+  cross-origin iframe with `allow="geolocation"`, the new-tab page and the browser UI are
+  denied without a prompt; the new-tab page gets `[forbidden]` for `permissions:*`. A
+  200-character host (`accounts.google.com.….localhost`) is cut from the left in the
+  permission and external-app prompts: its end is visible, its start clipped. A prompt
+  raised by a page after its navigation started disappears when the next page commits. A
+  service worker reads `Notification.permission` as `granted` after Allow (Electron 45
+  passes the worker's origin as `embeddingOrigin`; a manual probe also saw
+  `showNotification` resolve).
+- **Unit tests** cover the bindings on all three platforms (one command per binding,
+  layouts, accelerators), the registry's duplicate guard, the dispatcher (consumed, passed
+  through, auto-repeat, Close Tab not repeating, IME composition), the permission policy
+  and handlers (including worker checks), origin splitting for display, the repository, service and
+  migration 6 (seeded upgrade), memory following storage pruning, zoom steps, sidebar
+  width clamping (bounds and half the window), the new IPC handlers
+  (valid, invalid, other surfaces forbidden), the sidebar event fan-out and `core/ai` types
+  (an echo provider and abort).
+- **Mutation-checked:** removing the dispatcher's `preventDefault` fails 3 dispatcher unit
+  tests and 2 shortcut e2e tests (the page saw the keys); removing the cross-origin frame
+  check fails 2 policy unit tests and the iframe e2e test; granting
+  `newtab:open-ai-sidebar` to settings fails the handler unit test and the sidebar e2e test;
+  a plain (left-to-right) host span fails the long-host e2e test; letting Close Tab repeat
+  fails 4 unit tests; not dismissing the prompt on commit fails the "page is leaving" e2e
+  test. Removing the worker-check fallback fails its unit test but not the service-worker
+  e2e test, since Electron 45 supplies `embeddingOrigin` there.
+- **Downloads:** the M8 download budget (fed by `input-event`) still passes its e2e tests
+  with the new `before-input-event` dispatcher.
+- **Visual check** on macOS: screenshots of the open sidebar with a location prompt (Allow
+  dimmed, then armed) and of the zoom indicator.
+
+Limitations:
+
+- **Real key presses** were not automated: e2e keys come from `sendInputEvent`, which never
+  reaches menu accelerators, so not firing a command twice (menu accelerator plus
+  dispatcher) rests on the registry's unit tests and Electron's documented
+  `preventDefault` behavior only. IME composition handling is unit-tested only.
+- **Zoom** is per host and, observed, survives a restart; "Clear browsing data" does not
+  reset it or site permissions (revoke those in Settings).
+- **Camera and microphone** prompts are unit-tested only (no e2e media device); macOS
+  usage descriptions in `Info.plist` arrive with packaging (M10), so the OS may still deny
+  access the user allowed. Notification display was not checked.
+- **Electron reports undecided permissions as `denied`** (no `prompt` state); pages that
+  query before asking will not ask (D-032). Cross-origin iframes cannot get permissions.
+- **Find in page** (stretch) and tab muting are not built.
+- **The sidebar** is a placeholder (WIP), global to all windows; resizing by mouse was
+  exercised with Playwright's mouse, not by hand.
+- **Windows and Linux are untested**, including their bindings (Alt+←/→, Alt+D, Ctrl+H,
+  Ctrl+PageUp/Down), the File-menu placement of Settings and Quit, and AltGr layouts.
+
 ### M10 — Packaging, tests and docs
 
 - electron-builder config (mac dmg/zip, win nsis, linux AppImage/deb), fuses, `asarUnpack`
@@ -702,23 +775,23 @@ Limitations:
 
 ## Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere)
 
-| Action                              | Shortcut                                           |
-| ----------------------------------- | -------------------------------------------------- |
-| New tab / close tab / reopen closed | ⌘T / ⌘W / ⌘⇧T                                      |
-| Focus address bar                   | ⌘L, F6, Alt+D (Win/Linux)                          |
-| Reload / hard reload / stop         | ⌘R, F5 / ⌘⇧R / Esc                                 |
-| Back / forward                      | ⌘[ / ⌘], Alt+← / Alt+→ (Win/Linux)                 |
-| Next / previous tab                 | Ctrl+Tab / Ctrl+Shift+Tab, ⌘⌥→ / ⌘⌥← (macOS)       |
-| Go to tab 1–8 / last tab            | ⌘1–8 / ⌘9                                          |
-| Bookmark page                       | ⌘D                                                 |
-| History / downloads / settings      | ⌘Y (⌘⇧H on macOS) / ⌘⇧J (Ctrl+J on Win/Linux) / ⌘, |
-| Zoom in / out / reset               | ⌘+ / ⌘- / ⌘0                                       |
-| Toggle AI sidebar                   | ⌘⇧. (to be confirmed for conflicts)                |
+| Action                              | Shortcut                                                             |
+| ----------------------------------- | -------------------------------------------------------------------- |
+| New tab / close tab / reopen closed | ⌘T / ⌘W / ⌘⇧T                                                        |
+| Focus address bar                   | ⌘L, F6, Alt+D (Win/Linux)                                            |
+| Reload / hard reload / stop         | ⌘R, F5 / ⌘⇧R / Esc                                                   |
+| Back / forward                      | ⌘[ / ⌘], Alt+← / Alt+→ (Win/Linux)                                   |
+| Next / previous tab                 | Ctrl+Tab / Ctrl+Shift+Tab, ⌘⌥→ / ⌘⌥← (macOS)                         |
+| Go to tab 1–8 / last tab            | ⌘1–8 / ⌘9                                                            |
+| Bookmark page                       | ⌘D                                                                   |
+| History / downloads / settings      | ⌘Y, ⌘⇧H (macOS), Ctrl+H (Win/Linux) / ⌘⇧J (Ctrl+J on Win/Linux) / ⌘, |
+| Zoom in / out / reset               | ⌘+ / ⌘- / ⌘0                                                         |
+| Toggle AI sidebar                   | ⌘⇧. (confirmed, D-031)                                               |
 
 ## Out of scope for Phase 1 (tracked)
 
 - Address-bar suggestions.
-- Find in page (stretch goal for M9).
+- Find in page (stretch goal for M9; not done).
 - Bookmark folders UI and bookmark import.
 - Multiple windows. The architecture supports them; the UI only opens one.
 - Tab discarding under memory pressure.

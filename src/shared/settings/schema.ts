@@ -24,6 +24,9 @@ const searchEngineSetting = z.discriminatedUnion('kind', [
 
 export type SearchEngineSetting = z.infer<typeof searchEngineSetting>
 
+/** Bounds of the AI sidebar's width in CSS px (the browser UI also keeps the page usable). */
+export const AI_SIDEBAR_WIDTH = { min: 280, max: 560, default: 360 } as const
+
 interface SettingDefinition<T> {
   readonly schema: z.ZodType<T>
   readonly default: T
@@ -51,6 +54,12 @@ export const SETTINGS = {
   'downloads.directory': define(z.string().min(1).max(4096).nullable(), null),
   /** Appearance (M7); only dark is implemented in Phase 1. */
   'appearance.theme': define(z.enum(['dark', 'light']), 'dark'),
+  /** The AI sidebar (M9): shown in every window, collapsed by default; width in CSS px. */
+  'aiSidebar.open': define(z.boolean(), false),
+  'aiSidebar.width': define(
+    z.number().int().min(AI_SIDEBAR_WIDTH.min).max(AI_SIDEBAR_WIDTH.max),
+    AI_SIDEBAR_WIDTH.default,
+  ),
 } as const
 
 export type SettingKey = keyof typeof SETTINGS
