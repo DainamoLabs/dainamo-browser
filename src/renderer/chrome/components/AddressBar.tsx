@@ -38,6 +38,7 @@ import {
   typedAhead,
 } from './address-suggestions'
 import { BookmarkStar } from './BookmarkStar'
+import { PageIconDrag } from './PageIconDrag'
 import { SecurityIndicator, type AddressSecurity } from './SecurityIndicator'
 import { ZoomIndicator } from './ZoomIndicator'
 
@@ -304,7 +305,9 @@ export function AddressBar() {
         'focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15',
       )}
     >
-      <SecurityIndicator security={security} />
+      <PageIconDrag tab={editing ? null : tab}>
+        <SecurityIndicator security={security} />
+      </PageIconDrag>
       <div className="relative flex h-full min-w-0 flex-1 items-center">
         <input
           ref={inputRef}

@@ -138,6 +138,57 @@ describe('bookmark repository', () => {
     await expect(bookmarks.children(bar, 3, 7)).resolves.toEqual([])
   })
 
+  it('pages through subfolders after a position, with whether each has subfolders', async () => {
+    const { bookmarks, bar, other } = setup()
+    // Folders and bookmarks mixed: folder positions are not dense among folders alone.
+    const ids: number[] = []
+    for (let index = 0; index < 6; index += 1) {
+      ids.push((await bookmarks.addFolder({ title: `F${String(index)}`, parentId: bar })).id)
+      await bookmarks.add({ parentId: bar, url: `https://e.example/${String(index)}`, title: '' })
+    }
+    const [f0, , f2] = ids
+    if (f0 === undefined || f2 === undefined) throw new Error('setup failed')
+    await bookmarks.addFolder({ title: 'Inner', parentId: f2 })
+    await bookmarks.add({ parentId: f0, url: 'https://e.example/inner', title: '' })
+
+    const first = await bookmarks.subfolders(bar, 4)
+    expect(first.map(({ node }) => node.title)).toEqual(['F0', 'F1', 'F2', 'F3'])
+    // A bookmark inside does not count: only subfolders do.
+    expect(first.map(({ hasSubfolders }) => hasSubfolders)).toEqual([false, false, true, false])
+    const after = first.at(-1)?.node.position ?? -1
+    expect((await bookmarks.subfolders(bar, 4, after)).map(({ node }) => node.title)).toEqual([
+      'F4',
+      'F5',
+    ])
+    await expect(bookmarks.subfolderCount(bar)).resolves.toBe(6)
+    await expect(bookmarks.subfolderCount(other)).resolves.toBe(0)
+    expect(
+      (await bookmarks.rootFolders()).map(({ node, hasSubfolders }) => [node.root, hasSubfolders]),
+    ).toEqual([
+      ['bar', true],
+      ['other', false],
+    ])
+  })
+
+  it('reads subfolders through the folder index', () => {
+    const { db } = setup()
+    const planOf = (sql: string) =>
+      (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+        .map((row) => row.detail)
+        .join('\n')
+    const page = planOf(
+      `SELECT b.id, EXISTS (SELECT 1 FROM bookmarks AS c WHERE c.parent_id = b.id AND c.url IS NULL)
+       FROM bookmarks AS b WHERE b.parent_id = 1 AND b.url IS NULL AND b.position > 10
+       ORDER BY b.position LIMIT 501`,
+    )
+    expect(page).toMatch(/INDEX bookmarks_folders \(parent_id=\? AND position>\?\)/)
+    expect(page).not.toMatch(/SCAN/)
+    expect(page).not.toMatch(/TEMP B-TREE/)
+    expect(planOf('SELECT count(*) FROM bookmarks WHERE parent_id = 1 AND url IS NULL')).toMatch(
+      /INDEX bookmarks_folders \(parent_id=\?\)/,
+    )
+  })
+
   it('finds bookmarks by exact URL, oldest first', async () => {
     const { bookmarks, bar, other } = setup()
     const first = await bookmarks.add({ url: 'https://a.example/', title: 'First', parentId: bar })

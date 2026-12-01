@@ -1,4 +1,4 @@
-import { BOOKMARK_LIST_PAGE } from '@shared/bookmarks'
+import { BOOKMARK_LIST_PAGE, FOLDER_TREE_PAGE, indexForSlot } from '@shared/bookmarks'
 import type { TabId } from '@shared/ipc/contract'
 import { BarItemGoneError, type BookmarkBar } from '../../bookmarks/bookmark-bar'
 import type { BookmarkTransfer } from '../../bookmarks/bookmark-transfer'
@@ -7,6 +7,7 @@ import {
   BookmarkTreeError,
   InvalidBookmarkUrlError,
   type BookmarkService,
+  type TreeFolder,
 } from '../../services/bookmarks'
 import { NavigationRefused } from '../../tabs/errors'
 import { IpcRejection, type IpcRouter } from '../router'
@@ -33,6 +34,10 @@ export interface BookmarkHandlerDeps {
     | 'move'
     | 'contentsOf'
     | 'childCount'
+    | 'roots'
+    | 'rootFolders'
+    | 'subfolders'
+    | 'subfolderCount'
   >
   readonly tabPage: TabPageLookup
   readonly transfer: BookmarkTransfer
@@ -142,6 +147,82 @@ export function registerBookmarkHandlers(router: IpcRouter, deps: BookmarkHandle
     ),
   )
 
+  /** The node `id`, which was just added or moved. */
+  const nodeOrThrow = async (id: number) => {
+    const node = await bookmarks.node(id)
+    if (node === null) throw new BookmarkNotFoundError(id)
+    return node
+  }
+
+  router.handle('bookmarks:drop', ({ source, parentId, slot }, { senderId, surface }) =>
+    rejectBadRequests(async () => {
+      const parent = await bookmarks.node(parentId)
+      if (parent?.kind !== 'folder') throw new BookmarkNotFoundError(parentId)
+      if (surface.kind === 'chrome') {
+        // The bar takes drops on itself and on the folders it shows (D-075).
+        const { bar: barRoot } = bookmarks.roots
+        if (parent.id !== barRoot && parent.parentId !== barRoot) {
+          throw new IpcRejection('invalid-request', 'drops go onto the bookmarks bar')
+        }
+      } else if (source.kind !== 'bookmark') {
+        throw new IpcRejection('invalid-request', 'only bookmarks can be dropped here')
+      }
+      switch (source.kind) {
+        case 'bookmark': {
+          const node = await nodeOrThrow(source.id)
+          return bookmarks.move(source.id, parentId, indexForSlot(node, parentId, slot))
+        }
+        case 'tab': {
+          // The tab's committed page, read here: the UI only names the tab.
+          const page = tabPage(senderId, source.tabId)
+          if (page === undefined) throw new IpcRejection('invalid-request', 'no such tab')
+          if (page.failed) throw new IpcRejection('invalid-request', 'the page did not load')
+          const added = await bookmarks.addBookmark(parentId, page.url, page.title, slot)
+          return nodeOrThrow(added.id)
+        }
+        case 'link': {
+          // Untrusted (a page's link): web URLs only, the title cleaned (D-058).
+          const added = await bookmarks.addBookmark(parentId, source.url, source.title, slot)
+          return nodeOrThrow(added.id)
+        }
+      }
+    }),
+  )
+
+  const treeFolder = ({ node, hasSubfolders }: TreeFolder) => ({ ...node, hasSubfolders })
+
+  router.handle('bookmarks:list-subfolders', ({ parentId, after }) =>
+    rejectBadRequests(async () => {
+      if (parentId === undefined) {
+        const roots = await bookmarks.rootFolders()
+        return {
+          folders: roots.map(treeFolder),
+          total: roots.length,
+          next: null,
+          restarted: false,
+        }
+      }
+      // Keyset paging on the last folder the page has, at its position now: positions are
+      // dense and shift when folders are added, moved or removed (D-076). If that folder is
+      // gone or elsewhere, the branch starts again.
+      let from: number | undefined
+      let restarted = false
+      if (after !== undefined) {
+        const anchor = await bookmarks.node(after)
+        if (anchor?.kind === 'folder' && anchor.parentId === parentId) from = anchor.position
+        else restarted = true
+      }
+      const [page, total] = await Promise.all([
+        bookmarks.subfolders(parentId, FOLDER_TREE_PAGE + 1, from),
+        bookmarks.subfolderCount(parentId),
+      ])
+      const shown = page.slice(0, FOLDER_TREE_PAGE)
+      const last = shown.at(-1)
+      const next = page.length > FOLDER_TREE_PAGE && last !== undefined ? last.node.id : null
+      return { folders: shown.map(treeFolder), total, next, restarted }
+    }),
+  )
+
   router.handle('bookmarks:import-html', (_request, { senderId }) => transfer.importHtml(senderId))
   router.handle('bookmarks:export-html', (_request, { senderId }) => transfer.exportHtml(senderId))
   router.handle('bookmarks:list-chrome-profiles', () => transfer.listChromeProfiles())
@@ -157,7 +238,7 @@ export function registerBookmarkHandlers(router: IpcRouter, deps: BookmarkHandle
   router.handle('bookmarks:show-bar-overflow', ({ fromIndex, anchor }, { senderId }) =>
     bar.showOverflow(senderId, fromIndex, anchor),
   )
-  router.handle('bookmarks:show-context-menu', ({ id }, { senderId }) =>
-    rejectBadRequests(() => bar.showContextMenu(senderId, id)),
+  router.handle('bookmarks:show-context-menu', ({ id, anchor }, { senderId }) =>
+    rejectBadRequests(() => bar.showContextMenu(senderId, id, anchor)),
   )
 }

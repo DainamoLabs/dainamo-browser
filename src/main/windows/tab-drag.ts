@@ -68,6 +68,11 @@ export interface TabDragController {
   drop(uiId: number): TabDropOutcome
   cancel(uiId: number): void
   /**
+   * Whether the pointer is over `uiId`'s own window now, not another window in front of it
+   * (a tab released over its own bookmarks bar is bookmarked there, D-075).
+   */
+  isOverOwnWindow(uiId: number): boolean
+  /**
    * A window closed, or its browser UI crashed: its layout goes (a reloaded UI reports it
    * again), and a drag from it ends.
    */
@@ -116,6 +121,18 @@ export function stripUnder(
     // The pointer is over this window: it is the target or nothing (windows behind it are
     // hidden by it).
     return inStrip ? { window, x } : null
+  }
+  return null
+}
+
+/** The topmost window under `point` (its content area), among `windows`; minimized ones skipped. */
+export function windowUnder(windows: readonly DragWindow[], point: Point): DragWindow | null {
+  for (const window of windows) {
+    if (window.isMinimized()) continue
+    const content = window.contentBounds()
+    const x = point.x - content.x
+    const y = point.y - content.y
+    if (x >= 0 && y >= 0 && x <= content.width && y <= content.height) return window
   }
   return null
 }
@@ -334,6 +351,10 @@ export function createTabDragController(deps: TabDragDeps): TabDragController {
 
     cancel(uiId) {
       if (session?.source.uiId === uiId) end(session)
+    },
+
+    isOverOwnWindow(uiId) {
+      return windowUnder(deps.windows(), deps.cursor())?.uiId === uiId
     },
 
     windowClosed(uiId) {

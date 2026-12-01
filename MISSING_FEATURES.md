@@ -85,9 +85,18 @@ or smaller.
   Per-tab mute is still not restored; group names have no suggestions, groups cannot be
   saved or named across sessions apart from session restore, and there are no keyboard
   shortcuts for groups.
-- **Bookmarks bar and page polish.** No drag and drop on the bar and no arrow-key
-  navigation between its items (D-054). The bookmarks page pages a folder's rows (500 at a
-  time) but renders the whole folder tree, however many folders there are.
+- **Bookmarks bar and page leftovers.** The bar has drag and drop (reorder, into folders,
+  the page icon, tabs, links) and keyboard navigation, and the page's folder tree is lazy
+  and virtualized (D-075 to D-077). Gaps:
+  - Folders on the bar do not open while dragging over them, so an item can be dropped
+    only into a bar folder, not into one of its subfolders, from the bar.
+  - A tab can be dropped only on its own window's bar; a bar item dragged into another
+    window's bar is added there as a copy, not moved (D-075). While a tab is dragged over
+    its own bar with another window in front, the bar still shows a marker; the release
+    then goes to D7's drop, not the bar.
+  - The "Move to…" dialog still loads every folder at once.
+  - Keyboard navigation inside the native folder menus is the system's own and was not
+    tested; Windows and Linux were not run.
 - **Light theme leftovers.** Light, Dark and Match system ship (D-059). Not verified on
   Windows and Linux (title-bar overlay colors, the system switching appearance). There is
   no option to force a dark (or light) rendering of websites that have no dark mode.

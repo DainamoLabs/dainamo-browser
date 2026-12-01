@@ -208,6 +208,7 @@ export function applicationMenuTemplate(
         item('bookmark-tab'),
         separator,
         item('toggle-bookmarks-bar'),
+        item('focus-bookmarks-bar'),
         item('show-bookmarks'),
       ],
     },

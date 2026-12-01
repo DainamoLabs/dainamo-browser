@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   BOOKMARK_LIST_PAGE,
   BOOKMARK_ROOTS,
+  FOLDER_TREE_PAGE,
   MAX_BAR_ITEMS,
   MAX_BOOKMARK_DEPTH,
   MAX_BOOKMARK_NODES,
@@ -290,6 +291,45 @@ export const bookmarkFolderListingSchema = z.object({
   total: z.number().int().min(0).max(MAX_BOOKMARK_NODES),
 })
 
+/** A folder of the bookmarks page's lazy tree (D-076). */
+export const bookmarkTreeFolderSchema = bookmarkNodeSchema.extend({
+  /** It has subfolders of its own (the tree shows an expander). */
+  hasSubfolders: z.boolean(),
+})
+
+/** A page of a folder's subfolders (or the two roots). */
+export const bookmarkSubfolderPageSchema = z.object({
+  folders: z.array(bookmarkTreeFolderSchema).max(FOLDER_TREE_PAGE),
+  /** How many subfolders the folder has in all. */
+  total: z.number().int().min(0).max(MAX_BOOKMARK_NODES),
+  /**
+   * The id of this page's last folder, to pass as `after` for the next page; null when this was
+   * the last page.
+   */
+  next: rowId.nullable(),
+  /**
+   * The `after` folder is gone or no longer a subfolder of this folder: this is the first page,
+   * and the caller replaces what it loaded (D-076).
+   */
+  restarted: z.boolean(),
+})
+
+/**
+ * What a drag dropped on the bookmarks bar or the bookmarks page carries (D-075): a bookmark or
+ * folder (moved), a tab of the sender's window (its committed page is bookmarked; main reads
+ * the URL and title), or a link dragged from a web page or another app (untrusted: main
+ * accepts http(s) only and cleans the title).
+ */
+export const bookmarkDropSourceSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('bookmark'), id: rowId }),
+  z.strictObject({ kind: z.literal('tab'), tabId: tabIdSchema }),
+  z.strictObject({
+    kind: z.literal('link'),
+    url: z.string().min(1).max(MAX_BOOKMARK_URL_LENGTH),
+    title: z.string().max(MAX_BOOKMARK_TITLE_LENGTH),
+  }),
+])
+
 /** One item of the bookmarks bar (text and a stored icon only). */
 export const bookmarkBarItemSchema = z.object({
   id: rowId,
@@ -303,6 +343,8 @@ export const bookmarkBarItemSchema = z.object({
 /** What the bookmarks bar shows: whether it is on, and the bar root's first items. */
 export const bookmarkBarStateSchema = z.object({
   visible: z.boolean(),
+  /** The bar root's id (drops on the bar go into it, D-075). */
+  rootId: rowId,
   items: z.array(bookmarkBarItemSchema).max(MAX_BAR_ITEMS),
   /** Items in the bar root (more than `items` when some are only in the "»" menu). */
   total: z.number().int().min(0),
@@ -714,6 +756,15 @@ export const invokeContract = {
   },
   /** Esc, or the pointer was lost: the detached drag ends without moving anything. */
   'tabs:drag-cancel': { request: noRequest, response: noResponse, access: { chrome: true } },
+  /**
+   * Whether the pointer is over the sender's own window, not one in front of it: a tab
+   * released over the window's bookmarks bar is bookmarked only then (D-075).
+   */
+  'tabs:drag-over-own-window': {
+    request: noRequest,
+    response: z.boolean(),
+    access: { chrome: true },
+  },
   /** The tab's speaker button. */
   'tabs:set-muted': {
     request: z.strictObject({ tabId: tabIdSchema, muted: z.boolean() }),
@@ -877,6 +928,35 @@ export const invokeContract = {
     access: { chrome: true, internal: ['bookmarks'] },
   },
   /**
+   * A drop on the bookmarks bar or the bookmarks page (D-075): `source` goes into folder
+   * `parentId` at `slot`, the gap it was dropped in counted before the move (past the end: the
+   * end). A bookmark or folder moves (refused for roots, cycles and moves past the depth
+   * limit); a tab or link is bookmarked there. From the browser UI the folder must be the bar
+   * or a folder on it; the bookmarks page moves bookmarks only. Answers the moved or new node.
+   */
+  'bookmarks:drop': {
+    request: z.strictObject({
+      source: bookmarkDropSourceSchema,
+      parentId: rowId,
+      slot: folderIndex,
+    }),
+    response: bookmarkNodeSchema,
+    access: { chrome: true, internal: ['bookmarks'] },
+  },
+  /**
+   * A page of a folder's subfolders, each saying whether it has subfolders (the bookmarks page's
+   * lazy tree, D-076). Without `parentId`: the two roots. `after`: the id of the last folder
+   * loaded (the `next` of the last page); the page continues after where that folder is now.
+   */
+  'bookmarks:list-subfolders': {
+    request: z.strictObject({
+      parentId: rowId.optional(),
+      after: rowId.optional(),
+    }),
+    response: bookmarkSubfolderPageSchema,
+    access: { internal: ['bookmarks'] },
+  },
+  /**
    * Imports a Netscape bookmark HTML file the user picks in a native dialog opened by main
    * (the page never names a path) into a new folder on the bookmarks bar (D-056).
    */
@@ -933,9 +1013,12 @@ export const invokeContract = {
     response: noResponse,
     access: { chrome: true },
   },
-  /** A bar item's right-click menu (open, edit, delete); main runs its items. */
+  /**
+   * A bar item's right-click menu (open, edit, delete); main runs its items. `anchor` (from the
+   * keyboard: Shift+F10 or the context-menu key) puts it below the item instead of the pointer.
+   */
   'bookmarks:show-context-menu': {
-    request: z.strictObject({ id: rowId }),
+    request: z.strictObject({ id: rowId, anchor: menuAnchor.optional() }),
     response: noResponse,
     access: { chrome: true },
   },
@@ -1241,6 +1324,11 @@ export const eventContract = {
     payload: z.strictObject({}),
     access: { chrome: true },
   },
+  /** Focus the bookmarks bar's first item (the focus-bookmarks-bar command, D-077). */
+  'browser:focus-bookmarks-bar': {
+    payload: z.strictObject({}),
+    access: { chrome: true },
+  },
   /** Focus and select the find bar's input of `tabId` (Cmd/Ctrl+F opened or re-focused it). */
   'browser:focus-find-bar': {
     payload: z.strictObject({ tabId: tabIdSchema }),
@@ -1362,6 +1450,9 @@ export type Bookmark = z.output<typeof bookmarkSchema>
 export type BookmarkNode = z.output<typeof bookmarkNodeSchema>
 export type BookmarkFolderListing = z.output<typeof bookmarkFolderListingSchema>
 export type BookmarkBarItem = z.output<typeof bookmarkBarItemSchema>
+export type BookmarkTreeFolder = z.output<typeof bookmarkTreeFolderSchema>
+export type BookmarkSubfolderPage = z.output<typeof bookmarkSubfolderPageSchema>
+export type BookmarkDropSource = z.output<typeof bookmarkDropSourceSchema>
 export type BookmarkBarState = z.output<typeof bookmarkBarStateSchema>
 export type BookmarkImportOutcome = z.output<typeof bookmarkImportOutcomeSchema>
 export type BookmarkExportOutcome = InvokeResponse<'bookmarks:export-html'>

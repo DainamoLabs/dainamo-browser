@@ -5,6 +5,7 @@ import type {
   BookmarkFolderListing,
   BookmarkImportOutcome,
   BookmarkNode,
+  BookmarkSubfolderPage,
   ChromeProfileInfo,
   ClearBrowsingDataRequest,
   DefaultBrowserStatus,
@@ -69,6 +70,16 @@ export interface InternalBridge {
     createFolder(parentId: number, title: string, index?: number): Promise<BookmarkNode>
     add(parentId: number, url: string, title: string, index?: number): Promise<Bookmark>
     move(id: number, parentId: number, index: number): Promise<BookmarkNode>
+    /**
+     * Drag and drop (D-075): moves bookmark or folder `id` into `parentId` at `slot`, the gap
+     * it was dropped in counted before the move.
+     */
+    drop(id: number, parentId: number, slot: number): Promise<BookmarkNode>
+    /**
+     * A page of a folder's subfolders for the lazy tree (D-076); without `parentId`, the two
+     * roots. `after`: the previous page's `next`.
+     */
+    listSubfolders(parentId?: number, after?: number): Promise<BookmarkSubfolderPage>
     /** Main asks for the file in a native dialog. */
     importHtml(): Promise<BookmarkImportOutcome>
     /** Main asks where to save in a native dialog. */

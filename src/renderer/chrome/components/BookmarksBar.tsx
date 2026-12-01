@@ -1,10 +1,35 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import type { MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { DragEvent, KeyboardEvent, MouseEvent } from 'react'
 import { ChevronsRight, Folder, Globe } from 'lucide-react'
-import type { BookmarkBarItem, OpenDisposition } from '@shared/ipc/contract'
+import type { BookmarkBarItem, BookmarkDropSource, OpenDisposition } from '@shared/ipc/contract'
 import { cx } from '../../ui/cx'
 import { bridge } from '../bridge'
+import {
+  currentInternalDrag,
+  dropOnBar,
+  endInternalDrag,
+  registerBarHitTest,
+  startInternalDrag,
+  useTabBarDrop,
+} from '../state/bar-drop'
 import { useBookmarksBar } from '../state/bookmarks-bar'
+import {
+  barDropAt,
+  barKeyAction,
+  droppedLinkText,
+  droppedLinkTitle,
+  droppedLinkUrl,
+  isNoOpSlot,
+  type BarDropTarget,
+  type BarItemBox,
+  type BarStop,
+} from './bar-drop'
+
+/** The bar's tab stop: an item by id, or "»"; `index` is where it was, for when it goes. */
+interface RovingStop {
+  readonly key: number | 'overflow' | null
+  readonly index: number
+}
 
 /** Room kept for the "»" button when items overflow, in CSS px. */
 const OVERFLOW_BUTTON_WIDTH = 32
@@ -28,23 +53,80 @@ function dispositionOf(event: MouseEvent): OpenDisposition {
   return 'current'
 }
 
+/** A link dropped from a web page or another app: untrusted, checked again by main. */
+function droppedLink(data: DataTransfer): BookmarkDropSource | null {
+  const url = droppedLinkUrl(data.getData('text/uri-list'))
+  if (url === null) return null
+  return { kind: 'link', url, title: droppedLinkTitle(droppedLinkText(data.getData('text/html'))) }
+}
+
+/**
+ * Where a drop at client `x` lands among the first `fitting` items of the bar's `list`, with
+ * the marker's x relative to the list (where it is drawn).
+ */
+function dropTargetAt(
+  list: HTMLElement | null,
+  fitting: number,
+  x: number,
+  draggedId: number | null,
+): BarDropTarget {
+  if (list === null) return { kind: 'slot', slot: 0, markerX: 0 }
+  const origin = list.getBoundingClientRect().left
+  const boxes: BarItemBox[] = Array.from(list.querySelectorAll<HTMLElement>('[data-bar-item]'))
+    .slice(0, fitting)
+    .map((element) => {
+      const rect = element.getBoundingClientRect()
+      return {
+        id: Number(element.dataset.bookmarkId),
+        kind: element.dataset.kind === 'folder' ? 'folder' : 'url',
+        left: rect.left - origin,
+        width: rect.width,
+      }
+    })
+  return barDropAt(boxes, x - origin, 0, draggedId)
+}
+
 /**
  * The bookmarks bar (D-054): the bar root's items under the toolbar, shown when the
  * `bookmarksBar.visible` setting is on (Cmd/Ctrl+Shift+B). Bookmarks open through main by id;
  * folders and the items that do not fit ("»") open native menus, which can draw over the
  * page. The content area below shrinks, so the page view's bounds follow the bar.
+ *
+ * Drag and drop (D-075): items are reordered by dragging and go into a folder dropped on its
+ * middle; the address bar's page icon, a tab dragged out of the strip and links dragged from
+ * pages are bookmarked where they are dropped. A marker shows the drop; Esc cancels. Main
+ * owns the tree: the bar only sends the intent.
+ *
+ * Keyboard (D-077): an ARIA toolbar with one tab stop. Left/Right/Home/End move between the
+ * items, Enter or Space opens, Down opens a folder's menu, Shift+F10 or the context-menu key
+ * the item's menu. Cmd+Option+Shift+B (macOS) or Alt+Shift+B focuses it.
  */
 export function BookmarksBar() {
-  const { visible, items, total } = useBookmarksBar()
+  const { visible, rootId, items, total } = useBookmarksBar()
+  const toolbarRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const [fitting, setFitting] = useState(items.length)
+  /** `fitting` for event handlers that outlive a render (the strip's hit test). */
+  const fittingRef = useRef(items.length)
+  const [roving, setRoving] = useState<RovingStop>({ key: null, index: 0 })
+  /**
+   * The focus is (or just was) in the bar: true from a focus in it until it moves elsewhere.
+   * A focused item that is deleted takes the focus with it; its neighbour gets it back.
+   */
+  const focusedWithin = useRef(false)
+  /** The items as last drawn: where a deleted item was. */
+  const previousItems = useRef(items)
+  /** An HTML drag over the bar (an item, the page icon or a link). */
+  const [drop, setDrop] = useState<BarDropTarget | null>(null)
+  /** A tab dragged out of the strip (pointer events, D-065). */
+  const tabDrop = useTabBarDrop((state) => state.target)
 
   // How many items fit before the "»" button (re-measured on resize and changes).
   useLayoutEffect(() => {
     const list = listRef.current
     if (!visible || list === null) return
     const measure = () => {
-      const buttons = Array.from(list.children) as HTMLElement[]
+      const buttons = Array.from(list.querySelectorAll<HTMLElement>('[data-bar-item]'))
       const available = list.clientWidth
       const right = (index: number) => {
         const element = buttons[index]
@@ -58,6 +140,7 @@ export function BookmarksBar() {
           count += 1
         }
       }
+      fittingRef.current = count
       setFitting(count)
     }
     measure()
@@ -68,37 +151,221 @@ export function BookmarksBar() {
     }
   }, [visible, items, total])
 
+  // Tabs dragged out of the strip ask the bar where they would land.
+  useEffect(() => {
+    if (!visible || rootId === 0) return
+    return registerBarHitTest((x, y) => {
+      const rect = toolbarRef.current?.getBoundingClientRect()
+      if (rect === undefined) return null
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null
+      return dropTargetAt(listRef.current, fittingRef.current, x, null)
+    })
+  }, [visible, rootId])
+
+  // A drag that ends anywhere (dropped elsewhere, Esc) leaves no marker behind, and is
+  // forgotten (after the bar's own drop handler, which runs first).
+  useEffect(() => {
+    const clear = () => {
+      setDrop(null)
+      endInternalDrag()
+    }
+    window.addEventListener('dragend', clear)
+    window.addEventListener('drop', clear)
+    return () => {
+      window.removeEventListener('dragend', clear)
+      window.removeEventListener('drop', clear)
+    }
+  }, [])
+
+  /** The bar's focus stops in order: the shown items, then "»". */
+  const stops = (): HTMLElement[] =>
+    Array.from(toolbarRef.current?.querySelectorAll<HTMLElement>('[data-bar-stop]') ?? [])
+
+  const focusStop = (index: number) => {
+    const all = stops()
+    const at = Math.min(index, all.length - 1)
+    all[at]?.focus()
+  }
+
+  // The focused item was deleted (or moved off the bar): its neighbour takes the focus.
+  useLayoutEffect(() => {
+    const before = previousItems.current
+    previousItems.current = items
+    const { key } = roving
+    if (typeof key !== 'number' || items.some((item) => item.id === key)) return
+    const active = document.activeElement
+    if (!focusedWithin.current || (active !== null && active !== document.body)) return
+    const was = before.findIndex((item) => item.id === key)
+    const all = stops()
+    all[Math.min(was === -1 ? roving.index : was, all.length - 1)]?.focus()
+  }, [items, roving])
+
+  // The focus-bookmarks-bar command: the bar's tab stop (the item that last had the focus).
+  useEffect(
+    () =>
+      bridge.browser.onFocusBookmarksBar(() => {
+        toolbarRef.current?.querySelector<HTMLElement>('[data-bar-stop][tabindex="0"]')?.focus()
+      }),
+    [],
+  )
+
   if (!visible) return null
 
+  const shown = Math.min(fitting, items.length)
   const overflow = fitting < total
+  const stopCount = shown + (overflow ? 1 : 0)
+  // The tab stop follows its item when items are added, moved or removed before it.
+  const keyIndex =
+    roving.key === 'overflow'
+      ? overflow
+        ? shown
+        : -1
+      : items.slice(0, shown).findIndex((item) => item.id === roving.key)
+  const rovingIndex =
+    keyIndex !== -1 ? keyIndex : Math.min(roving.index, Math.max(0, stopCount - 1))
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const all = stops()
+    const element = event.target as HTMLElement
+    const index = all.indexOf(element)
+    if (index === -1) return
+    const stop: BarStop =
+      element.dataset.barStop === 'folder' || element.dataset.barStop === 'overflow'
+        ? element.dataset.barStop
+        : 'url'
+    const action = barKeyAction(event, index, all.length, stop)
+    if (action === null) return
+    event.preventDefault()
+    switch (action.kind) {
+      case 'focus':
+        focusStop(action.index)
+        break
+      case 'menu':
+        // The folder's or "»"'s own click opens its native menu below it.
+        element.click()
+        break
+      case 'context-menu': {
+        const id = Number(element.dataset.bookmarkId)
+        bridge.bookmarks
+          .showContextMenu(id, anchorBelow(element))
+          .catch(report('show bookmark menu', id))
+        break
+      }
+    }
+  }
+
+  /** How the bar would take this drag, if at all (copy: a new bookmark). */
+  const effectOf = (event: DragEvent): 'move' | 'copy' | null => {
+    if (rootId === 0) return null
+    const internal = currentInternalDrag(event.dataTransfer.types)
+    if (internal !== null) return internal.kind === 'bookmark' ? 'move' : 'copy'
+    return event.dataTransfer.types.includes('text/uri-list') ? 'copy' : null
+  }
+  const draggedId = (event: DragEvent) => {
+    const internal = currentInternalDrag(event.dataTransfer.types)
+    return internal?.kind === 'bookmark' ? internal.id : null
+  }
+
+  const marker = drop ?? tabDrop
+  const targetAt = (x: number, draggedId: number | null) =>
+    dropTargetAt(listRef.current, fitting, x, draggedId)
 
   return (
     <div
+      ref={toolbarRef}
       role="toolbar"
       aria-label="Bookmarks bar"
       data-testid="bookmarks-bar"
+      data-drop={marker === null ? undefined : marker.kind}
       className="flex h-8 shrink-0 items-center gap-1 border-b border-border bg-surface-1 px-2"
+      onKeyDown={onKeyDown}
+      onFocus={() => {
+        focusedWithin.current = true
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget
+        if (next instanceof Node && toolbarRef.current?.contains(next) === true) return
+        const left = event.target
+        // A focused item removed from the page blurs too: then the focus is still "ours".
+        queueMicrotask(() => {
+          if (left.isConnected) focusedWithin.current = false
+        })
+      }}
+      onDragOver={(event) => {
+        const effect = effectOf(event)
+        if (effect === null) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = effect
+        setDrop(targetAt(event.clientX, draggedId(event)))
+      }}
+      onDragLeave={(event) => {
+        const next = event.relatedTarget
+        if (!(next instanceof Node) || toolbarRef.current?.contains(next) !== true) setDrop(null)
+      }}
+      onDrop={(event) => {
+        setDrop(null)
+        if (effectOf(event) === null) return
+        event.preventDefault()
+        const internal = currentInternalDrag(event.dataTransfer.types)
+        const target = targetAt(event.clientX, draggedId(event))
+        // Dropped: the drag is over even if its source never hears `dragend`.
+        endInternalDrag()
+        let source: BookmarkDropSource | null
+        if (internal?.kind === 'bookmark') {
+          if (target.kind === 'slot' && isNoOpSlot(internal.fromIndex, target.slot)) return
+          source = { kind: 'bookmark', id: internal.id }
+        } else if (internal?.kind === 'tab') {
+          source = { kind: 'tab', tabId: internal.tabId }
+        } else {
+          source = droppedLink(event.dataTransfer)
+        }
+        if (source !== null) dropOnBar(source, target, rootId)
+      }}
     >
       <div
         ref={listRef}
         className="relative flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden"
       >
         {items.map((item, index) => (
-          <BarItem key={item.id} item={item} hidden={index >= fitting} />
+          <BarItem
+            key={item.id}
+            item={item}
+            index={index}
+            hidden={index >= fitting}
+            tabbable={index === rovingIndex}
+            dropInto={marker?.kind === 'into' && marker.folderId === item.id}
+            onFocusStop={() => {
+              setRoving({ key: item.id, index })
+            }}
+          />
         ))}
         {items.length === 0 && (
           <span className="truncate px-1 text-[12px] text-text-subtle">
             Bookmarks you add to the bookmarks bar appear here.
           </span>
         )}
+        {marker?.kind === 'slot' && (
+          <span
+            aria-hidden
+            data-testid="bookmarks-bar-drop-marker"
+            className="pointer-events-none absolute top-1/2 z-10 h-[18px] w-[2px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent"
+            style={{ left: Math.max(1, marker.markerX) }}
+          />
+        )}
       </div>
       {overflow && (
         <button
           type="button"
           aria-label="More bookmarks"
+          aria-haspopup="menu"
           title="More bookmarks"
           data-testid="bookmarks-bar-overflow"
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-3 hover:text-text"
+          data-bar-stop="overflow"
+          tabIndex={rovingIndex === shown ? 0 : -1}
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-3 hover:text-text focus-visible:-outline-offset-2"
+          onFocus={() => {
+            setRoving({ key: 'overflow', index: shown })
+          }}
           onClick={(event) => {
             bridge.bookmarks
               .showOverflow(fitting, anchorBelow(event.currentTarget))
@@ -112,7 +379,23 @@ export function BookmarksBar() {
   )
 }
 
-function BarItem({ item, hidden }: { readonly item: BookmarkBarItem; readonly hidden: boolean }) {
+function BarItem({
+  item,
+  index,
+  hidden,
+  tabbable,
+  dropInto,
+  onFocusStop,
+}: {
+  readonly item: BookmarkBarItem
+  readonly index: number
+  readonly hidden: boolean
+  /** The toolbar's one tab stop (roving tabindex). */
+  readonly tabbable: boolean
+  /** A drag would drop into this folder. */
+  readonly dropInto: boolean
+  readonly onFocusStop: () => void
+}) {
   const isFolder = item.kind === 'folder'
   const label = item.title.trim() === '' ? item.url : item.title
   return (
@@ -121,19 +404,39 @@ function BarItem({ item, hidden }: { readonly item: BookmarkBarItem; readonly hi
       data-testid="bookmarks-bar-item"
       data-bookmark-id={item.id}
       data-kind={item.kind}
+      data-bar-item=""
+      data-bar-stop={hidden ? undefined : item.kind}
+      data-drop-into={dropInto ? '' : undefined}
       aria-hidden={hidden ? true : undefined}
       aria-haspopup={isFolder ? 'menu' : undefined}
-      tabIndex={hidden ? -1 : 0}
+      tabIndex={!hidden && tabbable ? 0 : -1}
+      draggable={!hidden}
       title={isFolder ? item.title : `${item.title}\n${item.url}`}
       className={cx(
         'flex h-6 max-w-[180px] shrink-0 items-center gap-1.5 rounded-md px-1.5',
         'text-[12px] text-text-muted transition-colors duration-100 hover:bg-surface-3 hover:text-text',
+        'focus-visible:-outline-offset-2',
+        dropInto && 'bg-surface-3 text-text ring-2 ring-accent/50',
         hidden && 'invisible',
       )}
+      onFocus={onFocusStop}
       onMouseDown={(event) => {
         // Stops middle-button autoscroll from starting on the bar.
         if (event.button === 1) event.preventDefault()
       }}
+      onDragStart={(event) => {
+        startInternalDrag(
+          { kind: 'bookmark', id: item.id, isFolder, fromIndex: index },
+          event.dataTransfer,
+        )
+        event.dataTransfer.effectAllowed = 'copyMove'
+        // Dropped on a page or another app, a bookmark is a link (as in Chrome).
+        if (!isFolder) {
+          event.dataTransfer.setData('text/uri-list', item.url)
+          event.dataTransfer.setData('text/plain', item.url)
+        }
+      }}
+      onDragEnd={endInternalDrag}
       onClick={(event) => {
         if (isFolder) {
           bridge.bookmarks

@@ -593,6 +593,10 @@ function start(): void {
               commandsLog.error('could not toggle the bookmarks bar', { error })
             })
           },
+          bookmarksBarFocusable: async () => {
+            const bar = await bookmarkFeatures.bar.state()
+            return bar.visible && bar.total > 0
+          },
           toggleAiSidebar: () => {
             const open = !storage.settings.get('aiSidebar.open')
             storage.settings.set('aiSidebar.open', open).catch((error: unknown) => {

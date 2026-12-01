@@ -44,6 +44,12 @@ export type BookmarkTreeInput =
   | { readonly kind: 'url'; readonly title: string; readonly url: string }
   | { readonly kind: 'folder'; readonly title: string; readonly children: BookmarkTreeInput[] }
 
+/** A folder of the bookmarks page's tree: whether it has subfolders of its own (D-076). */
+export interface TreeFolder {
+  readonly node: BookmarkNode
+  readonly hasSubfolders: boolean
+}
+
 /** A node with its subtree, in position order (export). */
 export type BookmarkTree =
   | (BookmarkNode & { readonly kind: 'url' })
@@ -87,6 +93,16 @@ export interface BookmarkRepository {
   childCount(parentId: number): Promise<number>
   /** Every folder, roots included, ordered by parent and position. */
   folders(): Promise<BookmarkNode[]>
+  /** The two roots, in order, as tree folders. */
+  rootFolders(): Promise<TreeFolder[]>
+  /**
+   * Up to `limit` subfolders of `parentId` in order, after position `after` (-1, the default:
+   * from the first). Folders' positions are not dense among folders alone, so pages continue
+   * from the last position seen. Reads only the folder index (`bookmarks_folders`).
+   */
+  subfolders(parentId: number, limit: number, after?: number): Promise<TreeFolder[]>
+  /** How many subfolders `parentId` has. */
+  subfolderCount(parentId: number): Promise<number>
   /** The folders from a root down to `id` (inclusive); empty if `id` does not exist. */
   path(id: number): Promise<BookmarkNode[]>
   /** The oldest bookmark of `url`, if any. */
@@ -179,6 +195,13 @@ const toBookmark = (row: unknown): Bookmark | null => {
   return { id, url, title, createdAt: created_at, updatedAt: updated_at }
 }
 
+const treeFolders = (rows: unknown[]): TreeFolder[] =>
+  rows.flatMap((row) => {
+    const node = toNode(row)
+    if (node === null) return []
+    return [{ node, hasSubfolders: (row as { has_subfolders: number }).has_subfolders === 1 }]
+  })
+
 const nodes = (rows: unknown[]): BookmarkNode[] =>
   rows.flatMap((row) => {
     const node = toNode(row)
@@ -216,6 +239,23 @@ export function createBookmarkRepository(
     `SELECT ${COLUMNS} FROM bookmarks WHERE url IS NULL ORDER BY parent_id, position, id`,
   )
   const countChildren = db.prepare('SELECT count(*) AS n FROM bookmarks WHERE parent_id = ?')
+  const HAS_SUBFOLDERS =
+    'EXISTS (SELECT 1 FROM bookmarks AS c WHERE c.parent_id = b.id AND c.url IS NULL)'
+  const B_COLUMNS = COLUMNS.split(', ')
+    .map((column) => `b.${column}`)
+    .join(', ')
+  const selectRootFolders = db.prepare(
+    `SELECT ${B_COLUMNS}, ${HAS_SUBFOLDERS} AS has_subfolders
+     FROM bookmarks AS b WHERE b.root IS NOT NULL ORDER BY b.position, b.id`,
+  )
+  const selectSubfolders = db.prepare(
+    `SELECT ${B_COLUMNS}, ${HAS_SUBFOLDERS} AS has_subfolders
+     FROM bookmarks AS b WHERE b.parent_id = ? AND b.url IS NULL AND b.position > ?
+     ORDER BY b.position LIMIT ?`,
+  )
+  const countSubfolders = db.prepare(
+    'SELECT count(*) AS n FROM bookmarks WHERE parent_id = ? AND url IS NULL',
+  )
   const countAll = db.prepare('SELECT count(*) AS n FROM bookmarks WHERE root IS NULL')
   const insert = db.prepare(
     `INSERT INTO bookmarks (parent_id, url, title, position, created_at, updated_at)
@@ -362,6 +402,13 @@ export function createBookmarkRepository(
     childCount: (parentId) => settled(() => childCount(parentId)),
 
     folders: () => settled(() => nodes(selectFolders.all())),
+
+    rootFolders: () => settled(() => treeFolders(selectRootFolders.all())),
+
+    subfolders: (parentId, limit, after = -1) =>
+      settled(() => treeFolders(selectSubfolders.all(parentId, after, limit))),
+
+    subfolderCount: (parentId) => settled(() => (countSubfolders.get(parentId) as { n: number }).n),
 
     path: (id) =>
       settled(() =>

@@ -51,7 +51,8 @@ export interface BookmarkBar {
   open(uiContentsId: number, id: number, disposition: OpenDisposition): Promise<void>
   showFolderMenu(uiContentsId: number, id: number, anchor: Anchor): Promise<void>
   showOverflow(uiContentsId: number, fromIndex: number, anchor: Anchor): Promise<void>
-  showContextMenu(uiContentsId: number, id: number): Promise<void>
+  /** `anchor`: below the item (opened from the keyboard); otherwise at the pointer. */
+  showContextMenu(uiContentsId: number, id: number, anchor?: Anchor): Promise<void>
   /** Toggles the bar in every window (Cmd/Ctrl+Shift+B, the bar's menu). */
   toggle(): Promise<void>
   /** Starts updating every browser UI's bar when bookmarks or the setting change. */
@@ -109,7 +110,12 @@ export function createBookmarkBar(deps: BookmarkBarDeps): BookmarkBar {
       children.length > MAX_BAR_ITEMS
         ? (await bookmarks.children(bookmarks.roots.bar)).length
         : children.length
-    return { visible: deps.settings.get('bookmarksBar.visible'), items, total }
+    return {
+      visible: deps.settings.get('bookmarksBar.visible'),
+      rootId: bookmarks.roots.bar,
+      items,
+      total,
+    }
   }
 
   /** Opens bookmark `id` in the window of `uiContentsId`; refuses folders and non-web URLs. */
@@ -199,7 +205,7 @@ export function createBookmarkBar(deps: BookmarkBarDeps): BookmarkBar {
     return response === 0
   }
 
-  const contextMenu = async (uiContentsId: number, id: number) => {
+  const contextMenu = async (uiContentsId: number, id: number, anchor?: Anchor) => {
     const node = await bookmarks.node(id)
     if (node?.root !== null) throw new BarItemGoneError()
     const window = windowOf(uiContentsId)
@@ -266,7 +272,7 @@ export function createBookmarkBar(deps: BookmarkBarDeps): BookmarkBar {
         click: run(() => deps.settings.set('bookmarksBar.visible', false)),
       },
     ]
-    popup(uiContentsId, template)
+    popup(uiContentsId, template, anchor)
   }
 
   const broadcast = (next: BookmarkBarState) => {

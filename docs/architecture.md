@@ -306,8 +306,20 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   - `dainamo://bookmarks` shows the folder tree on the left and a folder's contents on the
     right. Bookmarks open, are edited (name, URL) and deleted; folders are created,
     renamed and deleted (non-empty ones after a confirmation saying what they hold). Rows
-    move by drag and drop or "Move to…", and reorder with Alt+Up/Down. `#folder=<id>`
-    opens a folder.
+    move by drag and drop (among rows, or onto a folder in the tree) or "Move to…", and
+    reorder with Alt+Up/Down. `#folder=<id>` opens a folder.
+  - The folder tree (D9, D-076, `internal/bookmarks/FolderTree.tsx`, pure logic in
+    `folder-tree.ts`) is lazy: the roots, then a folder's subfolders when it is expanded
+    (`bookmarks:list-subfolders`, 500 at a time, keyset-paged after the last loaded
+    folder's id, each with `hasSubfolders`; a branch that changed meanwhile loads again),
+    and virtualized (30 px rows, only those in view drawn). The path to a folder opens
+    once, when it is chosen; refreshes merge into the current state. It is an ARIA tree
+    with the WAI-ARIA keyboard pattern (D-077).
+  - Every drag on the page goes through `bookmarks:drop` with a bookmark source, the same
+    intent as the bar (D-075); what is dragged is the page's own record of the drag
+    (`ui/internal-drag.ts`). "Move to…" still uses `bookmarks:move` and reads every folder
+    when it opens. In the contents list, folder rows (one line) are shorter than bookmark
+    rows (title and URL).
 - **Bookmarks bar (D5, D-054)** (`src/main/bookmarks/bookmark-bar.ts`):
   - Shown by the `bookmarksBar.visible` setting (default off; Cmd/Ctrl+Shift+B), in every
     window, private ones included: their bar opens items in the private session, and its
@@ -320,6 +332,23 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   - Folders and "»" open bounded native menus (`bookmark-menu-items.ts`: 500 entries per
     menu, 8 levels, 3,000 in all, then "Show All in Bookmarks"). A right click opens the
     item menu (open, edit, delete, bookmark manager, hide the bar).
+  - Drag and drop (D9, D-075): items reorder by drag and drop onto a folder's middle;
+    the address bar's page icon, a tab dragged out of the strip, and links from pages or
+    other apps bookmark where they are dropped (the tab stays). The UI computes only the
+    target (`components/bar-drop.ts`: a gap counted before the move, or a folder) and sends
+    `bookmarks:drop {source, parentId, slot}`; main converts the gap (`indexForSlot`),
+    validates parent, cycles and bounds, and announces the change. What is being dragged
+    is known from the renderer's own record (`state/bar-drop.ts` over
+    `ui/internal-drag.ts`), never from `DataTransfer` data; a random per-drag type only
+    tells that record's drag from any other, so a stale record is dropped. A tab drag (D7,
+    pointer-driven) asks the bar for its target through a registered hit test, so one
+    marker serves both kinds of drag; on release, main confirms the window under the
+    pointer is this one (`tabs:drag-over-own-window`).
+  - Keyboard (D-077): the bar is a toolbar with one tab stop (roving `tabindex`;
+    Left/Right/Home/End, Down or Enter opens a folder's menu, Shift+F10 or the
+    context-menu key the item menu). The tab stop is kept by item id. The
+    `focus-bookmarks-bar` command (Cmd+Option+Shift+B / Alt+Shift+B) focuses the window's
+    UI and sends it `browser:focus-bookmarks-bar` only if the bar is shown and has items.
 - **Import and export (D5, D-056, D-057)** (`src/main/bookmarks/`):
   - `bookmark-transfer.ts` asks for paths with native dialogs (`windows/file-dialogs.ts`)
     and reads regular files only, bounded (10 MB, 25,000 items; D-056). Parsing and

@@ -75,6 +75,13 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         invoke('bookmarks:add', { parentId, url, title, ...(index !== undefined && { index }) }),
       move: (id: number, parentId: number, index: number) =>
         invoke('bookmarks:move', { id, parentId, index }),
+      drop: (id: number, parentId: number, slot: number) =>
+        invoke('bookmarks:drop', { source: { kind: 'bookmark', id }, parentId, slot }),
+      listSubfolders: (parentId?: number, after?: number) =>
+        invoke('bookmarks:list-subfolders', {
+          ...(parentId !== undefined && { parentId }),
+          ...(after !== undefined && { after }),
+        }),
       importHtml: () => invoke('bookmarks:import-html'),
       exportHtml: () => invoke('bookmarks:export-html'),
       listChromeProfiles: () => invoke('bookmarks:list-chrome-profiles'),

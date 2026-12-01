@@ -37,6 +37,8 @@ export interface BrowserCommandDeps {
   readonly windowOrder: Pick<WindowOrder, 'mostRecent'>
   /** Shows or hides the bookmarks bar (every window shows the same state). */
   readonly toggleBookmarksBar: () => void
+  /** Whether the bookmarks bar is shown and has something to focus (D-077). */
+  readonly bookmarksBarFocusable: () => Promise<boolean>
   /** Opens or closes the AI sidebar (every window shows the same state). */
   readonly toggleAiSidebar: () => void
 }
@@ -56,6 +58,7 @@ export function createBrowserCommands({
   windowOrder,
   toggleAiSidebar,
   toggleBookmarksBar,
+  bookmarksBarFocusable,
 }: BrowserCommandDeps): CommandHandlers {
   /**
    * The browser UI and tab manager of the window a command applies to: the one it came
@@ -204,6 +207,22 @@ export function createBrowserCommands({
     },
     'toggle-bookmarks-bar': () => {
       toggleBookmarksBar()
+    },
+    // The UI focuses the bar's tab stop (D-077). A hidden or empty bar has none: the focus
+    // stays where it is (in the page) rather than moving to the browser UI for nothing.
+    'focus-bookmarks-bar': (context) => {
+      const target = targetOf(context)
+      if (target === undefined) return
+      const { ui } = target
+      bookmarksBarFocusable()
+        .then((focusable) => {
+          if (!focusable || ui.isDestroyed()) return
+          ui.focus()
+          router.emit(ui, { kind: 'chrome' }, 'browser:focus-bookmarks-bar', {})
+        })
+        .catch((error: unknown) => {
+          log.error('could not focus the bookmarks bar', { error })
+        })
     },
     'show-history': (context) => {
       openPage(context, 'history')

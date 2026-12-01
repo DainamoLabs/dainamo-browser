@@ -27,6 +27,7 @@ export type CommandId =
   | 'bookmark-tab'
   | 'show-bookmarks'
   | 'toggle-bookmarks-bar'
+  | 'focus-bookmarks-bar'
   | 'show-history'
   | 'show-downloads'
   | 'show-settings'
@@ -156,6 +157,11 @@ export function commandDefinitions(platform: Platform): readonly CommandDefiniti
     define('bookmark-tab', 'Bookmark This Tab…', [primary('d')]),
     define('show-bookmarks', 'Show All Bookmarks', []),
     define('toggle-bookmarks-bar', 'Toggle Bookmarks Bar', [primary('b', { shift: true })]),
+    // Chrome's Alt+Shift+B on Windows and Linux; Cmd+Option+Shift+B on macOS (D-077), where
+    // Option+Shift+B alone types a character.
+    define('focus-bookmarks-bar', 'Focus Bookmarks Bar', [
+      mac ? primary('b', { alt: true, shift: true }) : { key: 'b', alt: true, shift: true },
+    ]),
     define(
       'show-history',
       'Show Full History',

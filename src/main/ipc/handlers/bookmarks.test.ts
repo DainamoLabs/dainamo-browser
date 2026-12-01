@@ -25,7 +25,22 @@ const node = (changes: Partial<BookmarkNode> = {}): BookmarkNode => ({
   ...changes,
 })
 const folder = node({ id: 9, kind: 'folder', url: '', title: 'F' })
-const bar = node({ id: 1, kind: 'folder', url: '', title: 'Bookmarks bar', root: 'bar' })
+const bar = node({
+  id: 1,
+  parentId: null,
+  kind: 'folder',
+  url: '',
+  title: 'Bookmarks bar',
+  root: 'bar',
+})
+/** A folder inside folder 9 (not on the bar itself). */
+const nested = node({ id: 12, parentId: 9, kind: 'folder', url: '', title: 'N' })
+const nodes = new Map<number, BookmarkNode>([
+  [bar.id, bar],
+  [folder.id, folder],
+  [nested.id, nested],
+  [bookmark.id, node({ position: 2 })],
+])
 
 let ipc: TestRouter
 const bookmarks = {
@@ -46,9 +61,7 @@ const bookmarks = {
   folders: vi.fn(() => Promise.resolve([bar, folder])),
   children: vi.fn(() => Promise.resolve([node()])),
   path: vi.fn(() => Promise.resolve([bar, folder])),
-  node: vi.fn((id: number) =>
-    Promise.resolve(id === folder.id ? folder : id === bookmark.id ? node() : null),
-  ),
+  node: vi.fn((id: number) => Promise.resolve(nodes.get(id) ?? null)),
   createFolder: vi.fn((parentId: number, title: string) =>
     parentId === folder.id
       ? Promise.resolve(node({ id: 10, kind: 'folder', url: '', title, parentId }))
@@ -66,6 +79,19 @@ const bookmarks = {
   ),
   contentsOf: vi.fn(() => Promise.resolve({ bookmarks: 3, folders: 1 })),
   childCount: vi.fn(() => Promise.resolve(1)),
+  roots: { bar: 1, other: 2 },
+  rootFolders: vi.fn(() => Promise.resolve([{ node: bar, hasSubfolders: true }])),
+  subfolders: vi.fn((parentId: number, limit: number) =>
+    parentId === folder.id
+      ? Promise.resolve(
+          Array.from({ length: Math.min(limit, 501) }, (_, index) => ({
+            node: node({ id: 100 + index, parentId, kind: 'folder', url: '', position: index * 2 }),
+            hasSubfolders: index === 0,
+          })),
+        )
+      : Promise.reject(new BookmarkNotFoundError(parentId)),
+  ),
+  subfolderCount: vi.fn(() => Promise.resolve(501)),
 }
 const transfer = {
   importHtml: vi.fn(() => Promise.resolve({ outcome: 'cancelled' as const })),
@@ -73,7 +99,7 @@ const transfer = {
   listChromeProfiles: vi.fn(() => Promise.resolve([{ id: 'Default', name: 'Person 1' }])),
   importChrome: vi.fn(() => Promise.resolve({ outcome: 'not-found' as const })),
 }
-const barState = { visible: true, items: [], total: 0 }
+const barState = { visible: true, rootId: 1, items: [], total: 0 }
 const bookmarkBar = {
   state: vi.fn(() => Promise.resolve(barState)),
   open: vi.fn((_ui: number, id: number) =>
@@ -262,7 +288,152 @@ describe('bookmark IPC handlers', () => {
     await ipc.call('bookmarks:show-bar-overflow', SENDERS.chrome, { fromIndex: 3, anchor })
     expect(bookmarkBar.showOverflow).toHaveBeenCalledWith(SENDERS.chrome, 3, anchor)
     await ipc.call('bookmarks:show-context-menu', SENDERS.chrome, { id: 7 })
-    expect(bookmarkBar.showContextMenu).toHaveBeenCalledWith(SENDERS.chrome, 7)
+    expect(bookmarkBar.showContextMenu).toHaveBeenLastCalledWith(SENDERS.chrome, 7, undefined)
+    // From the keyboard: below the item.
+    await ipc.call('bookmarks:show-context-menu', SENDERS.chrome, { id: 7, anchor })
+    expect(bookmarkBar.showContextMenu).toHaveBeenLastCalledWith(SENDERS.chrome, 7, anchor)
+  })
+
+  it('moves a dropped bookmark, counting the slot before the move', async () => {
+    // Bookmark 7 sits at position 2 of the bar: dropped into slot 4 it ends at index 3.
+    const source = { kind: 'bookmark', id: 7 }
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.chrome, { source, parentId: 1, slot: 4 }),
+    ).resolves.toMatchObject({ ok: true, value: { id: 7, parentId: 1 } })
+    expect(bookmarks.move).toHaveBeenLastCalledWith(7, 1, 3)
+    await ipc.call('bookmarks:drop', SENDERS.chrome, { source, parentId: 1, slot: 0 })
+    expect(bookmarks.move).toHaveBeenLastCalledWith(7, 1, 0)
+    // Into another folder: the slot as is. Never remembered as the star's folder.
+    await ipc.call('bookmarks:drop', SENDERS.bookmarks, { source, parentId: 9, slot: 4 })
+    expect(bookmarks.move).toHaveBeenLastCalledWith(7, 9, 4)
+    // A folder into itself (the service refuses cycles), an unknown node or folder.
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.chrome, {
+        source: { kind: 'bookmark', id: 9 },
+        parentId: 9,
+        slot: 0,
+      }),
+    ).resolves.toMatchObject(invalid)
+    for (const [id, parentId] of [
+      [42, 1],
+      [7, 42],
+      [9, 7],
+    ] as const) {
+      await expect(
+        ipc.call('bookmarks:drop', SENDERS.bookmarks, {
+          source: { kind: 'bookmark', id },
+          parentId,
+          slot: 0,
+        }),
+      ).resolves.toMatchObject(invalid)
+    }
+  })
+
+  it('bookmarks a dropped tab from its committed page, at the slot', async () => {
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.chrome, {
+        source: { kind: 'tab', tabId: 1 },
+        parentId: 1,
+        slot: 1,
+      }),
+    ).resolves.toMatchObject({ ok: true, value: { id: 7 } })
+    expect(bookmarks.addBookmark).toHaveBeenLastCalledWith(1, 'https://a.example/', 'A', 1)
+    // Internal pages, failed loads and tabs of other windows are refused.
+    for (const tabId of [2, 3, 42]) {
+      await expect(
+        ipc.call('bookmarks:drop', SENDERS.chrome, {
+          source: { kind: 'tab', tabId },
+          parentId: 1,
+          slot: 0,
+        }),
+      ).resolves.toMatchObject(invalid)
+    }
+    expect(bookmarks.addBookmark).toHaveBeenCalledTimes(2)
+  })
+
+  it('bookmarks a dropped link, web URLs only', async () => {
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.chrome, {
+        source: { kind: 'link', url: 'https://a.example/', title: 'Link' },
+        parentId: 9,
+        slot: 0,
+      }),
+    ).resolves.toMatchObject({ ok: true })
+    expect(bookmarks.addBookmark).toHaveBeenLastCalledWith(9, 'https://a.example/', 'Link', 0)
+    for (const url of ['javascript:alert(1)', 'file:///etc/hosts', 'dainamo://settings/']) {
+      await expect(
+        ipc.call('bookmarks:drop', SENDERS.chrome, {
+          source: { kind: 'link', url, title: '' },
+          parentId: 1,
+          slot: 0,
+        }),
+      ).resolves.toMatchObject(invalid)
+    }
+  })
+
+  it('takes bar drops only on the bar and its folders, and page drops of bookmarks only', async () => {
+    // Folder 12 is inside a bar folder, not on the bar.
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.chrome, {
+        source: { kind: 'bookmark', id: 7 },
+        parentId: 12,
+        slot: 0,
+      }),
+    ).resolves.toMatchObject(invalid)
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.bookmarks, {
+        source: { kind: 'bookmark', id: 7 },
+        parentId: 12,
+        slot: 0,
+      }),
+    ).resolves.toMatchObject({ ok: true })
+    for (const source of [
+      { kind: 'tab', tabId: 1 },
+      { kind: 'link', url: 'https://a.example/', title: '' },
+    ]) {
+      await expect(
+        ipc.call('bookmarks:drop', SENDERS.bookmarks, { source, parentId: 9, slot: 0 }),
+      ).resolves.toMatchObject(invalid)
+    }
+    expect(bookmarks.addBookmark).not.toHaveBeenCalled()
+  })
+
+  it('pages through subfolders for the lazy tree', async () => {
+    await expect(ipc.call('bookmarks:list-subfolders', SENDERS.bookmarks, {})).resolves.toEqual({
+      ok: true,
+      value: {
+        folders: [{ ...bar, hasSubfolders: true }],
+        total: 1,
+        next: null,
+        restarted: false,
+      },
+    })
+    const first = (await ipc.call('bookmarks:list-subfolders', SENDERS.bookmarks, {
+      parentId: 9,
+    })) as { ok: true; value: { folders: unknown[]; total: number; next: number | null } }
+    expect(first.value.folders).toHaveLength(500)
+    expect(first.value.folders[0]).toMatchObject({ id: 100, hasSubfolders: true })
+    // `next` is the last folder's id (100 + 499), not its position.
+    expect(first.value).toMatchObject({ total: 501, next: 599, restarted: false })
+    // One more than a page is asked for, to know whether there is a next page.
+    expect(bookmarks.subfolders).toHaveBeenLastCalledWith(9, 501, undefined)
+    // The next page continues after where that folder is now (main reads its position).
+    nodes.set(599, node({ id: 599, parentId: 9, kind: 'folder', url: '', position: 640 }))
+    await expect(
+      ipc.call('bookmarks:list-subfolders', SENDERS.bookmarks, { parentId: 9, after: 599 }),
+    ).resolves.toMatchObject({ ok: true, value: { restarted: false } })
+    expect(bookmarks.subfolders).toHaveBeenLastCalledWith(9, 501, 640)
+    // Gone, moved to another folder, or not a folder: the branch starts again.
+    for (const after of [598, 1, 7]) {
+      await expect(
+        ipc.call('bookmarks:list-subfolders', SENDERS.bookmarks, { parentId: 9, after }),
+      ).resolves.toMatchObject({ ok: true, value: { restarted: true } })
+      expect(bookmarks.subfolders).toHaveBeenLastCalledWith(9, 501, undefined)
+    }
+    nodes.delete(599)
+    await expect(
+      ipc.call('bookmarks:list-subfolders', SENDERS.bookmarks, { parentId: 7 }),
+    ).resolves.toMatchObject(invalid)
   })
 
   it.each([
@@ -303,6 +474,34 @@ describe('bookmark IPC handlers', () => {
     ['bookmarks:show-folder-menu', { id: 9, anchor: { x: 'a', y: 0 } }],
     ['bookmarks:show-bar-overflow', { fromIndex: -1, anchor }],
     ['bookmarks:show-context-menu', { id: 0 }],
+    ['bookmarks:show-context-menu', { id: 7, anchor: { x: -1, y: 0 } }],
+    ['bookmarks:drop', { source: { kind: 'bookmark', id: 7 }, parentId: 1 }],
+    ['bookmarks:drop', { source: { kind: 'bookmark', id: 7 }, parentId: 1, slot: -1 }],
+    ['bookmarks:drop', { source: { kind: 'bookmark', id: 7 }, parentId: 1, slot: 100_001 }],
+    ['bookmarks:drop', { source: { kind: 'bookmark', id: 0 }, parentId: 1, slot: 0 }],
+    ['bookmarks:drop', { source: { kind: 'file', path: '/etc/hosts' }, parentId: 1, slot: 0 }],
+    ['bookmarks:drop', { source: { kind: 'tab', tabId: 1, url: 'x' }, parentId: 1, slot: 0 }],
+    ['bookmarks:drop', { source: { kind: 'link', url: '', title: '' }, parentId: 1, slot: 0 }],
+    [
+      'bookmarks:drop',
+      {
+        source: { kind: 'link', url: `https://a.example/${'x'.repeat(8192)}`, title: '' },
+        parentId: 1,
+        slot: 0,
+      },
+    ],
+    [
+      'bookmarks:drop',
+      {
+        source: { kind: 'link', url: 'https://a.example/', title: 'x'.repeat(1025) },
+        parentId: 1,
+        slot: 0,
+      },
+    ],
+    ['bookmarks:list-subfolders', { parentId: 0 }],
+    ['bookmarks:list-subfolders', { parentId: 9, after: -1 }],
+    ['bookmarks:list-subfolders', { parentId: 9, after: 1.5 }],
+    ['bookmarks:list-subfolders', { parentId: 9, limit: 10_000 }],
   ])('rejects malformed %s payloads', async (channel, payload) => {
     const chromeOnly = [
       'bookmarks:bookmark-tab',
@@ -331,6 +530,8 @@ describe('bookmark IPC handlers', () => {
       ['bookmarks:export-html'],
       ['bookmarks:list-chrome-profiles'],
       ['bookmarks:import-chrome', { profile: 'Default' }],
+      ['bookmarks:drop', { source: { kind: 'bookmark', id: 7 }, parentId: 9, slot: 0 }],
+      ['bookmarks:list-subfolders', { parentId: 9 }],
     ]
     const chromeChannels: [string, unknown?][] = [
       ['bookmarks:bookmark-tab', { tabId: 1, url: 'https://a.example/' }],
@@ -362,6 +563,7 @@ describe('bookmark IPC handlers', () => {
       'bookmarks:export-html',
       'bookmarks:list-chrome-profiles',
       'bookmarks:import-chrome',
+      'bookmarks:list-subfolders',
     ]) {
       const payload = pageChannels.find(([name]) => name === channel)?.[1]
       await expect(ipc.call(channel, SENDERS.chrome, payload), channel).resolves.toMatchObject(
@@ -374,7 +576,7 @@ describe('bookmark IPC handlers', () => {
       )
     }
     for (const mock of [
-      ...Object.values(bookmarks),
+      ...Object.values(bookmarks).filter((value) => typeof value === 'function'),
       ...Object.values(transfer),
       ...Object.values(bookmarkBar),
     ]) {

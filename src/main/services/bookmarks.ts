@@ -10,6 +10,7 @@ import {
   type BookmarkRepository,
   type BookmarkTree,
   type BookmarkTreeInput,
+  type TreeFolder,
 } from '../storage/bookmark-repository'
 
 export { MAX_BOOKMARK_TITLE_LENGTH }
@@ -56,6 +57,14 @@ export interface BookmarkService {
   childCount(folderId: number): Promise<number>
   /** Every folder (roots first). */
   folders(): Promise<BookmarkNode[]>
+  /** The two roots as tree folders (the bookmarks page's lazy tree, D-076). */
+  rootFolders(): Promise<TreeFolder[]>
+  /**
+   * A page of a folder's subfolders after position `after`; throws BookmarkNotFoundError if
+   * `folderId` is not a folder.
+   */
+  subfolders(folderId: number, limit: number, after?: number): Promise<TreeFolder[]>
+  subfolderCount(folderId: number): Promise<number>
   /** The folders from a root down to `id`. */
   path(id: number): Promise<BookmarkNode[]>
   /** Where the star puts a new bookmark: the last folder chosen, else the bookmarks bar. */
@@ -206,6 +215,18 @@ export async function createBookmarkService(
     },
 
     folders: () => repository.folders(),
+
+    rootFolders: () => repository.rootFolders(),
+
+    async subfolders(folderId, limit, after) {
+      await folderOrThrow(folderId)
+      return repository.subfolders(folderId, limit, after)
+    },
+
+    async subfolderCount(folderId) {
+      await folderOrThrow(folderId)
+      return repository.subfolderCount(folderId)
+    },
 
     path: (id) => repository.path(id),
 
@@ -372,4 +393,4 @@ export async function createBookmarkService(
   }
 }
 
-export { BookmarkTreeError }
+export { BookmarkTreeError, type TreeFolder }

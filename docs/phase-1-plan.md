@@ -880,6 +880,74 @@ All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public 
 - Known gaps carried from milestones: real key presses (menu accelerators) not automated,
   camera/microphone prompts not exercised end to end, `sqlite-vec` not yet installed.
 
+### D9 — Bookmarks bar drag and drop and keyboard, bookmarks page tree
+
+- Bar drag and drop (D-075): items reorder by drag with D7's 2 px accent marker; dropped on
+  a folder's middle half, an item goes into it (no hover-open). The address bar's page
+  icon, a tab dragged out of the strip (the tab stays) and links from web pages or other
+  apps (http(s) only, the link's text as a plain-text title) become bookmarks where they
+  are dropped. Every drop is one intent, `bookmarks:drop {source, parentId, slot}`; main
+  converts the slot, checks parent, cycles and bounds, and refuses targets that are not on
+  the bar. Esc cancels. Private windows' drops create bookmarks, as in Chrome.
+- Bar keyboard (D-077): a toolbar with one tab stop; Left/Right/Home/End, Enter/Space
+  open, Down or Enter on a folder or "»" opens its menu, Shift+F10 or the context-menu key
+  opens the item menu. "Focus Bookmarks Bar": Cmd+Option+Shift+B on macOS, Alt+Shift+B
+  elsewhere. Focus rings use the theme's `--focus-ring`.
+- Bookmarks page (D-076): the folder tree loads subfolders when a folder is expanded
+  (`bookmarks:list-subfolders`, 500 per page, keyset-paged), is virtualized, follows the
+  ARIA tree pattern, and takes row drops through the same `bookmarks:drop` intent.
+
+**Status: done (2026-12-01), after a review.** Verified results on macOS arm64:
+
+- `npm run check` passes: 1,758 unit tests in 143 files. New tests cover `indexForSlot`,
+  bar hit testing (gaps, folder middles, a folder never into itself, no-op drops), the bar
+  and tree key handlers, dropped-link URL and title parsing (schemes, comments, length,
+  surrogates, markup and entities) and the page icon's escaped link, the per-drag record
+  (its own token, a stale drag forgotten, a forged prefix refused), tree rows (lazy
+  branches, "more" and loading rows, a damaged tree listed twice), the row window,
+  subfolder paging and its query plan (index only, no temporary B-tree), the window under
+  the pointer, the focus command's binding (including macOS's Option letter), and IPC
+  valid/invalid/forbidden for `bookmarks:drop`, `bookmarks:list-subfolders` (paging after a
+  folder's current position; restarted when it is gone, moved or not a folder) and
+  `tabs:drag-over-own-window`.
+- `npm run test:e2e` passes: 188 tests. New in `bookmark-drag-drop.spec.ts` (3):
+  reorder by mouse drag with the marker shown; a drop into a bar folder; the page icon
+  dropped between items; a tab dragged from the strip onto the bar bookmarking its page
+  and keeping the tab; Esc cancelling; link drops (bidi title cleaned; `javascript:`,
+  `file:` and `dainamo:` ignored by the UI and refused by main through IPC; a forged
+  per-drag type ignored while a page-icon drag whose source never ended is remembered);
+  main refusing a target below the bar; a link dropped on a private window's bar creating
+  a bookmark; the keyboard (the focus command doing nothing with an empty or hidden bar,
+  leaving the page's input focused and never focusing the browser UI; one tab stop,
+  arrows, Home/End, Down opening a folder's menu and not a bookmark's, Shift+F10 the item
+  menu; the tab stop and focus following their item when one is added before it, and the
+  neighbour taking the focus when it is deleted; Enter opening a bookmark); and a
+  100,000-node profile (5,000 folders, 95,000 bookmarks): the tree lazy (41 rows, then
+  542 with under 120 drawn), "Show 500 more", the tree keys, a row dragged onto a tree
+  folder, a folder dragged into its own subfolder refused, a collapsed ancestor staying
+  collapsed when the page refreshes, "Show more" after a folder was deleted and after one
+  was added elsewhere (nothing skipped or repeated), and a forged drop on the page moving
+  nothing. Updated: the browser UI's bridge keys.
+- Timings in that profile (built app, six runs): opening the page 89–150 ms, expanding a
+  folder with 1,199 subfolders 51–66 ms, showing 500 more 95–98 ms, selecting a folder
+  with 99 subfolders and 19 bookmarks 108–124 ms.
+- Mutation checks: removing the repository's cycle guard in `move` fails 1 unit test and
+  the e2e cycle step. Honouring a remembered drag without its per-drag type fails 2 unit
+  tests and both drag e2e tests (the stale page-icon drag, the forged page drop). Reading
+  the page's old `application/x-dainamo-bookmark` type again fails the forged-drop e2e
+  step. Every file was restored from a backup and compared with `cmp`.
+
+Limitations: **Windows and Linux were never run**. A link dragged from a real web page
+into the bar was not automated (Playwright cannot drag between two webContents): the drop
+events were dispatched on the bar with a real `DataTransfer`. Playwright's HTML drag sends
+no `dragover` between press and release, so the marker checks dispatch one with the drag's
+own types. The tab drop used D7's stubbed cursor point; overlapping windows were checked
+in unit tests only. The focus command was checked by counting main's focus calls, since
+the test window has no OS focus. Native menus opened from the keyboard were captured,
+never shown, so moving inside them by keyboard is unverified. A tab can be dropped only
+on its own window's bar; a bar item dragged into another window's bar arrives as a link
+copy, not a move. The "Move to…" dialog still loads every folder.
+
 ## Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere)
 
 | Action                              | Shortcut                                                                         |
@@ -893,6 +961,7 @@ All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public 
 | Go to tab 1–8 / last tab            | ⌘1–8 / ⌘9                                                                        |
 | Bookmark page                       | ⌘D                                                                               |
 | Toggle bookmarks bar                | ⌘⇧B (D-054)                                                                      |
+| Focus bookmarks bar                 | ⌘⌥⇧B (macOS), Alt+Shift+B (Win/Linux) (D-077)                                    |
 | History / downloads / settings      | ⌘Y, ⌘⇧H (macOS), Ctrl+H (Win/Linux) / ⌘⇧J (Ctrl+J on Win/Linux) / ⌘,             |
 | Zoom in / out / reset               | ⌘+ / ⌘- / ⌘0                                                                     |
 | Toggle AI sidebar                   | ⌘⇧. (confirmed, D-031)                                                           |

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TabStripLayout } from '@shared/ipc/contract'
 import { testLogger } from '../storage/testing'
 import type { MovedTabs, TabManager } from '../tabs/tab-manager'
-import { createTabDragController, stripUnder, type DragWindow } from './tab-drag'
+import { createTabDragController, stripUnder, windowUnder, type DragWindow } from './tab-drag'
 
 /** A window's tabs as the controller uses them: an order, groups and the moves it asks for. */
 function fakeManager(order: number[], groups: Record<number, number> = {}) {
@@ -102,6 +102,21 @@ describe('stripUnder', () => {
     const minimized = { ...a, isMinimized: () => true }
     expect(stripUnder([minimized, b], layouts, { x: 100, y: 20 })).toBeNull()
     expect(stripUnder([a], new Map(), { x: 100, y: 20 })).toBeNull()
+  })
+})
+
+describe('windowUnder', () => {
+  const a = fakeWindow(1, fakeManager([1]), { x: 0, y: 0, width: 800, height: 600 })
+  const b = fakeWindow(2, fakeManager([2]), { x: 500, y: 100, width: 800, height: 600 })
+
+  it('finds the topmost window under the pointer, strip or not', () => {
+    // Where they overlap, the first (most recently focused) wins.
+    expect(windowUnder([b, a], { x: 600, y: 300 })).toBe(b)
+    expect(windowUnder([a, b], { x: 600, y: 300 })).toBe(a)
+    expect(windowUnder([b, a], { x: 100, y: 300 })).toBe(a)
+    expect(windowUnder([a, b], { x: 1_400, y: 20 })).toBeNull()
+    const minimized = { ...b, isMinimized: () => true }
+    expect(windowUnder([minimized, a], { x: 600, y: 300 })).toBe(a)
   })
 })
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dropPlaceOf, importMessage, moveIndexFor, plural } from './bookmark-moves'
+import { dropPlaceOf, dropSlotFor, importMessage, plural } from './bookmark-moves'
 
 describe('dropPlaceOf', () => {
   it('splits bookmark rows in half and folder rows in quarters', () => {
@@ -11,17 +11,23 @@ describe('dropPlaceOf', () => {
   })
 })
 
-describe('moveIndexFor', () => {
-  it('accounts for the node leaving its old place in the same folder', () => {
-    // [a, b, c, d]: a dropped before d ends at index 2.
-    expect(moveIndexFor(0, 3, 'before')).toBe(2)
-    expect(moveIndexFor(0, 3, 'after')).toBe(3)
-    // d dropped before a ends at 0.
-    expect(moveIndexFor(3, 0, 'before')).toBe(0)
-    expect(moveIndexFor(3, 0, 'after')).toBe(1)
-    // From another folder, nothing shifts.
-    expect(moveIndexFor(null, 2, 'before')).toBe(2)
-    expect(moveIndexFor(null, 2, 'after')).toBe(3)
+describe('dropSlotFor', () => {
+  it('names the gap before or after the target row, counted before the move', () => {
+    // [a, b, c, d]: a dropped before d goes into gap 3 (main puts it at index 2).
+    expect(dropSlotFor(0, 3, 'before')).toBe(3)
+    expect(dropSlotFor(0, 3, 'after')).toBe(4)
+    expect(dropSlotFor(3, 0, 'before')).toBe(0)
+    expect(dropSlotFor(3, 0, 'after')).toBe(1)
+    // From another folder.
+    expect(dropSlotFor(null, 2, 'before')).toBe(2)
+    expect(dropSlotFor(null, 2, 'after')).toBe(3)
+  })
+
+  it('knows a row dropped beside itself stays put', () => {
+    expect(dropSlotFor(1, 1, 'before')).toBeNull()
+    expect(dropSlotFor(1, 1, 'after')).toBeNull()
+    expect(dropSlotFor(1, 0, 'after')).toBeNull()
+    expect(dropSlotFor(1, 2, 'before')).toBeNull()
   })
 })
 

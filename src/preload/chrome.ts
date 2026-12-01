@@ -58,6 +58,7 @@ const bridge: ChromeBridge = Object.freeze({
       }),
     dragDrop: () => invoke('tabs:drag-drop'),
     dragCancel: () => invoke('tabs:drag-cancel'),
+    dragIsOverOwnWindow: () => invoke('tabs:drag-over-own-window'),
     onDragMarker: (listener: (x: number | null) => void) =>
       subscribe('tabs:drag-marker', ({ x }) => {
         listener(x)
@@ -100,6 +101,10 @@ const bridge: ChromeBridge = Object.freeze({
       subscribe('browser:focus-find-bar', ({ tabId }) => {
         listener(tabId)
       }),
+    onFocusBookmarksBar: (listener: () => void) =>
+      subscribe('browser:focus-bookmarks-bar', () => {
+        listener()
+      }),
   }),
   find: Object.freeze({
     setQuery: (tabId: number, query: string) => invoke('find:set-query', { tabId, query }),
@@ -127,7 +132,27 @@ const bridge: ChromeBridge = Object.freeze({
       invoke('bookmarks:show-folder-menu', { id, anchor: { x: anchor.x, y: anchor.y } }),
     showOverflow: (fromIndex: number, anchor: { readonly x: number; readonly y: number }) =>
       invoke('bookmarks:show-bar-overflow', { fromIndex, anchor: { x: anchor.x, y: anchor.y } }),
-    showContextMenu: (id: number) => invoke('bookmarks:show-context-menu', { id }),
+    showContextMenu: (id: number, anchor?: { readonly x: number; readonly y: number }) =>
+      invoke('bookmarks:show-context-menu', {
+        id,
+        ...(anchor !== undefined && { anchor: { x: anchor.x, y: anchor.y } }),
+      }),
+    drop: (
+      source: Parameters<ChromeBridge['bookmarks']['drop']>[0],
+      parentId: number,
+      slot: number,
+    ) =>
+      invoke('bookmarks:drop', {
+        // Copied field by field: only the declared shape crosses.
+        source:
+          source.kind === 'bookmark'
+            ? { kind: 'bookmark', id: source.id }
+            : source.kind === 'tab'
+              ? { kind: 'tab', tabId: source.tabId }
+              : { kind: 'link', url: source.url, title: source.title },
+        parentId,
+        slot,
+      }),
     onBarChanged: (listener: Parameters<ChromeBridge['bookmarks']['onBarChanged']>[0]) =>
       subscribe('bookmarks:bar-changed', listener),
     onEditRequest: (listener: Parameters<ChromeBridge['bookmarks']['onEditRequest']>[0]) =>

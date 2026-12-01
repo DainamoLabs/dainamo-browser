@@ -5,6 +5,8 @@ import { bridge } from '../bridge'
 /** Mirror of main's bookmarks bar state (D-054); hidden until main says otherwise. */
 export const useBookmarksBar = create<BookmarkBarState>(() => ({
   visible: false,
+  // Not known until main answers: drops wait for it.
+  rootId: 0,
   items: [],
   total: 0,
 }))

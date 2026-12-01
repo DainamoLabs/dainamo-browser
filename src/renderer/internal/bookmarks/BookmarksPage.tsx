@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DragEvent, KeyboardEvent } from 'react'
 import {
   ChevronRight,
@@ -10,18 +10,29 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { BOOKMARK_LIST_PAGE, folderOutline, MAX_BOOKMARK_NODES } from '@shared/bookmarks'
-import type { BookmarkFolderListing, BookmarkNode, ChromeProfileInfo } from '@shared/ipc/contract'
+import {
+  BOOKMARK_LIST_PAGE,
+  FOLDER_TREE_PAGE,
+  folderOutline,
+  MAX_BOOKMARK_NODES,
+} from '@shared/bookmarks'
+import type {
+  BookmarkFolderListing,
+  BookmarkNode,
+  BookmarkSubfolderPage,
+  ChromeProfileInfo,
+} from '@shared/ipc/contract'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import { Button } from '../../ui/components/Button'
 import { IconButton } from '../../ui/components/IconButton'
 import { cx } from '../../ui/cx'
+import { internalDrags } from '../../ui/internal-drag'
 import { bridge } from '../bridge'
 import { PageIcon } from '../components/PageIcon'
 import { PageLayout } from '../layout/PageLayout'
 import { dispositionOf, openLink } from '../open-link'
 import { useVisibilityRefresh } from '../use-visibility-refresh'
-import { dropPlaceOf, importMessage, moveIndexFor, type DropPlace } from './bookmark-moves'
+import { dropPlaceOf, dropSlotFor, importMessage, type DropPlace } from './bookmark-moves'
 import {
   ChromeImportDialog,
   DeleteFolderDialog,
@@ -29,14 +40,20 @@ import {
   FolderNameDialog,
   MoveDialog,
 } from './BookmarkDialogs'
+import { ROOTS, visibleRows, type Branch } from './folder-tree'
+import { FolderTree } from './FolderTree'
 
 /** Whether the URL field holds something a bookmark can point to (checked again in main). */
 export function isBookmarkableInput(url: string): boolean {
   return /^https?:\/\//i.test(url) && isOpenableUrl(url)
 }
 
-/** The drag payload type: a bookmark or folder id of this page. */
-const DRAG_TYPE = 'application/x-dainamo-bookmark'
+/**
+ * The row being dragged (a bookmark or folder id), remembered by this page when the drag
+ * starts. A `DataTransfer` type is never trusted for it: a page in another window can start a
+ * drag carrying any type (D-075).
+ */
+const rowDrags = internalDrags<number>()
 
 type Outline = readonly { readonly folder: BookmarkNode; readonly depth: number }[]
 
@@ -53,7 +70,7 @@ type Dialog =
       readonly folder: BookmarkNode
       readonly contents: { readonly bookmarks: number; readonly folders: number }
     }
-  | { readonly kind: 'move'; readonly node: BookmarkNode }
+  | { readonly kind: 'move'; readonly node: BookmarkNode; readonly outline: Outline }
   | { readonly kind: 'chrome'; readonly profiles: readonly ChromeProfileInfo[] }
 
 interface Notice {
@@ -73,6 +90,31 @@ function report(action: string) {
   }
 }
 
+type BookmarksApi = NonNullable<typeof bridge>['bookmarks']
+
+/**
+ * A folder's subfolders for the tree: the first page, then more pages until at least
+ * `atLeast` are loaded (as many as before a refresh) and the subfolder at `position` (on the
+ * way to the shown folder) is among them.
+ */
+async function loadBranch(
+  api: BookmarksApi,
+  folderId: number,
+  atLeast = 0,
+  position?: number,
+): Promise<Branch> {
+  let page: BookmarkSubfolderPage = await api.listSubfolders(folderId)
+  let folders = page.folders
+  const wantsMore = () =>
+    folders.length < atLeast ||
+    (position !== undefined && (folders.at(-1)?.position ?? -1) < position)
+  while (page.next !== null && wantsMore()) {
+    page = await api.listSubfolders(folderId, page.next)
+    folders = [...folders, ...page.folders]
+  }
+  return { folders, total: page.total, next: page.next }
+}
+
 /**
  * dainamo://bookmarks: the folder tree (D-053) on the left, the chosen folder's bookmarks and
  * subfolders on the right. Folders are created, renamed, deleted (confirmed when not empty)
@@ -81,7 +123,9 @@ function report(action: string) {
  * dialogs main opens (D-056, D-057).
  */
 export function BookmarksPage() {
-  const [outline, setOutline] = useState<Outline>([])
+  /** The tree's loaded branches (D-076): the roots, and every expanded folder's subfolders. */
+  const [branches, setBranches] = useState<ReadonlyMap<number, Branch>>(new Map())
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set())
   const [selected, setSelected] = useState<number | null>(folderFromHash)
   const [listing, setListing] = useState<Listing>({ status: 'loading' })
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -91,25 +135,71 @@ export function BookmarksPage() {
   /** How many rows of the folder to show: pages of BOOKMARK_LIST_PAGE ("Show more"). */
   const [shownCount, setShownCount] = useState(BOOKMARK_LIST_PAGE)
   const generation = useRef(0)
+  /** The latest branches, for refreshes (which must not depend on them). */
+  const branchesRef = useRef(branches)
+  useEffect(() => {
+    branchesRef.current = branches
+  }, [branches])
+  /**
+   * The open folders as of now: changed only through `updateExpanded`, so a refresh or a
+   * branch that finishes loading never works from an older set than the user's last toggle.
+   */
+  const expandedRef = useRef<ReadonlySet<number>>(expanded)
+  const updateExpanded = useCallback(
+    (change: (current: ReadonlySet<number>) => ReadonlySet<number>) => {
+      const next = change(expandedRef.current)
+      expandedRef.current = next
+      setExpanded(next)
+    },
+    [],
+  )
+  /** The roots open on the first load. */
+  const treeOpened = useRef(false)
+  /**
+   * The folder whose path the tree last opened. The path opens once when a folder is chosen,
+   * not on every refresh: a collapsed ancestor stays collapsed.
+   */
+  const revealed = useRef<number | null>(null)
+  const rows = useMemo(() => visibleRows(branches, expanded), [branches, expanded])
 
-  const barId = outline.find(({ folder }) => folder.root === 'bar')?.folder.id ?? null
+  // A drag that ends anywhere is over (after the row's own drop handler, which runs first).
+  useEffect(() => {
+    const end = () => {
+      rowDrags.end()
+    }
+    window.addEventListener('dragend', end)
+    window.addEventListener('drop', end)
+    return () => {
+      window.removeEventListener('dragend', end)
+      window.removeEventListener('drop', end)
+    }
+  }, [])
+
+  const barId = branches.get(ROOTS)?.folders.find((folder) => folder.root === 'bar')?.id ?? null
   const folderId = selected ?? barId
 
   const reload = useCallback(() => {
     if (bridge === undefined) return
     const run = ++generation.current
     const api = bridge.bookmarks
-    api
-      .getFolders()
-      .then(async (folders) => {
-        const next = folderOutline(folders)
-        const bar = next.find(({ folder }) => folder.root === 'bar')?.folder.id
-        const wanted = selected ?? bar
-        // The chosen folder may have been deleted elsewhere: back to the bar.
-        const shown = next.some(({ folder }) => folder.id === wanted) ? wanted : bar
-        if (shown === undefined) throw new Error('no bookmarks bar folder')
+    const load = async () => {
+      const roots = await api.listSubfolders()
+      const bar = roots.folders.find((folder) => folder.root === 'bar')?.id
+      if (bar === undefined) throw new Error('no bookmarks bar folder')
+      const wanted = selected ?? bar
+      // The chosen folder may have been deleted elsewhere: back to the bar.
+      const listed = await api.listFolder(wanted).then(
+        (listing) => ({ shown: wanted, listing }),
+        async (error: unknown) => {
+          if (wanted === bar) throw error
+          report('list the chosen folder')(error)
+          return { shown: bar, listing: await api.listFolder(bar) }
+        },
+      )
+      const { shown } = listed
+      {
         // Main returns a page at a time; a folder shows the pages "Show more" asked for.
-        const first = await api.listFolder(shown)
+        const first = listed.listing
         const limit = shown === selected ? shownCount : BOOKMARK_LIST_PAGE
         let children = first.children
         while (children.length < Math.min(first.total, limit)) {
@@ -118,16 +208,136 @@ export function BookmarksPage() {
           children = [...children, ...next.children]
         }
         const contents = { ...first, children }
+
+        // The tree: the roots (first time), every open folder, and, when a folder was just
+        // chosen, the folders on the way to it.
+        const added = new Set<number>()
+        if (!treeOpened.current) for (const root of roots.folders) added.add(root.id)
+        const onPath = new Map<number, number>()
+        if (revealed.current !== shown) {
+          first.path.forEach((folder, index) => {
+            const child = first.path[index + 1]
+            if (child === undefined) return
+            added.add(folder.id)
+            onPath.set(folder.id, child.position)
+          })
+        }
+        const open = new Set([...expandedRef.current, ...added])
+        const loaded = new Map<number, Branch>([
+          [ROOTS, { folders: roots.folders, total: roots.total, next: null }],
+        ])
+        const gone = new Set<number>()
+        const previous = branchesRef.current
+        await Promise.all(
+          [...open].map((id) =>
+            loadBranch(api, id, previous.get(id)?.folders.length, onPath.get(id)).then(
+              (branch) => {
+                loaded.set(id, branch)
+              },
+              (error: unknown) => {
+                // Deleted meanwhile (elsewhere): it is no longer open.
+                report('load a folder of the tree')(error)
+                gone.add(id)
+              },
+            ),
+          ),
+        )
         if (run !== generation.current) return
-        setOutline(next)
+        treeOpened.current = true
+        revealed.current = shown
+        // Merged into the current state: a folder toggled while this ran keeps its toggle.
+        updateExpanded((current) => {
+          const next = new Set(current)
+          for (const id of added) next.add(id)
+          for (const id of gone) next.delete(id)
+          return next
+        })
+        setBranches((current) => {
+          const next = new Map(current)
+          for (const [id, branch] of loaded) next.set(id, branch)
+          for (const id of gone) next.delete(id)
+          return next
+        })
         if (shown !== selected) setSelected(shown)
         setListing({ status: 'ready', listing: contents })
+      }
+    }
+    load().catch((error: unknown) => {
+      report('list')(error)
+      if (run === generation.current) setListing({ status: 'error' })
+    })
+  }, [selected, shownCount, updateExpanded])
+
+  /** Opens or closes a branch of the tree; an opened branch loads its first page. */
+  const toggleFolder = (id: number, expand: boolean) => {
+    if (bridge === undefined) return
+    const api = bridge.bookmarks
+    updateExpanded((current) => {
+      const next = new Set(current)
+      if (expand) next.add(id)
+      else next.delete(id)
+      return next
+    })
+    if (!expand) {
+      // Closed branches are not kept: a refresh reloads only open ones.
+      setBranches((current) => {
+        const next = new Map(current)
+        next.delete(id)
+        return next
+      })
+      return
+    }
+    loadBranch(api, id)
+      .then((branch) => {
+        // Closed again meanwhile: not kept.
+        if (!expandedRef.current.has(id)) return
+        setBranches((current) => new Map(current).set(id, branch))
       })
       .catch((error: unknown) => {
-        report('list')(error)
-        if (run === generation.current) setListing({ status: 'error' })
+        report('open a folder of the tree')(error)
+        setNotice({ tone: 'error', text: 'That folder could not be opened.' })
       })
-  }, [selected, shownCount])
+  }
+
+  /**
+   * "Show more folders": the page after the branch's last loaded folder (D-076). If the branch
+   * changed since it was loaded (that folder went elsewhere, the count changed, or the page
+   * repeats a folder), the branch loads again from its start, one page further than before.
+   */
+  const loadMoreFolders = (parentId: number) => {
+    if (bridge === undefined) return
+    const api = bridge.bookmarks
+    const branch = branches.get(parentId)
+    const after = branch?.next
+    if (branch === undefined || after === undefined || after === null) return
+    const known = new Set(branch.folders.map((folder) => folder.id))
+    api
+      .listSubfolders(parentId, after)
+      .then(async (page) => {
+        if (!expandedRef.current.has(parentId)) return
+        const changed =
+          page.restarted ||
+          page.total !== branch.total ||
+          page.folders.some((folder) => known.has(folder.id))
+        if (changed) {
+          const fresh = await loadBranch(api, parentId, branch.folders.length + FOLDER_TREE_PAGE)
+          if (expandedRef.current.has(parentId)) {
+            setBranches((current) => new Map(current).set(parentId, fresh))
+          }
+          return
+        }
+        setBranches((current) => {
+          const branch = current.get(parentId)
+          if (branch?.next !== after) return current
+          return new Map(current).set(parentId, {
+            folders: [...branch.folders, ...page.folders],
+            total: page.total,
+            next: page.next,
+          })
+        })
+      })
+      .catch(report('load more folders'))
+  }
 
   useEffect(() => {
     reload()
@@ -153,10 +363,18 @@ export function BookmarksPage() {
       .finally(reload)
   }
 
+  /** Alt+Up/Down: `index` is where the node ends up. */
   const move = (id: number, parentId: number, index: number) => {
     if (bridge === undefined) return
     const api = bridge.bookmarks
     change(() => api.move(id, parentId, index), 'That could not be moved there.')
+  }
+
+  /** Drag and drop: into `slot` of `parentId`, counted before the move (D-075). */
+  const dropInto = (id: number, parentId: number, slot: number) => {
+    if (bridge === undefined) return
+    const api = bridge.bookmarks
+    change(() => api.drop(id, parentId, slot), 'That could not be moved there.')
   }
 
   const removeNode = async (node: BookmarkNode) => {
@@ -177,6 +395,20 @@ export function BookmarksPage() {
       report('count folder')(error)
       setNotice({ tone: 'error', text: 'The folder could not be deleted.' })
     }
+  }
+
+  /** "Move to…" lists every folder: they are loaded when it opens, not with the tree. */
+  const openMoveDialog = (node: BookmarkNode) => {
+    if (bridge === undefined) return
+    bridge.bookmarks
+      .getFolders()
+      .then((folders) => {
+        setDialog({ kind: 'move', node, outline: folderOutline(folders) })
+      })
+      .catch((error: unknown) => {
+        report('list folders')(error)
+        setNotice({ tone: 'error', text: 'The folders could not be listed.' })
+      })
   }
 
   const runTransfer = (action: 'import' | 'export' | 'chrome') => {
@@ -296,11 +528,15 @@ export function BookmarksPage() {
       {current !== null && (
         <div className="flex gap-6">
           <FolderTree
-            outline={outline}
+            rows={rows}
             selected={current.folder.id}
             onSelect={select}
-            onDropInto={(id, parentId) => {
-              move(id, parentId, MAX_BOOKMARK_NODES)
+            onToggle={toggleFolder}
+            onLoadMore={loadMoreFolders}
+            isOurDrag={isOurDrag}
+            onDropInto={(event, parentId) => {
+              const id = draggedRow(event)
+              if (id !== null && id !== parentId) dropInto(id, parentId, MAX_BOOKMARK_NODES)
             }}
           />
           <section aria-label="Folder contents" className="min-w-0 flex-1">
@@ -330,7 +566,7 @@ export function BookmarksPage() {
                 reload()
               }}
               onMove={(node) => {
-                setDialog({ kind: 'move', node })
+                openMoveDialog(node)
               }}
               onRemove={(node) => {
                 void removeNode(node)
@@ -338,8 +574,11 @@ export function BookmarksPage() {
               onReorder={(id, index) => {
                 move(id, current.folder.id, index)
               }}
+              onDropAt={(id, slot) => {
+                dropInto(id, current.folder.id, slot)
+              }}
               onDropInto={(id, parentId) => {
-                move(id, parentId, MAX_BOOKMARK_NODES)
+                dropInto(id, parentId, MAX_BOOKMARK_NODES)
               }}
             />
             {current.children.length < current.total && (
@@ -364,7 +603,6 @@ export function BookmarksPage() {
       {dialog !== null && bridge !== undefined && (
         <PageDialog
           dialog={dialog}
-          outline={outline}
           folderId={folderId}
           api={bridge.bookmarks}
           onClose={() => {
@@ -382,18 +620,14 @@ export function BookmarksPage() {
   )
 }
 
-type BookmarksApi = NonNullable<typeof bridge>['bookmarks']
-
 function PageDialog({
   dialog,
-  outline,
   folderId,
   api,
   onClose,
   onDone,
 }: {
   readonly dialog: Dialog
-  readonly outline: Outline
   readonly folderId: number | null
   readonly api: BookmarksApi
   readonly onClose: () => void
@@ -443,7 +677,7 @@ function PageDialog({
       return (
         <MoveDialog
           node={dialog.node}
-          folders={outline}
+          folders={dialog.outline}
           onCancel={onClose}
           onMove={async (target) => {
             await api.move(dialog.node.id, target, MAX_BOOKMARK_NODES)
@@ -469,76 +703,13 @@ function PageDialog({
   }
 }
 
-/** Reads a dragged bookmark id, if the drag is one of ours. */
-function draggedId(event: DragEvent): number | null {
-  const raw = event.dataTransfer.getData(DRAG_TYPE)
-  const id = Number(raw)
-  return raw !== '' && Number.isSafeInteger(id) && id > 0 ? id : null
+/** The bookmark or folder this page is dragging, if the event is that drag. */
+function draggedRow(event: DragEvent): number | null {
+  return rowDrags.current(event.dataTransfer.types)
 }
 
 function isOurDrag(event: DragEvent): boolean {
-  return event.dataTransfer.types.includes(DRAG_TYPE)
-}
-
-function FolderTree({
-  outline,
-  selected,
-  onSelect,
-  onDropInto,
-}: {
-  readonly outline: Outline
-  readonly selected: number
-  readonly onSelect: (id: number) => void
-  readonly onDropInto: (id: number, parentId: number) => void
-}) {
-  const [dropTarget, setDropTarget] = useState<number | null>(null)
-  return (
-    <nav aria-label="Bookmark folders" className="w-56 shrink-0">
-      <ul data-testid="bookmark-folder-tree" className="flex flex-col gap-0.5">
-        {outline.map(({ folder, depth }) => (
-          <li key={folder.id}>
-            <button
-              type="button"
-              data-testid="bookmark-folder-tree-item"
-              data-folder-id={folder.id}
-              aria-current={folder.id === selected ? 'page' : undefined}
-              title={folder.title}
-              className={cx(
-                'flex h-8 w-full min-w-0 items-center gap-2 rounded-md pr-2 text-left text-[13px]',
-                folder.id === selected
-                  ? 'bg-surface-3 text-text'
-                  : 'text-text-muted hover:bg-surface-2 hover:text-text',
-                dropTarget === folder.id && 'ring-2 ring-accent/50',
-              )}
-              style={{ paddingLeft: 8 + Math.min(depth, 12) * 14 }}
-              onClick={() => {
-                onSelect(folder.id)
-              }}
-              onDragOver={(event) => {
-                if (!isOurDrag(event)) return
-                event.preventDefault()
-                event.dataTransfer.dropEffect = 'move'
-                setDropTarget(folder.id)
-              }}
-              onDragLeave={() => {
-                setDropTarget(null)
-              }}
-              onDrop={(event) => {
-                setDropTarget(null)
-                const id = draggedId(event)
-                if (id === null) return
-                event.preventDefault()
-                if (id !== folder.id) onDropInto(id, folder.id)
-              }}
-            >
-              <Folder size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
-              <span className="truncate">{folder.title}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </nav>
-  )
+  return draggedRow(event) !== null
 }
 
 function FolderHeader({
@@ -629,6 +800,7 @@ function FolderContents({
   onMove,
   onRemove,
   onReorder,
+  onDropAt,
   onDropInto,
 }: {
   readonly listing: BookmarkFolderListing
@@ -639,6 +811,8 @@ function FolderContents({
   readonly onMove: (node: BookmarkNode) => void
   readonly onRemove: (node: BookmarkNode) => void
   readonly onReorder: (id: number, index: number) => void
+  /** A row dropped into the gap `slot` of this folder (counted before the move). */
+  readonly onDropAt: (id: number, slot: number) => void
   readonly onDropInto: (id: number, parentId: number) => void
 }) {
   const [drop, setDrop] = useState<DropIndicator | null>(null)
@@ -710,7 +884,8 @@ function FolderContents({
                 return
               }
               const from = indexOf(id)
-              onReorder(id, moveIndexFor(from === -1 ? null : from, index, place))
+              const slot = dropSlotFor(from === -1 ? null : from, index, place)
+              if (slot !== null) onDropAt(id, slot)
             }}
           />
         ),
@@ -761,14 +936,19 @@ function BookmarkRow({
       data-kind={node.kind}
       draggable
       className={cx(
-        'group relative flex h-12 items-center gap-1 rounded-md pr-1 hover:bg-surface-2',
+        // Folders have one line of text, bookmarks two (title and URL).
+        'group relative flex items-center gap-1 rounded-md pr-1 hover:bg-surface-2',
+        isFolder ? 'h-9' : 'h-12',
         drop === 'into' && 'bg-surface-2 ring-2 ring-accent/50',
         drop === 'before' && 'shadow-[inset_0_2px_0_var(--color-accent)]',
         drop === 'after' && 'shadow-[inset_0_-2px_0_var(--color-accent)]',
       )}
       onDragStart={(event) => {
-        event.dataTransfer.setData(DRAG_TYPE, String(node.id))
+        rowDrags.start(node.id, event.dataTransfer)
         event.dataTransfer.effectAllowed = 'move'
+      }}
+      onDragEnd={() => {
+        rowDrags.end()
       }}
       onDragOver={(event) => {
         if (!isOurDrag(event)) return
@@ -778,7 +958,7 @@ function BookmarkRow({
       }}
       onDragLeave={onDragLeaveRow}
       onDrop={(event) => {
-        const id = draggedId(event)
+        const id = draggedRow(event)
         if (id === null) return
         event.preventDefault()
         onDropRow(id, placeOf(event))

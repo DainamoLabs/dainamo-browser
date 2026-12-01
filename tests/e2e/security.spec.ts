@@ -34,9 +34,11 @@ test.describe('browser UI renderer', () => {
         groupKeys: Object.keys(bridge.tabGroups).sort(),
       }
     })
-    // Typed methods only (D5): the bar opens bookmarks by id, never by a URL it sends.
+    // Typed methods only (D5): the bar opens bookmarks by id, never by a URL it sends; drops
+    // name a bookmark, a tab or a link that main checks (D-075).
     expect(globals.bookmarkKeys).toEqual([
       'bookmarkTab',
+      'drop',
       'getBar',
       'getFolders',
       'move',

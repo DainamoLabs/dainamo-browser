@@ -8,7 +8,10 @@ import type { IpcRouter } from '../router'
  */
 export function registerTabDragHandlers(
   router: IpcRouter,
-  controller: Pick<TabDragController, 'setLayout' | 'detach' | 'drop' | 'cancel'>,
+  controller: Pick<
+    TabDragController,
+    'setLayout' | 'detach' | 'drop' | 'cancel' | 'isOverOwnWindow'
+  >,
   isBrowserUi: (contentsId: number) => boolean,
 ): void {
   const own = (senderId: number) => {
@@ -25,4 +28,7 @@ export function registerTabDragHandlers(
   router.handle('tabs:drag-cancel', (_request, { senderId }) => {
     controller.cancel(own(senderId))
   })
+  router.handle('tabs:drag-over-own-window', (_request, { senderId }) =>
+    controller.isOverOwnWindow(own(senderId)),
+  )
 }

@@ -8,6 +8,7 @@ const controller = {
   detach: vi.fn(),
   drop: vi.fn(() => 'moved' as const),
   cancel: vi.fn(),
+  isOverOwnWindow: vi.fn(() => true),
 }
 const layout = {
   left: 80,
@@ -47,6 +48,11 @@ describe('tab drag IPC (D-065)', () => {
     })
     await router.call('tabs:drag-cancel', SENDERS.chrome)
     expect(controller.cancel).toHaveBeenCalledWith(SENDERS.chrome)
+    await expect(router.call('tabs:drag-over-own-window', SENDERS.chrome)).resolves.toEqual({
+      ok: true,
+      value: true,
+    })
+    expect(controller.isOverOwnWindow).toHaveBeenCalledWith(SENDERS.chrome)
   })
 
   it.each([
@@ -62,11 +68,13 @@ describe('tab drag IPC (D-065)', () => {
     ['tabs:drag-detach', { subject: { kind: 'window', id: 1 } }],
     ['tabs:drag-detach', {}],
     ['tabs:drag-drop', { now: true }],
+    ['tabs:drag-over-own-window', { uiId: 2 }],
   ])('rejects malformed %s payloads', async (channel, payload) => {
     await expect(router.call(channel, SENDERS.chrome, payload)).resolves.toMatchObject(invalid)
     expect(controller.setLayout).not.toHaveBeenCalled()
     expect(controller.detach).not.toHaveBeenCalled()
     expect(controller.drop).not.toHaveBeenCalled()
+    expect(controller.isOverOwnWindow).not.toHaveBeenCalled()
   })
 
   it('refuses internal pages, the overlay and unknown senders', async () => {
@@ -78,6 +86,9 @@ describe('tab drag IPC (D-065)', () => {
         router.call('tabs:drag-detach', sender, { subject: { kind: 'tab', tabId: 3 } }),
       ).resolves.toMatchObject(forbidden)
       await expect(router.call('tabs:drag-drop', sender)).resolves.toMatchObject(forbidden)
+      await expect(router.call('tabs:drag-over-own-window', sender)).resolves.toMatchObject(
+        forbidden,
+      )
       await expect(router.call('tabs:drag-cancel', sender)).resolves.toMatchObject(forbidden)
     }
     expect(controller.detach).not.toHaveBeenCalled()

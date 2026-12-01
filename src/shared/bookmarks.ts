@@ -86,3 +86,21 @@ export function folderOutline<T extends OutlineFolder>(
   }
   return result
 }
+
+/** Most subfolders one `bookmarks:list-subfolders` call returns (the page's lazy tree). */
+export const FOLDER_TREE_PAGE = 500
+
+/**
+ * Where a node dropped into the slot `slot` of folder `parentId` ends up (D-075). A drop names
+ * the gap it was dropped in, counted among the folder's children *before* the move (0: before
+ * the first child). Main's move takes the index the node has *after* leaving its old place, so
+ * a node moved down within its own folder lands one lower. `slot` may be past the end (the end).
+ */
+export function indexForSlot(
+  node: { readonly parentId: number | null; readonly position: number },
+  parentId: number,
+  slot: number,
+): number {
+  const at = Math.max(0, slot)
+  return node.parentId === parentId && node.position < at ? at - 1 : at
+}

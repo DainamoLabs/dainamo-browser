@@ -18,18 +18,17 @@ export function dropPlaceOf(offsetY: number, height: number, isFolder: boolean):
 }
 
 /**
- * The `index` to send to main's move for a node dropped next to the row at `targetIndex` of
- * the same listing. Main takes the index the node ends up at after it left its old place, so
- * moving down within the same folder counts one less. `fromIndex` is null when the node
- * comes from another folder.
+ * The gap a row dropped next to the row at `targetIndex` of the same listing goes into (the
+ * `slot` of main's drop, counted before the move, D-075), or null when it would stay where it
+ * is (dropped beside itself). `fromIndex` is null when the row comes from another folder.
  */
-export function moveIndexFor(
+export function dropSlotFor(
   fromIndex: number | null,
   targetIndex: number,
   place: 'before' | 'after',
-): number {
+): number | null {
   const slot = place === 'before' ? targetIndex : targetIndex + 1
-  return fromIndex !== null && fromIndex < slot ? slot - 1 : slot
+  return fromIndex !== null && (slot === fromIndex || slot === fromIndex + 1) ? null : slot
 }
 
 /** What to tell the user after an import. */

@@ -117,6 +117,31 @@ describe.each(PLATFORMS)('shortcuts on %s', (platform) => {
     expect(press(platform, 'b', mod)).toBeUndefined()
   })
 
+  it("focuses the bookmarks bar with Chrome's key, never clashing with the toggle", () => {
+    // Windows and Linux: Alt+Shift+B; macOS: Cmd+Option+Shift+B (Option alone types a letter).
+    expect(press('win32', 'B', { alt: true, shift: true })).toBe('focus-bookmarks-bar')
+    expect(press('linux', 'B', { alt: true, shift: true })).toBe('focus-bookmarks-bar')
+    expect(press('darwin', 'B', { alt: true, shift: true })).toBeUndefined()
+    // Option changes the letter on macOS: the physical key decides.
+    expect(
+      matchCommand(
+        commandDefinitions('darwin'),
+        {
+          type: 'keyDown',
+          key: 'ı',
+          code: 'KeyB',
+          meta: true,
+          control: false,
+          alt: true,
+          shift: true,
+        },
+        'darwin',
+      )?.id,
+    ).toBe('focus-bookmarks-bar')
+    expect(press('darwin', 'B', { meta: true, shift: true })).toBe('toggle-bookmarks-bar')
+    expect(press('win32', 'B', { control: true, alt: true, shift: true })).toBeUndefined()
+  })
+
   it('needs exact modifiers and key-down events', () => {
     expect(press(platform, 't')).toBeUndefined()
     expect(press(platform, 't', { ...mod, alt: true })).toBeUndefined()

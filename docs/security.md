@@ -51,6 +51,12 @@ is a foundational constraint. These invariants apply to every change.
     in main (a folder where a folder is needed, no roots moved or deleted, no cycles, depth
     and count bounds); the bar opens bookmarks **by id**, and main reads the URL and opens
     only http(s).
+  - Drops (D9, D-075): `bookmarks:drop` serves the browser UI and `dainamo://bookmarks`;
+    `list-subfolders` the page only. From the browser UI the target must be the bar root
+    or a folder on the bar (main refuses deeper targets); the page may only move
+    bookmarks. A tab source is a tab id of the **sender's own window**, and main bookmarks
+    that tab's committed page, never a URL the UI supplies. `tabs:drag-over-own-window`
+    (browser UI only) answers from main's own pointer reading and window order.
   - `pages:open-url`: `dainamo://history` and `dainamo://bookmarks` only, and only http(s)
     URLs, re-checked in main.
   - Web content has no bridge at all, and other internal pages get `[forbidden]`. Unit tests
@@ -636,6 +642,17 @@ Page titles, URLs and favicons are untrusted.
   through `menuLabelText` and dialogs through `untrustedLine` (D-058).
 - Links from history or bookmarks navigate through IPC with scheme validation, never via raw
   `href`.
+- Links dropped on the bookmarks bar (D9, D-075) come from web pages or other apps and are
+  untrusted: the UI takes the first `text/uri-list` entry only if it is http(s) and at most
+  8,192 characters, and the title from the first link's text in `text/html` (at most
+  64 KB) with tags stripped by a small text scanner, never an HTML parser or
+  `innerHTML` (the browser UI requires Trusted Types). zod bounds both again, and the
+  bookmark service re-validates the URL (http(s), no credentials) and cleans the title
+  (D-058). `DataTransfer` data never says what is dragged: a page can forge any type, so
+  a drop is a move (or a tab bookmark) only if this renderer's own `dragstart` recorded
+  it, and only while the drop carries that drag's random per-drag type; any other drag
+  makes the record stale and it is dropped (D-075). The bookmarks page works the same
+  way: a drop from a page in another window carrying a bookmark id moves nothing.
 
 ### Remote debugging
 

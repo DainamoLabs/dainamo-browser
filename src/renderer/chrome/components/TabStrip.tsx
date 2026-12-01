@@ -11,6 +11,8 @@ import {
   type DropItem,
 } from '@shared/tab-drop'
 import { bridge } from '../bridge'
+import { barTargetAt, dropOnBar, setTabBarDrop } from '../state/bar-drop'
+import { useBookmarksBar } from '../state/bookmarks-bar'
 import { activateTab, createTab } from '../state/tab-actions'
 import { useTabs } from '../state/tabs'
 import { useWindowState } from '../state/window-state'
@@ -111,7 +113,8 @@ function reportLayout(
  * marker shows where it would land; dropping asks main to move it there (main decides pinning
  * and groups by the shared rules of `@shared/tab-drop`). Dragged away from the strip, it
  * leaves it: main follows the pointer over every window and the drop lands in the strip under
- * it, or in a new window. Esc cancels.
+ * it, or in a new window. Esc cancels. A tab released over this window's bookmarks bar is
+ * bookmarked there instead and does not move (D-075).
  */
 export function TabStrip() {
   const tabs = useTabs((s) => s.tabs)
@@ -138,6 +141,7 @@ export function TabStrip() {
     const current = press.current
     press.current = null
     setDrag(null)
+    setTabBarDrop(null)
     const strip = stripRef.current
     if (current !== null && strip?.hasPointerCapture(current.pointerId) === true) {
       strip.releasePointerCapture(current.pointerId)
@@ -278,7 +282,14 @@ export function TabStrip() {
       if (!beginDrag(current)) return
     }
     const { drag: measured } = current
-    if (measured === null || current.detached) return
+    if (measured === null) return
+    if (current.detached) {
+      // Over this window's bookmarks bar, a tab would be bookmarked there (D-075).
+      if (current.subject.kind === 'tab') {
+        setTabBarDrop(barTargetAt(event.clientX, event.clientY))
+      }
+      return
+    }
     if (isDetached(measured.strip, event.clientY)) {
       current.detached = true
       setDrag({ subject: current.subject, offset: 0, marker: null, detached: true })
@@ -333,13 +344,37 @@ export function TabStrip() {
     if (current?.pointerId !== event.pointerId) return
     endPress()
     if (current.drag === null) return
-    if (current.detached) {
+    const { subject } = current
+    const onBar =
+      current.detached && subject.kind === 'tab' ? barTargetAt(event.clientX, event.clientY) : null
+    const dropDetached = () =>
       bridge.tabs
         .dragDrop()
         .catch(report('drop', current.subject))
         .finally(() => {
           setRemoteMarker(null)
         })
+    if (onBar !== null && subject.kind === 'tab') {
+      // Over this window's bookmarks bar, unless another window is in front of it (main
+      // knows the window order): the tab is bookmarked there and stays put (D-075).
+      bridge.tabs
+        .dragIsOverOwnWindow()
+        .then(async (own) => {
+          if (!own) return dropDetached()
+          await bridge.tabs.dragCancel()
+          setRemoteMarker(null)
+          dropOnBar({ kind: 'tab', tabId: subject.tabId }, onBar, useBookmarksBar.getState().rootId)
+        })
+        .catch((error: unknown) => {
+          report('drop on the bookmarks bar', subject)(error)
+          // The drag must not outlive the release.
+          bridge.tabs.dragCancel().catch(report('cancel drag', subject))
+          setRemoteMarker(null)
+        })
+      return
+    }
+    if (current.detached) {
+      void dropDetached()
       return
     }
     dropAlongStrip(current, event.clientX)

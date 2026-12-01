@@ -4,6 +4,7 @@ import type {
   AuthCredentials,
   Bookmark,
   BookmarkBarState,
+  BookmarkDropSource,
   BookmarkEditRequest,
   BookmarkNode,
   ContentInsets,
@@ -76,6 +77,8 @@ export interface ChromeBridge {
     dragDrop(): Promise<TabDropOutcome>
     /** Esc or a lost pointer during a detached drag. */
     dragCancel(): Promise<void>
+    /** Whether the pointer is over this window, not one in front of it (D-075). */
+    dragIsOverOwnWindow(): Promise<boolean>
     /** Main shows (x, CSS px) or hides (null) where a drag would drop in this strip. */
     onDragMarker(listener: (x: number | null) => void): () => void
     /** Main ended this window's drag (it never ended, or failed). */
@@ -110,6 +113,8 @@ export interface ChromeBridge {
     onEditBookmark(listener: (tabId: TabId) => void): () => void
     /** Cmd/Ctrl+F: focus the tab's find bar input. Returns an unsubscribe function. */
     onFocusFindBar(listener: (tabId: TabId) => void): () => void
+    /** The focus-bookmarks-bar command (D-077). Returns an unsubscribe function. */
+    onFocusBookmarksBar(listener: () => void): () => void
   }
   /**
    * The find bar. Main owns each tab's find state (`TabState.find`); opening it is the
@@ -154,8 +159,13 @@ export interface ChromeBridge {
       fromIndex: number,
       anchor: { readonly x: number; readonly y: number },
     ): Promise<void>
-    /** A bar item's right-click menu. */
-    showContextMenu(id: number): Promise<void>
+    /** A bar item's right-click menu; below `anchor` when opened from the keyboard. */
+    showContextMenu(id: number, anchor?: { readonly x: number; readonly y: number }): Promise<void>
+    /**
+     * A drop on the bar (D-075): a bar item moved, or a tab or a link bookmarked, into the bar
+     * or a folder on it at `slot` (the gap, counted before the move). Main validates it all.
+     */
+    drop(source: BookmarkDropSource, parentId: number, slot: number): Promise<BookmarkNode>
     /** Returns an unsubscribe function. */
     onBarChanged(listener: (state: BookmarkBarState) => void): () => void
     /** The bar's "Edit…" asks the UI to show its editor. Returns an unsubscribe function. */

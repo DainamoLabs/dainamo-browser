@@ -2040,3 +2040,110 @@ answer would change nothing.
 **Rejected:** writing the default with `setUserDefault`, which would persist in the user's
 preferences; passing `-ApplePersistenceIgnoreState YES` only in the e2e launcher, which
 would hide the problem in tests and leave it in the product.
+
+### D-075 — Drag and drop on the bookmarks bar: one main-side drop intent (2026-12-01)
+
+**Decision:** Every drop onto the bookmarks bar, and every row drag on the bookmarks page,
+is one IPC intent, `bookmarks:drop {source, parentId, slot}`, and main does the work. The
+source is a bookmark id (a move), a tab id (bookmark that tab's committed page; the tab
+stays where it is) or a link (`{url, title}`, bounded by zod and re-validated by the
+bookmark service: http(s) only, credentials dropped, title cleaned, D-058). `slot` is the
+gap the user dropped into, counted **before** the move, so the UI never does index
+arithmetic; main converts it (`indexForSlot`: one less when the node moves later in its own
+folder). Main checks the parent is a folder, the move has no cycle and stays within the
+depth bounds, then announces the change and every bar redraws.
+
+- From the browser UI, the target must be the bar root or a folder directly on the bar:
+  the bar never shows anything deeper, so main refuses anything else (`invalid-request`).
+  From `dainamo://bookmarks`, only bookmark sources are accepted (the page has no tabs and
+  no links to drop).
+- A folder takes a drop **on** its middle half (into it, at its end); the outer quarters
+  and other items are split at their middle into a gap, shown by a 2 px accent marker as in
+  D7's tab strip. Folders do not open on hover. A folder is never dropped into itself.
+- What is being dragged is known only from the renderer's own module state
+  (`ui/internal-drag.ts`, used by the bar and by the bookmarks page), set by its own
+  `dragstart`. `DataTransfer` data is never trusted for it: a page can put any type in a
+  drag. The drag also gets a random per-drag type (`application/x-dainamo-drag-<uuid>`),
+  and the remembered drag counts only for events that carry it; any other drag makes it
+  forgotten, as do `dragend` and `drop` anywhere in the window. A source that disappears
+  mid-drag (the page icon when the tab stops being bookmarkable, a deleted bar item, the
+  bar hidden) therefore never leaves a stale drag that a later file or text drop would
+  turn into a bookmark or a move. Anything else carrying `text/uri-list` is a link drop.
+- A tab dragged out of the strip (D7's pointer drag) and released over the window's bar
+  becomes a tab drop only if main confirms that this window is the one under the pointer
+  (`tabs:drag-over-own-window`, the topmost window by focus order); over a window in front
+  of it, D7's drop runs. The tab drag is cancelled and the tab stays. The address bar's
+  page icon is a native drag source with the same tab source; it carries the page's URL
+  and an escaped `<a href>title</a>` so other windows and apps get the title too.
+- Private windows: drops create bookmarks, as in Chrome and as the star already does.
+  Bookmarks are the one thing a private window writes to the profile (D-051).
+- Esc cancels (Chromium ends the HTML drag; D7's own drag handles a tab).
+
+**Rejected:** sending a target index computed in the renderer (two sources of truth for
+positions); a separate channel per source; opening folders on hover while dragging (slow
+to use, and a native menu cannot be a drop target); reading the dragged id from
+`DataTransfer` (forgeable by pages).
+
+**Not done:** a bar item dragged onto another window's bar is added there as a copy (a
+link bookmark), not moved: the other window's renderer has no record of the drag. Making
+it a move needs a main-side registry of active drags keyed by the per-drag type, which can
+come later.
+
+### D-076 — The bookmarks page's folder tree loads lazily and is virtualized (2026-12-01)
+
+**Decision:** The page no longer reads every folder (`get-folders`) to draw its tree. It
+lists the two roots, then a folder's subfolders when that folder is expanded, through
+`bookmarks:list-subfolders {parentId?, after?}` (`dainamo://bookmarks` only): 500 at a
+time, each with `hasSubfolders` so leaf folders show no chevron, plus the folder's
+subfolder count. Paging is keyset by **the last folder loaded**: `after` is its id, main
+reads where it is now and returns the folders after that position. If it is gone or in
+another folder, main returns the first page with `restarted: true`. The page loads the
+branch again from its start (one page further than before) when the answer is restarted,
+when the count changed, or when it repeats a folder already shown, so a concurrent delete,
+insert or move never makes "Show more" skip or repeat folders. The queries use the partial
+index `bookmarks_folders (parent_id, position) WHERE url IS NULL` (a unit test reads the
+query plan: no scan, no temporary B-tree). A branch longer than 500 ends in a "Show N more
+folders" row. Collapsing a folder forgets its loaded branch. The path to a folder opens
+once, when it is chosen (a refresh does not reopen an ancestor the user collapsed), and a
+refresh merges into the current state, so a folder toggled while it runs keeps its
+toggle. Rows are 30 px and only those in view (plus 10 above and below) are drawn; the
+focused row is always drawn so focus survives scrolling.
+
+Measured on macOS arm64 (built app, Playwright, 100,000 nodes: 5,000 folders and 95,000
+bookmarks, one folder with 1,199 subfolders): opening the page 89–150 ms, expanding the
+1,199-subfolder folder 51–66 ms (542 rows, under 120 drawn), "Show 500 more" 95–98 ms,
+selecting a folder with 99 subfolders and 19 bookmarks 108–124 ms (six runs).
+
+**Rejected:** loading the whole tree and virtualizing only the drawing (the IPC and the
+React state still grow with the profile); paging by offset or by the last position
+(positions are dense and renumber on every insert, move or delete, so a position is an
+offset in disguise: folders are skipped or repeated after a concurrent change); a
+virtualization library (a fixed row height makes it a few
+lines, and AGENTS.md asks for no new dependency).
+
+The "Move to…" dialog still reads every folder when it opens (it is a flat list).
+
+### D-077 — The bookmarks bar is a toolbar; the bookmarks page tree is an ARIA tree (2026-12-01)
+
+**Decision:** The bar is `role="toolbar"` with one tab stop (roving `tabindex`) over its
+items and the "»" button: Left/Right move without wrapping, Home/End go to the ends,
+Enter/Space open (the button's own behaviour), Down or Enter on a folder or "»" opens its
+native menu, and Shift+F10 or the context-menu key opens the item's context menu anchored
+below the item. The tab stop is kept by item id, so it follows its item when others are
+added or removed around it; when the focused item is deleted, the item now in its place
+(or the last) takes the focus. The "Focus Bookmarks Bar" command focuses the bar's tab
+stop: Cmd+Option+Shift+B on macOS, Alt+Shift+B elsewhere (the Windows and Linux key matches
+Chrome's). It is in the Bookmarks menu. Main first checks that the bar is shown and has an
+item; otherwise it does nothing, so the focus stays in the page instead of moving to the
+browser UI. On macOS the
+Option-modified key reports `ı`, so the binding matches on the physical key code, as other
+Option shortcuts do. The page's folder tree follows the WAI-ARIA tree pattern
+(`aria-level`, `aria-setsize`, `aria-posinset`, `aria-expanded`, `aria-selected`;
+Up/Down/Home/End, Right expands or enters, Left collapses or goes to the parent,
+Enter/Space selects, typing a character jumps to the next folder starting with it). Focus
+rings are the theme's `:focus-visible` outline (`--focus-ring`), drawn inside bar items so
+neighbours do not cover it.
+
+**Rejected:** Cmd/Ctrl+Shift+B variants (taken by "Toggle bookmarks bar", D-054);
+Alt+Shift+T (Chrome's "focus the toolbar", which Dainamo does not have yet); wrapping
+arrow keys (WAI-ARIA leaves it optional; not wrapping matches the tab strip).
