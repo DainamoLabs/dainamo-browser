@@ -60,6 +60,33 @@ describe('keyboard dispatcher', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
+  it('leaves find keys to the page and its menu accelerators on macOS (D-037)', () => {
+    for (const target of ['tab', 'browser-ui'] as const) {
+      const { run, press } = setup(target)
+      for (const input of [
+        { key: 'f', code: 'KeyF', meta: true },
+        { key: 'g', code: 'KeyG', meta: true },
+        { key: 'G', code: 'KeyG', meta: true, shift: true },
+      ]) {
+        expect(press(input)).toEqual({ consumed: false, prevented: false })
+      }
+      expect(run).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(['win32', 'linux'] as const)('reserves the find keys on %s (D-037)', (platform) => {
+    const { run, press } = setup('tab', platform)
+    expect(press({ key: 'f', code: 'KeyF', control: true })).toEqual({
+      consumed: true,
+      prevented: true,
+    })
+    expect(run).toHaveBeenLastCalledWith('find', { windowId: 7 }, 'keyboard')
+    expect(press({ key: 'F3', code: 'F3' }).prevented).toBe(true)
+    expect(run).toHaveBeenLastCalledWith('find-next', { windowId: 7 }, 'keyboard')
+    expect(press({ key: 'F3', code: 'F3', shift: true }).prevented).toBe(true)
+    expect(run).toHaveBeenLastCalledWith('find-previous', { windowId: 7 }, 'keyboard')
+  })
+
   it('stops loading on Esc from a page but still gives the page the key', () => {
     const tab = setup('tab')
     expect(tab.press({ key: 'Escape', code: 'Escape' })).toEqual({

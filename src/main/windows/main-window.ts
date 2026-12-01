@@ -7,18 +7,24 @@ import { buildPaths } from '../app/paths'
 import type { WindowContent } from '../commands/browser-commands'
 import type { CommandRegistry } from '../commands/command-registry'
 import { attachKeyboardShortcuts } from '../commands/keyboard-dispatcher'
+import {
+  attachBrowserUiContextMenu,
+  attachPageContextMenu,
+  showTabContextMenu,
+} from '../context-menu/context-menu'
 import { windowStateOf } from '../ipc/handlers/window'
 import type { IpcRouter } from '../ipc/router'
-import type { Logger } from '../logging'
+import { createLogger, type Logger } from '../logging'
 import { BROWSER_UI_URL } from '../protocols/internal-routes'
 import { secureWebPreferences } from '../security/web-preferences'
 import { externalApps } from '../navigation/external-apps'
+import type { TabId } from '@shared/ipc/contract'
 import type { SearchEngine } from '@shared/search-engines'
 import type { BookmarkService } from '../services/bookmarks'
 import type { VisitRecorder } from '../services/history'
 import { sessionSignature } from '../services/session'
 import type { FaviconLoader } from '../tabs/favicon-loader'
-import { TabManager, type ClosedTab } from '../tabs/tab-manager'
+import { TabManager, tabForContents, type ClosedTab } from '../tabs/tab-manager'
 
 /** Mirrors --surface-0 and --text-muted in src/renderer/ui/styles/theme.css. */
 const FRAME_COLOR = '#0b0b0d'
@@ -62,6 +68,15 @@ export interface MainWindowDeps {
   readonly commands: CommandRegistry
   readonly history: VisitRecorder
   readonly bookmarks: Pick<BookmarkService, 'isBookmarked' | 'onChange'>
+  /** "Ask where to save each file" (the context menu's Save Image label). */
+  readonly askWhereToSave: () => boolean
+  /**
+   * Each window's tab strip menu by browser UI webContents id (`tabs:show-context-menu`);
+   * the window adds its own and removes it when it closes.
+   */
+  readonly tabMenus: Map<number, (tabId: TabId) => void>
+  /** Whether "reopen closed tab" has a tab to reopen. */
+  readonly canReopenClosedTab: () => boolean
   /** What the window opens with; a new-tab page by default. */
   readonly content?: WindowContent
   /** The tabs changed (opened, closed, moved, activated, navigated): the session saves. */
@@ -84,6 +99,9 @@ export function createMainWindow({
   commands,
   history,
   bookmarks,
+  askWhereToSave,
+  tabMenus,
+  canReopenClosedTab,
   content,
   onTabsChanged,
   onClosing,
@@ -114,6 +132,13 @@ export function createMainWindow({
     target: 'browser-ui',
     windowId: () => windowId,
   })
+  // The browser UI's fields get an edit menu; the tab strip asks for its own over IPC.
+  const contextMenuLog = createLogger('context-menu')
+  const detachUiContextMenu = attachBrowserUiContextMenu(win.webContents, {
+    window: win,
+    searchEngine,
+    log: contextMenuLog,
+  })
   /** The session-relevant state last reported, so other updates schedule no save. */
   let savedSignature = ''
   const tabs = new TabManager({
@@ -141,13 +166,33 @@ export function createMainWindow({
       onTabsChanged?.()
     },
     ...(onTabClosed !== undefined && { onTabClosed }),
-    // Tab webContents (popups and restored tabs included); listeners go with the webContents.
+    // Tab webContents (popups and restored tabs included); detached when the tab closes.
     onTabContents: (contents) => {
-      attachKeyboardShortcuts(contents, {
+      const detachShortcuts = attachKeyboardShortcuts(contents, {
         registry: commands,
         target: 'tab',
         windowId: () => windowId,
       })
+      const detachContextMenu = attachPageContextMenu(contents, {
+        window: win,
+        tabOf: tabForContents,
+        openInBackground: (contentsId, url) => {
+          try {
+            tabs.openFromTab(contentsId, url, 'background-tab')
+          } catch (error) {
+            contextMenuLog.warn('could not open a link from the context menu', { error })
+          }
+        },
+        searchEngine,
+        askWhereToSave,
+        // DevTools for pages in development runs only (docs/security.md).
+        allowInspect: !app.isPackaged,
+        log: contextMenuLog,
+      })
+      return () => {
+        detachContextMenu()
+        detachShortcuts()
+      }
     },
     onEmpty: () => {
       // Closing the last tab closes the window, as in other desktop browsers.
@@ -155,6 +200,17 @@ export function createMainWindow({
     },
   })
   tabManagers.set(uiContentsId, tabs)
+  tabMenus.set(uiContentsId, (tabId) => {
+    showTabContextMenu(tabId, {
+      window: win,
+      manager: tabs,
+      canReopen: canReopenClosedTab,
+      reopenClosedTab: () => {
+        commands.run('reopen-closed-tab', { windowId }, 'menu')
+      },
+      log: contextMenuLog,
+    })
+  })
   // Stars follow bookmarks added or removed anywhere (another window, dainamo://bookmarks).
   const stopWatchingBookmarks = bookmarks.onChange(() => {
     tabs.republish()
@@ -168,8 +224,10 @@ export function createMainWindow({
   })
   win.once('closed', () => {
     detachUiShortcuts()
+    detachUiContextMenu()
     stopWatchingBookmarks()
     tabManagers.delete(uiContentsId)
+    tabMenus.delete(uiContentsId)
     tabs.dispose()
     onTabsChanged?.()
   })

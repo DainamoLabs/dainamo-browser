@@ -7,6 +7,7 @@ import {
   type WebContents,
   type WindowOpenHandlerResponse,
 } from 'electron'
+import type { FindDirection } from '@shared/find'
 import { NEW_TAB_URL, parseInternalUrl, type InternalHost } from '@shared/internal-url'
 import type {
   ContentInsets,
@@ -16,7 +17,7 @@ import type {
   ZoomDirection,
 } from '@shared/ipc/contract'
 import { isExternalSchemeUrl } from '@shared/security/navigation-policy'
-import { isOpenableUrl } from '@shared/security/openable-url'
+import { isNewTabTarget, isOpenableUrl } from '@shared/security/openable-url'
 import { classifyInput } from '@shared/url/classify-input'
 import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
 import type { ContentsRegistry } from '../app/contents-registry'
@@ -65,9 +66,10 @@ export interface TabManagerOptions {
   readonly onTabClosed?: (closed: ClosedTab) => void
   /**
    * Called with every tab's webContents when the tab gets one (new tabs, adopted popups,
-   * restored tabs on activation): the keyboard shortcut dispatcher attaches here.
+   * restored tabs on activation): the keyboard shortcut dispatcher and the context menu
+   * attach here. The function it returns, if any, runs when the tab closes.
    */
-  readonly onTabContents?: (contents: WebContents) => void
+  readonly onTabContents?: (contents: WebContents) => (() => void) | undefined
   readonly coalesceMs?: number
 }
 
@@ -130,6 +132,8 @@ export class TabManager {
    * so a page cannot multiply its budget by opening popups that open popups.
    */
   private readonly popupBudgetOf = new Map<TabId, TabId>()
+  /** What `onTabContents` attached to each loaded tab's webContents, to detach on close. */
+  private readonly contentsDetachers = new Map<TabId, () => void>()
   private readonly popups = createPopupLimiter()
   private readonly windowPopups = createPopupLimiter(WINDOW_POPUP_LIMITS)
   /** Tab to return to if the active tab closes before anything else is activated. */
@@ -281,6 +285,7 @@ export class TabManager {
     for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
     this.popupBudgetOf.delete(id)
     if (![...this.popupBudgetOf.values()].includes(id)) this.popups.forget(id)
+    this.detachContents(id)
     tab.dispose()
     this.schedulePublish()
 
@@ -313,6 +318,78 @@ export class TabManager {
 
   zoom(id: TabId, direction: ZoomDirection): void {
     this.loadedTab(id)?.zoom(direction)
+  }
+
+  /** Opens the tab's find bar. False if the tab cannot be searched (none, error, crash). */
+  openFind(id: TabId): boolean {
+    return this.loadedTab(id)?.openFind() ?? false
+  }
+
+  setFindQuery(id: TabId, query: string): void {
+    this.loadedTab(id)?.setFindQuery(query)
+  }
+
+  /** Next or previous match, opening the bar if it is closed. False if it cannot. */
+  stepFind(id: TabId, direction: FindDirection): boolean {
+    return this.loadedTab(id)?.stepFind(direction) ?? false
+  }
+
+  /** Whether the tab's find bar is open with a query (find next can run without the UI). */
+  hasFindQuery(id: TabId): boolean {
+    return this.loadedTab(id)?.hasFindQuery ?? false
+  }
+
+  /** Closes the tab's find bar; the active tab's page gets the keyboard focus back. */
+  closeFind(id: TabId): void {
+    const tab = this.loadedTab(id)
+    if (tab === undefined) return
+    tab.closeFind()
+    if (id === this.activeId) tab.focus()
+  }
+
+  /** The tab's position in the strip, or -1. */
+  indexOf(id: TabId): number {
+    return this.order.indexOf(id)
+  }
+
+  /** The tabs in strip order. */
+  get tabIds(): readonly TabId[] {
+    return this.order
+  }
+
+  /**
+   * Opens a copy of the tab next to it, with its back/forward list (the tab menu's
+   * Duplicate). False if the tab has nothing to copy.
+   */
+  duplicate(id: TabId): boolean {
+    const tab = this.tabs.get(id)
+    const session = tab?.sessionTab() ?? null
+    if (tab === undefined || session === null) return false
+    const copy = this.adopt(newTabView(), {
+      index: this.order.indexOf(id) + 1,
+      active: true,
+      openerId: id,
+      url: currentEntry(session).url,
+      title: tab.title,
+    })
+    copy.restore(session)
+    return true
+  }
+
+  /** Closes every tab but `id` (the tab menu). */
+  closeOthers(id: TabId): void {
+    if (!this.tabs.has(id)) return
+    this.activate(id)
+    for (const other of this.order.filter((candidate) => candidate !== id)) this.close(other)
+  }
+
+  /** Closes the tabs after `id` in the strip (the tab menu). */
+  closeToRight(id: TabId): void {
+    const index = this.order.indexOf(id)
+    if (index === -1) return
+    const closing = this.order.slice(index + 1)
+    if (this.activeId !== null && closing.includes(this.activeId)) this.activate(id)
+    for (const other of closing) this.close(other)
   }
 
   isLoading(id: TabId): boolean {
@@ -443,6 +520,7 @@ export class TabManager {
         tabsByContents.delete(tab.contentsId)
         managersByContents.delete(tab.contentsId)
       }
+      this.detachContents(tab.id)
       tab.dispose()
     }
     this.tabs.clear()
@@ -499,7 +577,8 @@ export class TabManager {
     },
   ): Tab {
     this.options.registry.register(view.webContents, 'tab')
-    this.options.onTabContents?.(view.webContents)
+    const detach = this.options.onTabContents?.(view.webContents)
+    if (detach !== undefined) this.contentsDetachers.set(id, detach)
     const tab = new Tab({
       id,
       view,
@@ -527,6 +606,13 @@ export class TabManager {
     tabsByContents.set(tab.contentsId, tab)
     managersByContents.set(tab.contentsId, this)
     return tab
+  }
+
+  /** Detaches what `onTabContents` attached to tab `id`'s webContents. */
+  private detachContents(id: TabId): void {
+    const detach = this.contentsDetachers.get(id)
+    this.contentsDetachers.delete(id)
+    detach?.()
   }
 
   /** The tab with a page, if `id` is one (not a restored tab that has not loaded yet). */
@@ -619,8 +705,7 @@ export class TabManager {
     // External schemes are never opened from window.open / target=_blank: the handler does
     // not say which frame asked, so a cross-origin iframe could borrow the top page's origin
     // in the prompt, and subframes may not launch external apps (navigation policy).
-    const allowedTarget = url === 'about:blank' || /^https?:\/\//i.test(url)
-    if (!allowedTarget || !isOpenableUrl(url)) {
+    if (!isNewTabTarget(url)) {
       this.options.log.info('blocked popup target', { tabId: opener.id, url: urlForLog(url) })
       return { action: 'deny' }
     }

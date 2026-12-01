@@ -44,3 +44,7 @@ export function resolveExternalRequest(tabId: TabId, requestId: number, allow: b
     .resolveExternalRequest(tabId, requestId, allow)
     .catch(report(allow ? 'allow external request' : 'deny external request', tabId))
 }
+
+export function showTabContextMenu(tabId: TabId): void {
+  bridge.tabs.showContextMenu(tabId).catch(report('show tab menu', tabId))
+}

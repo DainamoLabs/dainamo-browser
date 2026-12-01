@@ -31,6 +31,39 @@ export function installApplicationMenu(registry: CommandRegistry): void {
   }
   const separator: MenuItemConstructorOptions = { type: 'separator' }
 
+  // Edit: the standard roles (as Electron's editMenu role), plus Find (D-037).
+  const editMenu: MenuItemConstructorOptions = {
+    label: 'Edit',
+    submenu: [
+      { role: 'undo' },
+      { role: 'redo' },
+      separator,
+      { role: 'cut' },
+      { role: 'copy' },
+      { role: 'paste' },
+      ...(isMac
+        ? [
+            { role: 'pasteAndMatchStyle' } as const,
+            { role: 'delete' } as const,
+            { role: 'selectAll' } as const,
+          ]
+        : [{ role: 'delete' } as const, separator, { role: 'selectAll' } as const]),
+      separator,
+      item('find'),
+      item('find-next'),
+      item('find-previous'),
+      ...(isMac
+        ? [
+            separator,
+            {
+              label: 'Speech',
+              submenu: [{ role: 'startSpeaking' } as const, { role: 'stopSpeaking' } as const],
+            },
+          ]
+        : []),
+    ],
+  }
+
   const tabItems = [item('new-tab'), item('focus-address-bar'), separator, item('close-tab')]
   // The standard app (macOS) and File menus, with Settings where each platform expects it.
   const appMenu: MenuItemConstructorOptions[] = isMac
@@ -62,7 +95,7 @@ export function installApplicationMenu(registry: CommandRegistry): void {
 
   const template: MenuItemConstructorOptions[] = [
     ...appMenu,
-    { role: 'editMenu' },
+    editMenu,
     {
       label: 'View',
       submenu: [

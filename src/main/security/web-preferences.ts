@@ -1,4 +1,5 @@
 import type { WebPreferences } from 'electron'
+import { spellcheckEnabled } from './spellcheck'
 
 /**
  * The only way webContents in Dainamo should be configured. Every BrowserWindow and
@@ -23,6 +24,8 @@ export function secureWebPreferences(
     navigateOnDragDrop: false,
     // Lets users suppress dialog floods (alert/confirm loops) from a page.
     safeDialogs: true,
-    spellcheck: false,
+    // macOS only: the OS's own, local checker. Sessions are switched off elsewhere too
+    // (`configureSpellcheck`, D-038).
+    spellcheck: spellcheckEnabled(process.platform),
   }
 }

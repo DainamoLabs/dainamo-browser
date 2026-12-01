@@ -10,6 +10,7 @@ import type {
   WindowState,
   ZoomDirection,
 } from '../ipc/contract'
+import type { FindDirection } from '../find'
 import type { Platform } from '../platform'
 
 /** The API the browser UI preload exposes as `window.dainamo`. */
@@ -41,6 +42,8 @@ export interface ChromeBridge {
     move(tabId: TabId, toIndex: number): Promise<void>
     /** Zooms the tab's page one step, or back to 100% (the zoom indicator). */
     zoom(tabId: TabId, direction: ZoomDirection): Promise<void>
+    /** Shows the tab strip's native context menu for the tab (main runs its items). */
+    showContextMenu(tabId: TabId): Promise<void>
     /** Coalesced snapshots of this window's tabs. Returns an unsubscribe function. */
     onStateChanged(listener: (snapshot: TabsSnapshot) => void): () => void
   }
@@ -54,6 +57,19 @@ export interface ChromeBridge {
     onFocusAddressBar(listener: () => void): () => void
     /** Cmd/Ctrl+D: bookmark the tab and edit it. Returns an unsubscribe function. */
     onEditBookmark(listener: (tabId: TabId) => void): () => void
+    /** Cmd/Ctrl+F: focus the tab's find bar input. Returns an unsubscribe function. */
+    onFocusFindBar(listener: (tabId: TabId) => void): () => void
+  }
+  /**
+   * The find bar. Main owns each tab's find state (`TabState.find`); opening it is the
+   * Cmd/Ctrl+F command.
+   */
+  readonly find: {
+    /** The input's text changed: search for it ('' clears the results). */
+    setQuery(tabId: TabId, query: string): Promise<void>
+    step(tabId: TabId, direction: FindDirection): Promise<void>
+    /** Closes the bar; the page gets the focus back. */
+    close(tabId: TabId): Promise<void>
   }
   /** The address bar's star and its bookmark editor. */
   readonly bookmarks: {

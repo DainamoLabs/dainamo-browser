@@ -3,17 +3,19 @@ import { AiSidebar } from './components/AiSidebar'
 import { BookmarkEditorBar } from './components/BookmarkEditorBar'
 import { ContentArea } from './components/ContentArea'
 import { ExternalRequestBar } from './components/ExternalRequestBar'
+import { FindBar } from './components/FindBar'
 import { PermissionPromptBar } from './components/PermissionPromptBar'
 import { TitleBar } from './components/TitleBar'
 import { Toolbar } from './components/Toolbar'
 import { syncDownloads } from './state/downloads'
+import { syncFindFocus } from './state/find-focus'
 import { syncSidebar } from './state/sidebar'
 import { syncTabs } from './state/tabs'
 import { syncWindowState } from './state/window-state'
 
 /**
  * Browser UI shell: title bar (with the tab strip) and the navigation toolbar; below them
- * the tab's bars (bookmark editor, external-app and permission prompts) above the web
+ * the tab's bars (bookmark editor, external-app and permission prompts, find) above the web
  * content area, and the AI sidebar to the right. The content area measures itself, so its
  * reported insets follow whatever sits above or beside it.
  */
@@ -22,6 +24,7 @@ export function App() {
   useEffect(() => syncTabs(), [])
   useEffect(() => syncDownloads(), [])
   useEffect(() => syncSidebar(), [])
+  useEffect(() => syncFindFocus(), [])
 
   return (
     <div className="flex h-full flex-col">
@@ -32,6 +35,7 @@ export function App() {
           <BookmarkEditorBar />
           <ExternalRequestBar />
           <PermissionPromptBar />
+          <FindBar />
           <ContentArea />
         </div>
         <AiSidebar />

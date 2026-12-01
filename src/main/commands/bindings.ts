@@ -31,6 +31,9 @@ export type CommandId =
   | 'zoom-out'
   | 'zoom-reset'
   | 'toggle-ai-sidebar'
+  | 'find'
+  | 'find-next'
+  | 'find-previous'
 
 /**
  * A key combination. `primary` is Cmd on macOS and Ctrl elsewhere; `ctrl` is the Control key
@@ -62,6 +65,14 @@ export interface CommandDefinition {
    * never sees its keys and cannot block it.
    */
   readonly passThrough: boolean
+  /**
+   * The page gets the key first and may keep it (`preventDefault`), as in Chrome (D-037):
+   * the `before-input-event` dispatcher leaves it alone and the command runs from its menu
+   * accelerator, which Chromium only reaches with keys the page did not handle. Every
+   * binding of such a command is a menu accelerator (aliases as hidden items). macOS only:
+   * elsewhere the find keys are reserved like other shortcuts.
+   */
+  readonly pageFirst: boolean
 }
 
 const primary = (key: string, extra: Omit<KeyBinding, 'key' | 'primary'> = {}): KeyBinding => ({
@@ -74,13 +85,18 @@ const define = (
   id: CommandId,
   label: string,
   bindings: readonly KeyBinding[],
-  options: { readonly repeats?: boolean; readonly passThrough?: boolean } = {},
+  options: {
+    readonly repeats?: boolean
+    readonly passThrough?: boolean
+    readonly pageFirst?: boolean
+  } = {},
 ): CommandDefinition => ({
   id,
   label,
   bindings,
   repeats: options.repeats ?? false,
   passThrough: options.passThrough ?? false,
+  pageFirst: options.pageFirst ?? false,
 })
 
 /** Every command with its bindings on `platform`. */
@@ -158,6 +174,18 @@ export function commandDefinitions(platform: Platform): readonly CommandDefiniti
     ),
     define('zoom-reset', 'Actual Size', [primary('0'), primary('Numpad0')]),
     define('toggle-ai-sidebar', 'Toggle AI Sidebar', [primary('.', { shift: true })]),
+    // On macOS pages such as online editors may take these keys for their own search; on
+    // Windows and Linux the browser keeps them, as the menu route there is unverified (D-037).
+    define('find', mac ? 'Find…' : 'Find', [primary('f')], { pageFirst: mac }),
+    define('find-next', 'Find Next', [primary('g'), ...(mac ? [] : [{ key: 'F3' }])], {
+      pageFirst: mac,
+    }),
+    define(
+      'find-previous',
+      'Find Previous',
+      [primary('g', { shift: true }), ...(mac ? [] : [{ key: 'F3', shift: true }])],
+      { pageFirst: mac },
+    ),
   ]
 }
 

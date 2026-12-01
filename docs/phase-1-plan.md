@@ -757,7 +757,8 @@ Limitations:
   access the user allowed. Notification display was not checked.
 - **Electron reports undecided permissions as `denied`** (no `prompt` state); pages that
   query before asking will not ask (D-032). Cross-origin iframes cannot get permissions.
-- **Find in page** (stretch) and tab muting are not built.
+- **Find in page** (stretch) and tab muting are not built. (Find in page shipped later, in
+  D1.)
 - **The sidebar** is a placeholder (WIP), global to all windows; resizing by mouse was
   exercised with Playwright's mouse, not by hand.
 - **Windows and Linux are untested**, including their bindings (Alt+←/→, Alt+D, Ctrl+H,
@@ -881,23 +882,72 @@ All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public 
 
 ## Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere)
 
-| Action                              | Shortcut                                                             |
-| ----------------------------------- | -------------------------------------------------------------------- |
-| New tab / close tab / reopen closed | ⌘T / ⌘W / ⌘⇧T                                                        |
-| Focus address bar                   | ⌘L, F6, Alt+D (Win/Linux)                                            |
-| Reload / hard reload / stop         | ⌘R, F5 / ⌘⇧R / Esc                                                   |
-| Back / forward                      | ⌘[ / ⌘], Alt+← / Alt+→ (Win/Linux)                                   |
-| Next / previous tab                 | Ctrl+Tab / Ctrl+Shift+Tab, ⌘⌥→ / ⌘⌥← (macOS)                         |
-| Go to tab 1–8 / last tab            | ⌘1–8 / ⌘9                                                            |
-| Bookmark page                       | ⌘D                                                                   |
-| History / downloads / settings      | ⌘Y, ⌘⇧H (macOS), Ctrl+H (Win/Linux) / ⌘⇧J (Ctrl+J on Win/Linux) / ⌘, |
-| Zoom in / out / reset               | ⌘+ / ⌘- / ⌘0                                                         |
-| Toggle AI sidebar                   | ⌘⇧. (confirmed, D-031)                                               |
+| Action                              | Shortcut                                                                         |
+| ----------------------------------- | -------------------------------------------------------------------------------- |
+| New tab / close tab / reopen closed | ⌘T / ⌘W / ⌘⇧T                                                                    |
+| Focus address bar                   | ⌘L, F6, Alt+D (Win/Linux)                                                        |
+| Reload / hard reload / stop         | ⌘R, F5 / ⌘⇧R / Esc                                                               |
+| Back / forward                      | ⌘[ / ⌘], Alt+← / Alt+→ (Win/Linux)                                               |
+| Next / previous tab                 | Ctrl+Tab / Ctrl+Shift+Tab, ⌘⌥→ / ⌘⌥← (macOS)                                     |
+| Go to tab 1–8 / last tab            | ⌘1–8 / ⌘9                                                                        |
+| Bookmark page                       | ⌘D                                                                               |
+| History / downloads / settings      | ⌘Y, ⌘⇧H (macOS), Ctrl+H (Win/Linux) / ⌘⇧J (Ctrl+J on Win/Linux) / ⌘,             |
+| Zoom in / out / reset               | ⌘+ / ⌘- / ⌘0                                                                     |
+| Toggle AI sidebar                   | ⌘⇧. (confirmed, D-031)                                                           |
+| Find / find next / find previous    | ⌘F / ⌘G, F3 (Win/Linux) / ⌘⇧G, Shift+F3 (Win/Linux); page first on macOS (D-037) |
+
+## Daily-driver milestones (post-Phase 1)
+
+Features a browser needs for daily use, built after Phase 1 (see `MISSING_FEATURES.md`).
+
+### D1 — Find in page and context menus
+
+- Find in page: Cmd/Ctrl+F opens a find bar for the active tab (focused, text selected);
+  Cmd/Ctrl+G and Shift+Cmd/Ctrl+G (F3 and Shift+F3 on Windows/Linux), Enter and
+  Shift+Enter step; Esc closes and returns focus to the page. "3/12" or "No results". Main
+  owns per-tab state; stale results are ignored. Works on internal pages. On macOS the page
+  gets the keys first; on Windows/Linux they are reserved (D-037).
+- Context menus (native): links, images, selections, editable fields (edit flags, macOS
+  spelling suggestions), the page (Back, Forward, Reload; Inspect in development only), the
+  browser UI's fields, and the tab strip (new tab to the right, reload, duplicate, close,
+  close others, close to the right, reopen closed tab) over a new chrome-only channel
+  (D-038, D-039).
+
+**Status: done (2026-11-30).** Verified results: on macOS arm64, `npm run check` passes (1,108
+unit tests in 96 files; new: the find state machine, menu builders, input bounding and
+label sanitizing, the per-request download-budget grant, session spell-check setup, the
+new-tab target rule, find and tab-menu IPC valid/invalid/forbidden) and
+`npm run test:e2e` passes (112 tests; new: 5 find, 6 context menu). The e2e tests cover the
+find flow (1/N, Enter/Shift+Enter, buttons, Cmd/Ctrl+G items, "No results", Esc returning
+focus to the page with the match kept selected, per-tab state, same-document, stopped and
+cross-document navigation, internal pages, the error panel) and every menu group through
+the real `context-menu` event (right clicks sent to the page): open link in a background
+tab to the right, unsafe links copy-only, copy link, save image into the configured folder
+after the page spent its download budget, open and copy image, search with a custom
+engine, edit flags, the stale-page guard, and the tab strip menu. Mutation checks: the
+Open Link URL guard (unit and e2e tests fail), the stale find-result guard (unit test
+fails; the e2e tests do not catch it), the selection bound (the 20-million-character unit
+test fails at 455 ms against a 50 ms budget), and clearing find results when navigation
+starts instead of on commit (the stopped-navigation e2e check fails). An independent review
+found the unbounded selection, the session spell checker, the "Go to" label, the shared
+Save Image grant and the internal-link mismatch; all fixed.
+
+Limitations: **Windows and Linux were never run.** Find keys there are reserved through
+the dispatcher (no menu route needed), but the bar, the menus and the spell-check shutdown
+(that no Hunspell dictionary download starts; check in the Linux container with
+`spellcheck-dictionary-download-begin`) are unverified. On macOS, that an unhandled **real**
+Cmd+F opens the bar while a page that prevents it keeps it rests on Chromium's key routing:
+synthetic keys never reach menu accelerators, so tests run the menu items (D-037); check by
+hand. macOS spelling suggestions were not observed end to end (Chromium reported no
+misspellings in the test environment; D-038). Native menus are captured by replacing
+`Menu.prototype.popup` in tests, so the menus were never seen on screen. A Save Image grant
+can be used by the page's own download of the same URL (D-039). The tab menu opens at the
+pointer even from the keyboard. Not built: media items, Save Link As, Look Up/Services,
+Cmd+E (use selection for find), Windows/Linux spell check.
 
 ## Out of scope for Phase 1 (tracked)
 
 - Address-bar suggestions.
-- Find in page (stretch goal for M9; not done).
 - Bookmark folders UI and bookmark import.
 - Multiple windows. The architecture supports them; the UI only opens one.
 - Tab discarding under memory pressure.

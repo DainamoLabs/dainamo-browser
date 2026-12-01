@@ -34,6 +34,7 @@ const bridge: ChromeBridge = Object.freeze({
     move: (tabId: number, toIndex: number) => invoke('tabs:move', { tabId, toIndex }),
     zoom: (tabId: number, direction: Parameters<ChromeBridge['tabs']['zoom']>[1]) =>
       invoke('tabs:zoom', { tabId, direction }),
+    showContextMenu: (tabId: number) => invoke('tabs:show-context-menu', { tabId }),
     onStateChanged: (listener: Parameters<ChromeBridge['tabs']['onStateChanged']>[0]) =>
       subscribe('tabs:state-changed', listener),
   }),
@@ -51,6 +52,16 @@ const bridge: ChromeBridge = Object.freeze({
       subscribe('browser:edit-bookmark', ({ tabId }) => {
         listener(tabId)
       }),
+    onFocusFindBar: (listener: (tabId: number) => void) =>
+      subscribe('browser:focus-find-bar', ({ tabId }) => {
+        listener(tabId)
+      }),
+  }),
+  find: Object.freeze({
+    setQuery: (tabId: number, query: string) => invoke('find:set-query', { tabId, query }),
+    step: (tabId: number, direction: Parameters<ChromeBridge['find']['step']>[1]) =>
+      invoke('find:step', { tabId, direction }),
+    close: (tabId: number) => invoke('find:close', { tabId }),
   }),
   bookmarks: Object.freeze({
     bookmarkTab: (tabId: number, url: string) => invoke('bookmarks:bookmark-tab', { tabId, url }),

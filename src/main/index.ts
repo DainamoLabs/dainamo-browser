@@ -38,6 +38,7 @@ import { registerSettingsHandlers } from './ipc/handlers/settings'
 import { registerShortcutHandlers } from './ipc/handlers/shortcuts'
 import { registerSidebarHandlers } from './ipc/handlers/sidebar'
 import { registerTabHandlers } from './ipc/handlers/tabs'
+import { registerFindHandlers } from './ipc/handlers/find'
 import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
 import { installSettingsEvents } from './ipc/settings-events'
@@ -49,6 +50,7 @@ import { BROWSER_UI_URL } from './protocols/internal-routes'
 import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
 import { enforceSandbox } from './security/sandbox-guard'
+import { configureSpellcheck } from './security/spellcheck'
 import { installWebPermissions } from './permissions/permission-handlers'
 import { denyAllPermissions } from './security/permissions'
 import { createBrowsingDataCleaner } from './services/browsing-data'
@@ -94,6 +96,14 @@ function start(): void {
     },
   })
   installShutdownSequence(log)
+  // Every session, the default one (browser UI) included, as Electron creates it (D-038).
+  const onSessionCreated = (created: Electron.Session) => {
+    configureSpellcheck(created, process.platform)
+  }
+  app.on('session-created', onSessionCreated)
+  onShutdown('spellcheck', () => {
+    app.off('session-created', onSessionCreated)
+  })
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
@@ -153,13 +163,23 @@ function start(): void {
       registerAppHandlers(router)
       registerWindowHandlers(router)
       const tabManagers = new Map<number, TabManager>()
+      /** Each window's tab strip menu, by browser UI webContents id. */
+      const tabMenus = new Map<number, (tabId: number) => void>()
       /** The browser UI webContents id of the window holding the tab `contentsId` (dialogs). */
       const windowUiOf = (contentsId: number) => {
         const manager = tabManagerForContents(contentsId)
         return [...tabManagers].find(([, candidate]) => candidate === manager)?.[0]
       }
       const searchEngine = () => resolveSearchEngine(storage.settings.get('search.engine'))
-      registerTabHandlers(router, (id) => tabManagers.get(id), searchEngine)
+      registerTabHandlers(
+        router,
+        (id) => tabManagers.get(id),
+        searchEngine,
+        (uiId, tabId) => {
+          tabMenus.get(uiId)?.(tabId)
+        },
+      )
+      registerFindHandlers(router, (id) => tabManagers.get(id))
 
       // Session restore and reopen closed tab (docs/architecture.md, "Session restore").
       const closedTabs = createClosedTabStack()
@@ -256,8 +276,9 @@ function start(): void {
         },
         windowOf: (contentsId) => (contentsId === undefined ? undefined : windowUiOf(contentsId)),
         // Only tabs download, within their budget (D-028).
-        allowDownload: (contentsId) =>
-          contentsId !== undefined && (tabForContents(contentsId)?.downloadBudget.take() ?? false),
+        allowDownload: (contentsId, url) =>
+          contentsId !== undefined &&
+          (tabForContents(contentsId)?.downloadBudget.take(url) ?? false),
         markDownloaded: createDownloadMarker({ platform: process.platform, agent: app.getName() }),
         showItemInFolder: (path) => {
           shell.showItemInFolder(path)
@@ -339,6 +360,9 @@ function start(): void {
           commands,
           history: storage.history,
           bookmarks: storage.bookmarks,
+          askWhereToSave: () => storage.settings.get('downloads.askWhereToSave'),
+          tabMenus,
+          canReopenClosedTab: () => closedTabs.size > 0,
           ...(content !== undefined && { content }),
           onTabsChanged: () => {
             sessions.schedule()

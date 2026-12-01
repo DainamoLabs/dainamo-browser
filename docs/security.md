@@ -23,6 +23,11 @@ is a foundational constraint. These invariants apply to every change.
   (`will-attach-webview` is always prevented).
 - The global `app.on("web-contents-created")` hook applies a deny-by-default
   `setWindowOpenHandler` and navigation guards to every webContents.
+- Spell checking is on only on macOS, which checks with the local OS spell checker. On
+  Windows and Linux Chromium would download Hunspell dictionaries from a Google CDN, so
+  `spellcheck` is false and every session is switched off as Electron creates it (no
+  languages, checker disabled, dictionary URL on loopback; D-038). That no download starts
+  there is unverified.
 
 ### IPC
 
@@ -236,8 +241,11 @@ Deny by default (D-032; details in architecture.md, "Permissions").
   every tab (adopted popups included), before the page sees the key. A matching key is
   consumed with `preventDefault()`, so **a page cannot block or observe a reserved
   shortcut** (D-030). Reserved: every binding in `src/main/commands/bindings.ts` except
-  Esc (stop), which also reaches the page. Everything else, including Cmd/Ctrl+F, S, P, A,
-  C, V, X, Z, reaches the page, as does every key during an IME composition.
+  Esc (stop), which also reaches the page, and, on macOS only, the **page-first** find keys
+  (Cmd+F, Cmd+G, Shift+Cmd+G), which the page gets first and may keep; the browser's find
+  runs only for a key the page did not handle (D-037). On Windows and Linux the find keys
+  (with F3 and Shift+F3) are reserved. Everything else, including Cmd/Ctrl+S, P, A, C, V,
+  X, Z, reaches the page, as does every key during an IME composition.
 - Close Tab does not repeat while held, so a held Cmd/Ctrl+W cannot close every tab and
   then the window.
 - Commands take no input from the page; they act on the window's active tab.
@@ -321,6 +329,46 @@ have no frame. The dev proxy also only forwards an allowlist of path prefixes.
 
 Development uses a looser policy, injected as a `<meta>` tag by the Vite dev server only.
 It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websocket.
+
+### Find in page and context menus
+
+- Find channels (`find:set-query`, `find:step`, `find:close`) and `tabs:show-context-menu`
+  are browser UI only and take a tab id that must belong to the sender's window; queries
+  are at most 1,000 characters. Pages never see the find bar or its query; `found-in-page`
+  results are applied only for the latest request (D-037).
+- Context menus are native and shown only by main from `context-menu` events of tab
+  webContents and the browser UI (D-039). Pages cannot add items or trigger a menu action.
+- **Bounded input:** everything in Chromium's context-menu params comes from the page, and
+  a selection can be tens of megabytes. Main looks only at bounded prefixes (4,000 code
+  units of a selection, link and image URLs up to Chromium's 2 MiB limit, 20 spelling
+  suggestions), so a right click cannot block the main process.
+- **Labels** from page text (selection, host) or settings (engine name) have control, bidi
+  and zero-width characters removed, are one line, truncated and `&`-escaped, so a page
+  cannot spoof or reorder menu text. "Go to" shows the host only, cut from the left so a
+  long `accounts.google.com.….evil.example` shows its real end. Search queries from a
+  selection are bounded at 1,000 characters and built with the configured engine's
+  template.
+- **Open Link in New Tab** follows the `window.open` rule (`isNewTabTarget`): web pages
+  only. `dainamo:`, `file:`, `javascript:`, `data:`, `blob:` and other links get only Copy
+  Link Address, from internal pages too. Copying never navigates. (Chromium hands main a
+  `javascript:` link as `about:blank#blocked`.)
+- **Stale menus:** actions that act on the live page (Back, Forward, Reload, Copy Image,
+  edit commands, spelling, Inspect) run only if the tab still shows the document the menu
+  was opened for; otherwise they are logged and dropped.
+- **Save Image** is a user-requested download through the normal pipeline (same naming,
+  marking and folder rules). Each save gets a one-off grant in the tab's download budget
+  for that URL (30 s, at most 16 pending), so it neither fails because of nor spends the
+  page's automatic-download budget. Only `http(s):` and `data:image/` images can be saved.
+  Limitation: the grant is for the URL, not for the browser's own request (Electron gives
+  both the page as initiator), so a page downloading the same URL at that moment can use it;
+  it then gets only the file the user asked for. The request is sent with the page as
+  initiator, as Chrome does (observed: `Sec-Fetch-Site: cross-site` and no `SameSite=Strict`
+  cookies from another site).
+- **Inspect** (DevTools for the page) is offered only in unpackaged builds; packaged builds
+  have no DevTools entry point in any menu.
+- "Add to Dictionary" (macOS) writes to the profile's custom dictionary and the user's
+  system dictionary (Electron; not exercised in tests). "Clear browsing data" does not clear
+  them.
 
 ### Untrusted strings
 

@@ -33,6 +33,7 @@ class FakeItem extends EventEmitter {
   }
 
   getURL = () => this.url
+  getURLChain = () => [this.url]
   getFilename = () => this.filename
   getMimeType = () => 'application/octet-stream'
   getTotalBytes = () => this.total
@@ -87,6 +88,7 @@ let events: DownloadEvent[]
 let ask: boolean
 let chooseSavePath: ReturnType<typeof vi.fn<DownloadManagerOptions['chooseSavePath']>>
 let allowed: boolean
+let budgetAsked: { contentsId: number | undefined; url: string }[]
 let log: ReturnType<typeof testLogger>
 const showItemInFolder = vi.fn<(path: string) => void>()
 const markDownloaded = vi.fn<DownloadManagerOptions['markDownloaded']>(() => Promise.resolve())
@@ -102,6 +104,7 @@ beforeEach(async () => {
   repository = createDownloadRepository(openTestDatabase())
   ask = false
   allowed = true
+  budgetAsked = []
   log = testLogger()
   chooseSavePath = vi.fn<DownloadManagerOptions['chooseSavePath']>(() =>
     Promise.resolve(join(downloads, 'chosen.bin')),
@@ -115,7 +118,10 @@ beforeEach(async () => {
     chooseSavePath,
     // Tabs 1–99 are in window 1, 100 and up in window 2.
     windowOf: (contentsId) => (contentsId === undefined ? undefined : contentsId < 100 ? 1 : 2),
-    allowDownload: () => allowed,
+    allowDownload: (contentsId, url) => {
+      budgetAsked.push({ contentsId, url })
+      return allowed
+    },
     markDownloaded,
     showItemInFolder,
     log,
@@ -173,6 +179,8 @@ describe('download manager', () => {
     expect(item.savePath).toBe('')
     expect(manager.summary().started).toBe(0)
     expect(log.warn).toHaveBeenCalled()
+    // The budget is asked about the URL the download started from, before any redirect.
+    expect(budgetAsked).toEqual([{ contentsId: 1, url: 'https://a.example/f' }])
   })
 
   it('deletes the partial file of a download that does not complete', async () => {

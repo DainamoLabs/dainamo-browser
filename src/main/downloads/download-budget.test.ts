@@ -40,6 +40,55 @@ describe('DownloadBudget', () => {
   })
 })
 
+describe('DownloadBudget: downloads the user asked the browser for', () => {
+  it('allows them even when the page has used up its budget, without spending it', () => {
+    const budget = new DownloadBudget()
+    budget.userActed()
+    budget.userRequested('https://a.example/cat.png')
+    // The page spends everything first (e.g. from a contextmenu listener).
+    expect(takeAll(budget)).toBe(DOWNLOADS_PER_USER_ACTION)
+    expect(budget.take('https://a.example/cat.png')).toBe(true)
+    // Once only.
+    expect(budget.take('https://a.example/cat.png')).toBe(false)
+  })
+
+  it('does not let other URLs through', () => {
+    const budget = new DownloadBudget()
+    takeAll(budget)
+    budget.userRequested('https://a.example/cat.png')
+    expect(budget.take('https://a.example/dog.png')).toBe(false)
+    expect(budget.take()).toBe(false)
+  })
+
+  it('grants each request once, so saving the same image twice works twice', () => {
+    const budget = new DownloadBudget()
+    takeAll(budget)
+    budget.userRequested('https://a.example/cat.png')
+    budget.userRequested('https://a.example/cat.png')
+    expect(budget.take('https://a.example/cat.png')).toBe(true)
+    expect(budget.take('https://a.example/cat.png')).toBe(true)
+    expect(budget.take('https://a.example/cat.png')).toBe(false)
+  })
+
+  it('keeps at most 16 requests waiting', () => {
+    const budget = new DownloadBudget()
+    takeAll(budget)
+    for (let i = 0; i < 20; i += 1) budget.userRequested('https://a.example/cat.png')
+    let granted = 0
+    while (budget.take('https://a.example/cat.png')) granted += 1
+    expect(granted).toBe(16)
+  })
+
+  it('expires requests that never started', () => {
+    let now = 1_000
+    const budget = new DownloadBudget(() => now)
+    takeAll(budget)
+    budget.userRequested('https://a.example/cat.png')
+    now += 31_000
+    expect(budget.take('https://a.example/cat.png')).toBe(false)
+  })
+})
+
 describe('isUserAction', () => {
   it.each(['mouseDown', 'rawKeyDown', 'keyDown', 'touchStart', 'gestureTap'])('%s is', (type) => {
     expect(isUserAction(type)).toBe(true)

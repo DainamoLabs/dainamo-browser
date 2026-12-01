@@ -2,7 +2,7 @@ import type { CSSProperties, KeyboardEvent, PointerEvent, Ref } from 'react'
 import { Volume2, X } from 'lucide-react'
 import type { TabState } from '@shared/ipc/contract'
 import { cx } from '../../ui/cx'
-import { closeTab } from '../state/tab-actions'
+import { closeTab, showTabContextMenu } from '../state/tab-actions'
 import { TabIcon } from './TabIcon'
 import { tabDisplayTitle } from './tab-title'
 
@@ -81,6 +81,11 @@ export function Tab({
       }}
       onAuxClick={(event) => {
         if (event.button === 1) closeTab(tab.id)
+      }}
+      onContextMenu={(event) => {
+        // Main shows the tab menu (native) instead of the browser UI's edit menu.
+        event.preventDefault()
+        showTabContextMenu(tab.id)
       }}
       onKeyDown={onKeyDown}
     >

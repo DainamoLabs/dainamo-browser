@@ -22,3 +22,12 @@ export function isOpenableUrl(url: string): boolean {
       return parseInternalUrl(url) !== null
   }
 }
+
+/**
+ * URLs a page may get opened in a new tab: by `window.open` or `target=_blank`, and by
+ * "Open Link in New Tab". Web pages and about:blank only, from web and internal pages alike
+ * (internal pages open their own internal links in place).
+ */
+export function isNewTabTarget(url: string): boolean {
+  return (url === 'about:blank' || /^https?:\/\//i.test(url)) && isOpenableUrl(url)
+}

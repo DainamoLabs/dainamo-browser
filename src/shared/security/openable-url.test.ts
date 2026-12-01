@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isOpenableUrl } from './openable-url'
+import { isNewTabTarget, isOpenableUrl } from './openable-url'
 
 describe('isOpenableUrl', () => {
   it.each([
@@ -26,5 +26,22 @@ describe('isOpenableUrl', () => {
     '',
   ])('rejects %s', (url) => {
     expect(isOpenableUrl(url)).toBe(false)
+  })
+})
+
+describe('isNewTabTarget', () => {
+  it('allows web pages and about:blank only (window.open, Open Link in New Tab)', () => {
+    expect(isNewTabTarget('https://a.example/')).toBe(true)
+    expect(isNewTabTarget('HTTP://a.example/')).toBe(true)
+    expect(isNewTabTarget('about:blank')).toBe(true)
+    for (const url of [
+      'dainamo://history/',
+      'about:srcdoc',
+      'file:///etc/passwd',
+      'https://',
+      '',
+    ]) {
+      expect(isNewTabTarget(url), url).toBe(false)
+    }
   })
 })

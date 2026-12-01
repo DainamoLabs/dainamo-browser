@@ -17,6 +17,10 @@ describe('secureWebPreferences', () => {
     })
   })
 
+  it('spellchecks with the OS checker on macOS only (no dictionary downloads elsewhere)', () => {
+    expect(secureWebPreferences().spellcheck).toBe(process.platform === 'darwin')
+  })
+
   it('only adds the preload and partition when given', () => {
     expect(secureWebPreferences()).not.toHaveProperty('preload')
     expect(secureWebPreferences()).not.toHaveProperty('partition')

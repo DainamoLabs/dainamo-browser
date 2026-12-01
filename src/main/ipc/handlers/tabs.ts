@@ -1,3 +1,4 @@
+import type { TabId } from '@shared/ipc/contract'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import type { SearchEngine } from '@shared/search-engines'
 import { NavigationRefused } from '../../tabs/errors'
@@ -7,6 +8,9 @@ import { IpcRejection, type IpcRouter } from '../router'
 /** Finds the TabManager of the window whose browser UI sent the call. */
 export type TabManagerLookup = (browserUiContentsId: number) => TabManager | undefined
 
+/** Shows the tab strip's context menu for `tabId` in the window of `browserUiContentsId`. */
+export type TabContextMenu = (browserUiContentsId: number, tabId: TabId) => void
+
 /**
  * Tab intents from the browser UI. Operations on tabs that no longer exist are no-ops: the
  * UI may act on a snapshot that is a frame old (e.g. closing a tab twice).
@@ -15,6 +19,7 @@ export function registerTabHandlers(
   router: IpcRouter,
   lookup: TabManagerLookup,
   searchEngine: () => SearchEngine,
+  showContextMenu: TabContextMenu,
 ): void {
   const managerFor = (senderId: number): TabManager => {
     const manager = lookup(senderId)
@@ -75,6 +80,10 @@ export function registerTabHandlers(
   })
   router.handle('tabs:move', ({ tabId, toIndex }, { senderId }) => {
     managerFor(senderId).move(tabId, toIndex)
+  })
+  router.handle('tabs:show-context-menu', ({ tabId }, { senderId }) => {
+    // Only tabs of the sender's own window.
+    if (managerFor(senderId).has(tabId)) showContextMenu(senderId, tabId)
   })
   router.handle('layout:set-content-insets', (insets, { senderId }) => {
     managerFor(senderId).setInsets(insets)

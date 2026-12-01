@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { FIND_DIRECTIONS, FIND_STATUSES, MAX_FIND_QUERY_LENGTH } from '../find'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
 import {
   MAX_PERMISSION_ORIGIN_LENGTH,
@@ -35,6 +36,15 @@ export const windowStateSchema = z.object({
 })
 
 export const tabIdSchema = z.number().int().positive()
+
+/** A tab's find-in-page state while its find bar is open. */
+export const findStateSchema = z.object({
+  query: z.string().max(MAX_FIND_QUERY_LENGTH),
+  /** 1-based ordinal of the highlighted match; 0 when there is none. */
+  activeMatch: z.number().int().min(0),
+  matches: z.number().int().min(0),
+  status: z.enum(FIND_STATUSES),
+})
 
 export const tabStateSchema = z.object({
   id: tabIdSchema,
@@ -76,6 +86,8 @@ export const tabStateSchema = z.object({
       permissions: z.array(z.enum(SITE_PERMISSIONS)).min(1),
     })
     .nullable(),
+  /** Find in page; null while the tab's find bar is closed. */
+  find: findStateSchema.nullable(),
 })
 
 export const tabsSnapshotSchema = z.object({
@@ -369,6 +381,31 @@ export const invokeContract = {
     response: noResponse,
     access: { chrome: true },
   },
+  /**
+   * The tab strip's context menu for a tab: main builds and shows it (a native menu) and
+   * runs the chosen item itself.
+   */
+  'tabs:show-context-menu': { request: tabRequest, response: noResponse, access: { chrome: true } },
+  /**
+   * The find bar's text changed: main searches the tab's page for it (an empty query clears
+   * the results). Opening the bar is a command (Cmd/Ctrl+F), not an IPC call.
+   */
+  'find:set-query': {
+    request: z.strictObject({
+      tabId: tabIdSchema,
+      query: z.string().max(MAX_FIND_QUERY_LENGTH),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Moves to the next or previous match (Enter, Shift+Enter, the bar's arrows). */
+  'find:step': {
+    request: z.strictObject({ tabId: tabIdSchema, direction: z.enum(FIND_DIRECTIONS) }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Closes the find bar; the active match stays selected and the page gets focus. */
+  'find:close': { request: tabRequest, response: noResponse, access: { chrome: true } },
   'layout:set-content-insets': {
     request: contentInsetsSchema,
     response: noResponse,
@@ -634,6 +671,11 @@ export const eventContract = {
     payload: z.strictObject({}),
     access: { chrome: true },
   },
+  /** Focus and select the find bar's input of `tabId` (Cmd/Ctrl+F opened or re-focused it). */
+  'browser:focus-find-bar': {
+    payload: z.strictObject({ tabId: tabIdSchema }),
+    access: { chrome: true },
+  },
   /**
    * Bookmark the tab (the window's active tab when the command ran) and show its bookmark
    * editor: Cmd/Ctrl+D from the app menu.
@@ -698,6 +740,7 @@ export type SearchEngineInfo = z.output<typeof searchEngineInfoSchema>
 export type TabLoadError = NonNullable<TabState['error']>
 export type ExternalRequest = NonNullable<TabState['externalRequest']>
 export type PermissionRequest = NonNullable<TabState['permissionRequest']>
+export type FindState = z.output<typeof findStateSchema>
 export type ZoomDirection = InvokeRequest<'tabs:zoom'>['direction']
 export type AiSidebarState = z.output<typeof aiSidebarStateSchema>
 export type HistoryEntry = z.output<typeof historyEntrySchema>

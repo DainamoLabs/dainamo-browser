@@ -82,6 +82,25 @@ export function createBrowserCommands({
     openPage(context, host)
   }
 
+  /** Opens the active tab's find bar and puts the keyboard focus in it (D-037). */
+  const focusFindBar = (context: CommandContext) => {
+    const target = targetOf(context)
+    const tabId = target?.manager.activeTabId ?? null
+    if (target === undefined || tabId === null || !target.manager.openFind(tabId)) return
+    // The input takes the keys, so the browser UI needs focus (the page may have it).
+    target.ui.focus()
+    router.emit(target.ui, { kind: 'chrome' }, 'browser:focus-find-bar', { tabId })
+  }
+
+  /** Find next/previous: with nothing to search for yet, it is Find. */
+  const findStep = (direction: 'next' | 'previous') => (context: CommandContext) => {
+    const target = targetOf(context)
+    const tabId = target?.manager.activeTabId ?? null
+    if (target === undefined || tabId === null) return
+    if (target.manager.hasFindQuery(tabId)) target.manager.stepFind(tabId, direction)
+    else focusFindBar(context)
+  }
+
   const selectTab = Object.fromEntries(
     TAB_NUMBERS.map((n) => [
       `select-tab-${n}`,
@@ -171,5 +190,8 @@ export function createBrowserCommands({
     'toggle-ai-sidebar': () => {
       toggleAiSidebar()
     },
+    find: focusFindBar,
+    'find-next': findStep('next'),
+    'find-previous': findStep('previous'),
   }
 }

@@ -93,6 +93,7 @@ export class UnloadedTab {
       externalRequest: null,
       zoomPercent: 100,
       permissionRequest: null,
+      find: null,
     }
   }
 

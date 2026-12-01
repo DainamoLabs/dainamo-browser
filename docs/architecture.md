@@ -82,11 +82,12 @@ dainamo-browser/
 │   │   ├── index.ts            bootstrap only — wires modules together
 │   │   ├── app/                lifecycle, single-instance lock, orderly shutdown
 │   │   ├── windows/            BrowserWindow creation, platform title-bar handling
-│   │   ├── tabs/               TabManager, Tab (WebContentsView wrapper), layout
+│   │   ├── tabs/               TabManager, Tab (WebContentsView wrapper), layout, find
 │   │   ├── navigation/         navigation guards, popups, external protocols, UA
 │   │   ├── protocols/          dainamo:// handler (pages, favicons, wallpaper)
 │   │   ├── ipc/                router, sender policy, per-domain handlers
 │   │   ├── commands/           command registry, key bindings, menu, before-input-event
+│   │   ├── context-menu/       native context menus (pure item builder + popup)
 │   │   ├── downloads/          download tracking
 │   │   ├── permissions/        permission request/check handlers, prompts
 │   │   ├── services/           history, bookmarks, settings, session, shortcuts, favicons
@@ -213,6 +214,7 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   external-app prompt, so the view shrinks rather than covering it (D-020).
 - The permission prompt (M9) is a bar in the same place (see "Permissions"); the AI
   sidebar (M9) sits to the right of the content area and is part of the right inset.
+- The find bar (D1) is another such row (see "Find in page").
 
 ### History and bookmarks (M5)
 
@@ -615,7 +617,8 @@ session denies everything (`security/permissions.ts`). See D-032.
 
 - **`bindings.ts`:** every `CommandId` with its label, key bindings per platform, whether
   it repeats while a key is held (zoom, tab cycling, back/forward) and whether it passes
-  through to the page (only Esc / stop). `matchCommand()` matches by key value first, then
+  through to the page (only Esc / stop) or is **page first** (find, find next, find
+  previous on macOS: left to the page and run from menu accelerators, D-037). `matchCommand()` matches by key value first, then
   by physical key (`code`) for layouts where the key value differs (shifted punctuation,
   AZERTY digits, non-Latin scripts). `acceleratorOf()` turns a binding into an Electron
   accelerator for the menu.
@@ -625,11 +628,12 @@ session denies everything (`security/permissions.ts`). See D-032.
 - **`keyboard-dispatcher.ts`:** `before-input-event` on every webContents a window owns:
   the browser UI and every tab view, including adopted popups (TabManager's
   `onTabContents`). A matching key-down runs the command and calls `preventDefault()`, so
-  the page never sees it and cannot block it; other keys (Cmd/Ctrl+F, S, P, editing keys)
-  reach the page. Esc stops a loading tab without being consumed. Listeners go with the
+  the page never sees it and cannot block it; other keys (S, P, editing keys) and, on
+  macOS, the page-first find keys reach the page. Esc stops a loading tab without being consumed. Listeners go with the
   webContents; the browser UI's is detached when the window closes.
 - **`menu.ts`:** the native application menu, built from the same definitions (item id =
-  command id, accelerator from the first binding). On macOS the app menu holds Settings;
+  command id, accelerator from the first binding). An explicit Edit menu holds the editing roles
+  and Find, Find Next and Find Previous. On macOS the app menu holds Settings;
   on Windows/Linux the File menu does. A Develop menu exists in unpackaged builds only.
 - **No double firing:** `preventDefault()` in `before-input-event` also suppresses the
   menu accelerator for that key press. As a second guard the registry ignores a menu
@@ -643,6 +647,52 @@ session denies everything (`security/permissions.ts`). See D-032.
   composition, it does not stop the page).
 - **Held keys** repeat only back/forward, tab cycling and zoom; Close Tab never repeats, so
   holding Cmd/Ctrl+W closes one tab.
+
+### Find in page (D1)
+
+D-037. One `FindInPage` per loaded tab (`src/main/tabs/find-in-page.ts`, Electron-free and
+unit tested against a fake target) owns the bar's state, published as `TabState.find`
+(`null` while the bar is closed; unloaded tabs have none):
+
+- **Intents:** the commands `find` (open the bar and ask the browser UI to focus and select
+  its input with `browser:focus-find-bar`), `find-next` and `find-previous` (step, or open
+  the bar when there is no query); the browser UI's `find:set-query`, `find:step` and
+  `find:close` (chrome only, zod-validated, query ≤ 1,000 characters, the tab must belong to
+  the sender's window).
+- **Searching:** every request is a follow-up (`findNext: false`); the same text steps,
+  new text re-searches. `found-in-page` results are applied only when their request id is
+  the latest; the status becomes `done` on the final update. An empty query stops the
+  session and clears the count.
+- **Closing** (Esc, the close button) stops with `keepSelection` and focuses the page.
+- **Navigation:** when a new main-frame document commits (`did-navigate`), the session
+  stops (`clearSelection`) and the count clears; the bar keeps its query. Navigations that
+  never commit keep the results. A crash closes the bar.
+  The bar is hidden, and cannot be opened, while the error or crash panel shows.
+- **Renderer:** `FindBar.tsx` is keyed by tab, keeps the typed text locally and sends each
+  change; Enter / Shift+Enter step, Esc closes. The count reads "3/12" or "No results".
+
+### Context menus (D1)
+
+D-039. `src/main/context-menu/`:
+
+- **`context-menu-items.ts`** (pure): `buildContextMenu(params, context)` returns entries
+  (id, sanitized label, enabled, action) for spelling, link, image, editable, selection
+  and page groups, and `buildTabContextMenu()` the tab strip menu. It first bounds the
+  page's strings (selection prefix, URL length, suggestion count). Open Link uses the
+  `window.open` rule (`isNewTabTarget` in `src/shared/security/openable-url.ts`).
+- **`menu-text.ts`:** label and query sanitizing (bounded prefix, control, bidi and
+  zero-width characters, one line, code-point truncation, `&` escaped).
+- **`context-menu.ts`:** listens to `context-menu` on every tab webContents (from
+  `MainWindow`'s `onTabContents`, whose returned detacher TabManager runs when the tab
+  closes) and on the browser UI, pops the menu up over the window
+  and runs the chosen action. Actions on the live page check the tab's document generation
+  first. The tab strip asks for its menu with `tabs:show-context-menu`; each window keeps
+  its own handler in a map keyed by browser UI webContents id, removed when it closes.
+- **Save Image** uses `webContents.downloadURL` with a one-off grant in the tab's download
+  budget (`DownloadBudget.userRequested`, one per request), matched against the download's
+  first URL.
+- **Spelling** (D-038): `src/main/security/spellcheck.ts` switches spell checking off on
+  every session as it is created (`session-created`), except on macOS.
 
 ### Window chrome
 

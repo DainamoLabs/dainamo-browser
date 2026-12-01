@@ -19,14 +19,16 @@ Related docs:
 Gaps a user hits in the first day of normal browsing. Each one is roughly milestone-sized
 or smaller.
 
-- **Find in page (Cmd/Ctrl+F).** Not built. It was the M9 stretch goal. There is no
-  `findInPage` and no find bar. Cmd/Ctrl+F currently reaches the page.
-- **Right-click context menu.** There is no `context-menu` handler, so there is no "Open
-  link in new tab", no "Copy link" and no "Save image as". Spellcheck is enabled in
-  `webPreferences`, but suggestions have nowhere to appear. Copy and paste work only
-  through the Edit menu and its shortcuts.
 - **Address-bar suggestions.** There is no autocomplete from history, bookmarks or open
   tabs. Users must type full URLs or search.
+- **Spell check on Windows and Linux.** Off on every session (D-038): Chromium would
+  download Hunspell dictionaries from a Google CDN. It needs bundled dictionaries or a
+  consented download. That no download starts today is **unverified** (never run there).
+  (Find in page and context menus shipped in D1; Phase 1 had `spellcheck: false`
+  everywhere, not enabled as this list first said.)
+- **Find in page and context menus on Windows and Linux (unverified).** Shipped in D1 but
+  never run there: the find keys (reserved there, unlike macOS), the find bar and the native
+  menus need a manual check (D-037, D-039).
 - **Printing (Cmd/Ctrl+P).** No print command and no print preview.
 - **HTTP authentication.** The `login` event (Basic/Digest auth and proxy auth) is not
   handled, so sites that use a browser credential prompt fail. It needs a main-owned prompt

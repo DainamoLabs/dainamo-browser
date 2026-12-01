@@ -814,3 +814,147 @@ audio-capture usage texts are replaced with accurate ones; the smoke test passes
 **Rejected:** keeping the AppImage with `executableArgs: []` (the generated `AppRun` would
 still add `--no-sandbox` on its own); a guard that also applies to development runs (not
 needed to protect users, and it would get in the way of diagnosing sandbox problems).
+
+### D-037 — Find in page: page-first on macOS, a bar above the content, main-owned state (2026-11-30)
+
+**Context:** D-030 left Cmd/Ctrl+F to the page and D-031 did not bind it. Daily use needs
+find in page. Online editors (Google Docs, VS Code for the web, Figma) bind Cmd/Ctrl+F
+themselves, and Chrome lets them: its own find bar opens only when the page did not handle
+the key.
+
+**Decision:**
+
+- **Keys.** Find (Cmd/Ctrl+F), Find Next (Cmd/Ctrl+G; F3 on Windows/Linux) and Find
+  Previous (Shift+Cmd/Ctrl+G; Shift+F3 on Windows/Linux) are commands under an explicit
+  Edit menu (as in Safari and Chrome). This amends D-031's table.
+- **macOS: page first.** The commands are marked `pageFirst` there: the
+  `before-input-event` dispatcher leaves the keys alone and the commands run from their
+  menu accelerators. Chromium sends a key equivalent to the renderer first and passes an
+  unhandled one on to the main menu (`performKeyEquivalent`), so a page that calls
+  `preventDefault()` keeps the key.
+- **Windows and Linux: reserved.** There the same route would depend on the window's
+  accelerator manager receiving keys a WebContentsView did not handle, in a window whose
+  title bar (and menu bar) is hidden; nothing about that is verified. The find keys are
+  therefore dispatched and consumed like every other shortcut (D-030), which works without
+  the menu, and pages there cannot keep Ctrl+F, Ctrl+G or F3. No hidden alias menu items:
+  as for other commands, only the first binding is a menu accelerator.
+- **Placement:** a 40 px row above the content area, like the permission and external-app
+  bars, so the page shrinks rather than being covered (Safari's placement). It is not
+  shown over the error or crash panel, and Cmd/Ctrl+F does nothing there.
+- **Main owns the state** (`TabState.find`: query, active match, matches, status) in a
+  `FindInPage` per tab (`src/main/tabs/find-in-page.ts`). The browser UI sends
+  `find:set-query`, `find:step` and `find:close`; queries are at most 1,000 characters.
+  Main searches with `findInPage(text, { findNext: false, forward })` (follow-up requests,
+  which in Electron 45 report at once; `findNext: true` starts a new session and answers
+  200–400 ms later) and ignores every `found-in-page` result whose request id is not the
+  latest. Closing calls `stopFindInPage('keepSelection')` (the match stays selected, as in
+  Chrome) and focuses the page.
+- **Navigation:** when a new document commits (`did-navigate`) the session stops
+  (`clearSelection`); the bar stays open with its query and an empty count until the user
+  searches again (Enter). A navigation that never commits (stopped, 204, a download) and
+  same-document navigation keep the results. A crash closes the bar. Chromium re-runs a
+  live session on the new document and reports it under the old request id (observed), so
+  those results are ignored.
+- Each tab has its own bar state; unloaded (restored, not yet loaded) tabs have none.
+
+**Consequences:** on macOS the page-first path cannot be tested with automated real key
+presses: keys sent with `sendInputEvent` or CDP never reach menu accelerators (D-030), and
+the test machine allows no synthetic OS key events. The e2e tests run the menu items and
+check that the page receives Cmd+F; that an unhandled real key press opens the bar rests
+on Chromium's key routing and needs a manual check. Windows and Linux have not been run at
+all.
+
+**Rejected:** reserving Cmd+F on macOS (breaks editors' own find); page first through menu
+accelerators on Windows/Linux (unverifiable route, see above); a floating overlay at the
+top right like Chrome's (needs an overlay view stacked on the page, and covers page
+content); a find bar in the page through a preload (web content has no preload).
+
+### D-038 — Spell check on macOS only, with the OS checker (2026-11-30)
+
+**Context:** `secureWebPreferences()` set `spellcheck: false`. Context menus can offer
+suggestions. On macOS Electron uses the system spell checker (local). On Windows and Linux
+Chromium's spellcheck service uses Hunspell dictionaries and downloads missing ones from a
+Google CDN. That service belongs to the session, not the webContents: with
+`spellcheck: false` in every webContents a session still initialized its dictionaries
+(`spellcheck-dictionary-initialized`, observed on macOS).
+
+**Decision:** on macOS spelling stays on (`spellcheck: true`, the sessions' default). On
+Windows and Linux `spellcheck` is false and every session, the default one (browser UI)
+and `persist:browsing` included, is configured as Electron creates it (`session-created`,
+`src/main/security/spellcheck.ts`): `setSpellCheckerEnabled(false)`,
+`setSpellCheckerLanguages([])` (no dictionaries to load or download) and
+`setSpellCheckerDictionaryDownloadURL('http://127.0.0.1:9/')`, so a download that somehow
+started would not leave the machine. (The last two are no-ops on macOS.) Suggestions (at
+most five), "No Guesses Found" and "Add to Dictionary" appear in the context menu of a
+misspelled word.
+
+**Add to Dictionary:** Electron writes the word to the session's custom dictionary
+(`Custom Dictionary.txt` in the profile's partition directory) and, on macOS, to the
+user's system dictionary, shared with other apps (per Electron's documentation and source;
+not exercised here, to keep the test machine's dictionary untouched). "Clear browsing
+data" does not clear it, as in Chrome; removing a word from it would also remove it from
+the system dictionary. A failed add is logged.
+
+**Consequences:** no spell checking on Windows/Linux until dictionaries can be bundled or
+fetched with consent (a local-first product makes no silent network requests). That no
+download starts there is not verified: check in the Linux container by listening for the
+session's `spellcheck-dictionary-download-begin` and watching network requests. macOS
+suggestions are not verified end to end either: in the test environment Chromium reported
+no misspelled words at all, even in a bare Electron window, so they need a manual check.
+
+### D-039 — Native context menus built from pure templates; actions checked when they run (2026-11-30)
+
+**Decision:**
+
+- Tab pages and the browser UI get native menus (`Menu.buildFromTemplate` +
+  `popup({ window })`) from `context-menu` events in main. `context-menu-items.ts` is pure
+  and unit tested: it turns Chromium's params and a small context into entries; Electron
+  code only shows them and runs actions. The listeners are detached when the tab closes.
+- **Groups:** spelling; link (Open Link in New Tab, which opens a background tab to the right
+  like a middle click; Copy Link Address for any link); image (Open Image in New Tab, Save
+  Image, Copy Image, Copy Image Address); editable (Undo, Redo, Cut, Copy, Paste, Paste and
+  Match Style, Select All, enabled from `editFlags`); selection (Copy, "Go to <host>" when
+  the selection is a web address, "Search <engine> for “…”"); page (Back, Forward, Reload).
+- **Open in New Tab** follows the rule for `window.open` and `target=_blank`
+  (`isNewTabTarget`): web pages only, from web and internal pages alike. Internal pages'
+  `dainamo:` links open in place, never in a new tab, as their popups never do. The rule
+  needs no source URL, so no URL the renderer reports (`pageURL`, `frameURL`) is used.
+- **Inspect** appears in unpackaged runs only; packaged builds have no DevTools entry point.
+- **Save Image** goes through the M8 download pipeline (`webContents.downloadURL`). The tab's
+  download budget (D-028) gets a one-off grant per request for that URL (30 s, at most 16
+  pending), so a page that spent its budget cannot make the user's own save fail, and the
+  save does not spend the page's budget. The grant cannot be tied to our own request:
+  Electron reports the page's origin as the initiator of `downloadURL` downloads too, the
+  same as for the page's own. A page that downloads the same URL at that moment may use
+  the grant; it then downloads exactly what the user asked for, and the user's request
+  falls back on the budget. Observed in Electron 45: `downloadURL` requests carry the page
+  as initiator (`Sec-Fetch-Site: cross-site` from another site, `SameSite=Strict` cookies
+  withheld, `Lax` sent), the same as a download link in the page.
+- **Untrusted input is bounded first.** Chromium hands over the whole selection (20 million
+  characters when a page selects a large body), so the builder looks at most at 4,000 code
+  units of it (a search query is at most 1,000 characters), ignores link and image URLs
+  longer than Chromium's 2 MiB limit, and scans at most 20 spelling suggestions; labels
+  look at most at four code units per shown character. Unbounded, a right click blocked the
+  main process for 0.5 s at 10 million characters and 2.9 s at 40 million. "Go to" is
+  offered only when the whole selection (at most 2,048 characters) is the address.
+- **Labels** made from page text or settings (selection, engine name, host) are stripped of
+  control, bidi and zero-width characters, collapsed to one line, truncated by code point
+  and `&`-escaped (Electron treats `&` as a mnemonic). "Go to" shows the URL's host only,
+  cut from the left when long so its registrable end stays visible (as `OriginText`).
+- **Staleness:** each menu captures the tab's document generation when it opens. Actions
+  that act on the live page (Back, Forward, Reload, Copy Image, edit commands, spelling,
+  Inspect) run only if the tab still shows that document; actions that carry their own data
+  (copy text, open or save a URL) always run.
+- **Tab strip:** right-clicking a tab asks main through `tabs:show-context-menu` (chrome only,
+  `{ tabId }`, the tab must belong to the sender's window). Main shows New Tab to the Right,
+  Reload, Duplicate, Close Tab, Close Other Tabs, Close Tabs to the Right and Reopen Closed
+  Tab, run by `TabManager` and the command registry. Right-clicking a tab does not select it.
+  The menu opens at the pointer, also when opened from the keyboard (Shift+F10 or the menu
+  key), where Chrome opens it at the tab.
+
+**Rejected:** an HTML menu in the browser UI (would have to be drawn over the page, which
+is a separate view, and gives up native menu behavior and accessibility); the
+`electron-context-menu` package (a new runtime dependency for a few dozen lines).
+
+**Not done:** media (video/audio) items, "Save Link As", "Open Link in New Window", Look Up
+and Services on macOS.

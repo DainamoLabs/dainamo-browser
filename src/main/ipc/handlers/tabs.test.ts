@@ -5,7 +5,7 @@ import { NavigationRefused } from '../../tabs/errors'
 import type { TabManager } from '../../tabs/tab-manager'
 import { createIpcRouter, type IpcMainLike } from '../router'
 import type { IpcSenderInfo } from '../surface-resolver'
-import { registerTabHandlers } from './tabs'
+import { registerTabHandlers, type TabContextMenu } from './tabs'
 
 type Listener = (event: IpcSenderInfo, ...args: unknown[]) => unknown
 
@@ -34,10 +34,12 @@ const fakeManager = () => ({
   stop: vi.fn(),
   resolveExternalRequest: vi.fn(),
   zoom: vi.fn(),
+  has: vi.fn((tabId: number) => tabId === 3),
 })
 
 let listeners: Map<string, Listener>
 let manager: ReturnType<typeof fakeManager>
+let showContextMenu: ReturnType<typeof vi.fn<TabContextMenu>>
 
 beforeEach(() => {
   listeners = new Map()
@@ -51,12 +53,14 @@ beforeEach(() => {
     log: { warn: vi.fn(), error: vi.fn() },
   })
   manager = fakeManager()
+  showContextMenu = vi.fn<TabContextMenu>()
   // The handlers only use the methods faked above.
   const asManager = manager as unknown as TabManager
   registerTabHandlers(
     router,
     (id) => (id === CHROME_ID ? asManager : undefined),
     () => SEARCH_ENGINES.duckduckgo,
+    showContextMenu,
   )
 })
 
@@ -185,6 +189,30 @@ describe('tab IPC handlers', () => {
       expect(manager.create).not.toHaveBeenCalled()
     },
   )
+
+  it('shows the tab menu for a tab of the sender window only', async () => {
+    await expect(call('tabs:show-context-menu', CHROME_ID, { tabId: 3 })).resolves.toEqual({
+      ok: true,
+      value: undefined,
+    })
+    expect(showContextMenu).toHaveBeenCalledWith(CHROME_ID, 3)
+    // A tab id of another window (or none) shows nothing.
+    await call('tabs:show-context-menu', CHROME_ID, { tabId: 4 })
+    expect(showContextMenu).toHaveBeenCalledTimes(1)
+    for (const payload of [{ tabId: 0 }, { tabId: 3, x: 1 }, {}, undefined]) {
+      await expect(call('tabs:show-context-menu', CHROME_ID, payload)).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'invalid-request' },
+      })
+    }
+    for (const sender of [SETTINGS_ID, NEWTAB_ID, 99]) {
+      await expect(call('tabs:show-context-menu', sender, { tabId: 3 })).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'forbidden' },
+      })
+    }
+    expect(showContextMenu).toHaveBeenCalledTimes(1)
+  })
 
   it('rejects internal pages and unknown senders', async () => {
     for (const channel of ['tabs:create', 'tabs:get-state', 'layout:set-content-insets']) {

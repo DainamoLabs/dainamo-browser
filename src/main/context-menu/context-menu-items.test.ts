@@ -1,0 +1,406 @@
+import { describe, expect, it } from 'vitest'
+import { SEARCH_ENGINES } from '@shared/search-engines'
+import {
+  actsOnDocument,
+  buildContextMenu,
+  buildTabContextMenu,
+  canOpenFromPage,
+  hostLabel,
+  MAX_URL_LENGTH,
+  type ContextMenuContext,
+  type ContextMenuEntry,
+  type ContextMenuInput,
+} from './context-menu-items'
+
+const noFlags = {
+  canUndo: false,
+  canRedo: false,
+  canCut: false,
+  canCopy: false,
+  canPaste: false,
+  canSelectAll: false,
+}
+
+const params = (overrides: Partial<ContextMenuInput> = {}): ContextMenuInput => ({
+  x: 10,
+  y: 20,
+  linkURL: '',
+  srcURL: '',
+  mediaType: 'none',
+  hasImageContents: false,
+  isEditable: false,
+  selectionText: '',
+  misspelledWord: '',
+  dictionarySuggestions: [],
+  editFlags: noFlags,
+  ...overrides,
+})
+
+const context = (overrides: Partial<ContextMenuContext> = {}): ContextMenuContext => ({
+  surface: 'page',
+  canGoBack: true,
+  canGoForward: false,
+  searchEngine: SEARCH_ENGINES.duckduckgo,
+  askWhereToSave: false,
+  allowInspect: false,
+  ...overrides,
+})
+
+/** Item ids, with '-' for separators. */
+const ids = (entries: readonly ContextMenuEntry[]) =>
+  entries.map((entry) => (entry.type === 'separator' ? '-' : entry.id))
+
+const find = (entries: readonly ContextMenuEntry[], id: string) => {
+  const entry = entries.find((candidate) => candidate.type === 'item' && candidate.id === id)
+  if (entry?.type !== 'item') throw new Error(`no item ${id}`)
+  return entry
+}
+
+describe('buildContextMenu: the page', () => {
+  it('offers back, forward and reload with nothing under the pointer', () => {
+    const menu = buildContextMenu(params(), context())
+    expect(ids(menu)).toEqual(['back', 'forward', 'reload'])
+    expect(find(menu, 'back').enabled).toBe(true)
+    expect(find(menu, 'forward').enabled).toBe(false)
+    expect(find(menu, 'reload').action).toEqual({ kind: 'navigate', command: 'reload' })
+  })
+
+  it('adds Inspect only when allowed (unpackaged runs)', () => {
+    expect(ids(buildContextMenu(params(), context({ allowInspect: true })))).toEqual([
+      'back',
+      'forward',
+      'reload',
+      '-',
+      'inspect',
+    ])
+    expect(
+      find(buildContextMenu(params(), context({ allowInspect: true })), 'inspect').action,
+    ).toEqual({ kind: 'inspect', x: 10, y: 20 })
+  })
+})
+
+describe('buildContextMenu: links', () => {
+  it('opens web links in a background tab and copies their address', () => {
+    const menu = buildContextMenu(params({ linkURL: 'https://other.example/x' }), context())
+    expect(ids(menu)).toEqual(['open-link', 'copy-link'])
+    expect(find(menu, 'open-link').action).toEqual({
+      kind: 'open-in-background',
+      url: 'https://other.example/x',
+    })
+    expect(find(menu, 'copy-link').action).toEqual({
+      kind: 'copy-text',
+      text: 'https://other.example/x',
+    })
+  })
+
+  it.each([
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'dainamo://settings/',
+    'dainamo://ui/',
+    'data:text/html,<script>1</script>',
+    'blob:https://site.example/1234',
+    'chrome://settings',
+    'view-source:https://site.example/',
+    'mailto:someone@example.com',
+    'not a url',
+  ])('never offers to open %s from a web page, only to copy it', (linkURL) => {
+    const menu = buildContextMenu(params({ linkURL }), context())
+    expect(ids(menu)).toEqual(['copy-link'])
+  })
+
+  it('never opens internal links in new tabs, as internal pages never open popups to them', () => {
+    // A page's own dainamo: links open in place; window.open and target=_blank to them are
+    // denied too (TabManager.onWindowOpen), so the menu does not offer them.
+    for (const linkURL of ['dainamo://bookmarks/', 'dainamo://ui/']) {
+      expect(ids(buildContextMenu(params({ linkURL }), context()))).toEqual(['copy-link'])
+    }
+  })
+
+  it('ignores link and image URLs longer than Chromium allows', () => {
+    const long = `https://a.example/${'x'.repeat(MAX_URL_LENGTH)}`
+    const menu = buildContextMenu(
+      params({ linkURL: long, srcURL: long, mediaType: 'image' }),
+      context(),
+    )
+    expect(ids(menu)).toEqual(['back', 'forward', 'reload'])
+  })
+})
+
+describe('buildContextMenu: images', () => {
+  const image = params({
+    mediaType: 'image',
+    srcURL: 'https://cdn.example/cat.png',
+    hasImageContents: true,
+  })
+
+  it('opens, saves, copies and copies the address of an image', () => {
+    const menu = buildContextMenu(image, context())
+    expect(ids(menu)).toEqual(['open-image', 'save-image', 'copy-image', 'copy-image-address'])
+    expect(find(menu, 'save-image')).toMatchObject({
+      label: 'Save Image',
+      action: { kind: 'save-url', url: 'https://cdn.example/cat.png' },
+    })
+    expect(find(menu, 'copy-image').action).toEqual({ kind: 'copy-image-at', x: 10, y: 20 })
+    expect(
+      find(buildContextMenu(image, context({ askWhereToSave: true })), 'save-image').label,
+    ).toBe('Save Image As…')
+  })
+
+  it('saves but never opens a data: image, and disables copying an image not loaded', () => {
+    const menu = buildContextMenu(
+      params({ mediaType: 'image', srcURL: 'data:image/png;base64,AAAA', hasImageContents: false }),
+      context(),
+    )
+    expect(ids(menu)).toEqual(['save-image', 'copy-image', 'copy-image-address'])
+    expect(find(menu, 'copy-image').enabled).toBe(false)
+  })
+
+  it('shows link items before image items for a linked image', () => {
+    const menu = buildContextMenu({ ...image, linkURL: 'https://site.example/big' }, context())
+    expect(ids(menu)).toEqual([
+      'open-link',
+      'copy-link',
+      '-',
+      'open-image',
+      'save-image',
+      'copy-image',
+      'copy-image-address',
+    ])
+  })
+
+  it('never saves javascript: or blob: sources', () => {
+    for (const srcURL of ['javascript:1', 'blob:https://site.example/1', 'file:///x.png']) {
+      const menu = buildContextMenu(params({ mediaType: 'image', srcURL }), context())
+      expect(ids(menu)).toEqual(['copy-image', 'copy-image-address'])
+    }
+  })
+})
+
+describe('buildContextMenu: selections', () => {
+  it('copies and searches the selection with the configured engine, in a background tab', () => {
+    const menu = buildContextMenu(
+      params({ selectionText: '  cheap\nflights  ', editFlags: { ...noFlags, canCopy: true } }),
+      context({ searchEngine: { name: 'Fixture Search', template: 'http://127.0.0.1:1/s?q=%s' } }),
+    )
+    expect(ids(menu)).toEqual(['copy', '-', 'search'])
+    expect(find(menu, 'copy')).toMatchObject({
+      enabled: true,
+      action: { kind: 'edit', command: 'copy' },
+    })
+    expect(find(menu, 'search')).toMatchObject({
+      label: 'Search Fixture Search for “cheap flights”',
+      action: { kind: 'open-in-background', url: 'http://127.0.0.1:1/s?q=cheap%20flights' },
+    })
+  })
+
+  it('sanitizes and truncates the selection in the label, and bounds the query', () => {
+    const selection = `\u202Etxt.exe ${'word '.repeat(400)}`
+    const menu = buildContextMenu(params({ selectionText: selection }), context())
+    const search = find(menu, 'search')
+    expect(search.label).toBe('Search DuckDuckGo for “txt.exe word word word word wor…”')
+    expect(search.label).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/)
+    if (search.action.kind !== 'open-in-background') throw new Error('wrong action')
+    const query = new URL(search.action.url).searchParams.get('q') ?? ''
+    expect(query.startsWith('txt.exe word')).toBe(true)
+    expect(query.length).toBeLessThanOrEqual(1000)
+  })
+
+  it('escapes ampersands of the engine name and selection', () => {
+    const menu = buildContextMenu(
+      params({ selectionText: 'R&D' }),
+      context({ searchEngine: { name: 'A&B', template: 'https://s.example/?q=%s' } }),
+    )
+    expect(find(menu, 'search').label).toBe('Search A&&B for “R&&D”')
+  })
+
+  it('offers Go to for a selection that is a web address, labelled with its host', () => {
+    const menu = buildContextMenu(params({ selectionText: ' example.com/path ' }), context())
+    expect(ids(menu)).toEqual(['copy', '-', 'go-to', 'search'])
+    expect(find(menu, 'go-to')).toMatchObject({
+      label: 'Go to example.com',
+      action: { kind: 'open-in-background', url: 'https://example.com/path' },
+    })
+  })
+
+  it('cuts a long host from the left in Go to, keeping its registrable end', () => {
+    const url = `https://accounts.google.com.${'long-sub.'.repeat(6)}evil.example/login`
+    const menu = buildContextMenu(params({ selectionText: url }), context())
+    const label = find(menu, 'go-to').label
+    expect(label.startsWith('Go to …')).toBe(true)
+    expect(label.endsWith('.evil.example')).toBe(true)
+    expect(label).not.toContain('accounts.google.com')
+    expect(hostLabel('https://xn--80ak6aa92e.com/')).toBe('xn--80ak6aa92e.com')
+  })
+
+  it('never turns a cut-off long selection into Go to', () => {
+    const selectionText = `example.com/${'a'.repeat(5000)}`
+    expect(ids(buildContextMenu(params({ selectionText }), context()))).not.toContain('go-to')
+  })
+
+  it('looks at a bounded prefix of a huge selection only (a page can select megabytes)', () => {
+    // Electron hands over the whole selection: 20 million characters when a page selects a
+    // big body. Scanning it all took seconds on the main process.
+    const huge = `start ${'\u200B word'.repeat(4_000_000)}`
+    const started = performance.now()
+    const menu = buildContextMenu(params({ selectionText: huge }), context())
+    const elapsed = performance.now() - started
+    expect(ids(menu)).toEqual(['copy', '-', 'search'])
+    expect(find(menu, 'search').label).toBe(
+      'Search DuckDuckGo for “start word word word word word…”',
+    )
+    expect(elapsed).toBeLessThan(50)
+  })
+
+  it.each(['javascript:alert(1)', 'file:///etc/passwd', 'dainamo://settings', 'two words.com'])(
+    'never offers Go to for %s',
+    (selectionText) => {
+      expect(ids(buildContextMenu(params({ selectionText }), context()))).not.toContain('go-to')
+    },
+  )
+
+  it('has no search for a selection of only invisible characters', () => {
+    const menu = buildContextMenu(params({ selectionText: '\u200B\u202E' }), context())
+    expect(ids(menu)).toEqual(['back', 'forward', 'reload'])
+  })
+})
+
+describe('buildContextMenu: editable fields', () => {
+  it('enables edit commands from the edit flags', () => {
+    const menu = buildContextMenu(
+      params({
+        isEditable: true,
+        editFlags: { ...noFlags, canPaste: true, canSelectAll: true, canUndo: true },
+      }),
+      context(),
+    )
+    expect(ids(menu)).toEqual([
+      'undo',
+      'redo',
+      '-',
+      'cut',
+      'copy',
+      'paste',
+      'paste-and-match-style',
+      'select-all',
+    ])
+    const enabled = menu.flatMap((entry) =>
+      entry.type === 'item' && entry.enabled ? [entry.id] : [],
+    )
+    expect(enabled).toEqual(['undo', 'paste', 'paste-and-match-style', 'select-all'])
+  })
+
+  it('puts spelling suggestions and Add to Dictionary first', () => {
+    const menu = buildContextMenu(
+      params({
+        isEditable: true,
+        misspelledWord: 'wrold',
+        dictionarySuggestions: ['world', 'would', 'wold', 'word', 'worlds', 'wield'],
+      }),
+      context(),
+    )
+    expect(ids(menu).slice(0, 7)).toEqual([
+      'suggestion-0',
+      'suggestion-1',
+      'suggestion-2',
+      'suggestion-3',
+      'suggestion-4',
+      'add-to-dictionary',
+      '-',
+    ])
+    expect(find(menu, 'suggestion-0')).toMatchObject({
+      label: 'world',
+      action: { kind: 'replace-misspelling', word: 'world' },
+    })
+    expect(find(menu, 'add-to-dictionary').action).toEqual({
+      kind: 'add-to-dictionary',
+      word: 'wrold',
+    })
+  })
+
+  it('says when there are no suggestions', () => {
+    const menu = buildContextMenu(params({ isEditable: true, misspelledWord: 'qzxv' }), context())
+    expect(find(menu, 'no-suggestions').enabled).toBe(false)
+    expect(ids(menu).slice(0, 2)).toEqual(['no-suggestions', 'add-to-dictionary'])
+  })
+
+  it('searches a selection inside a field too', () => {
+    const menu = buildContextMenu(params({ isEditable: true, selectionText: 'kiwi' }), context())
+    expect(ids(menu).at(-1)).toBe('search')
+  })
+})
+
+describe('buildContextMenu: the browser UI', () => {
+  const ui = context({ surface: 'browser-ui', allowInspect: true })
+
+  it('offers only editing for its fields (no page, search or Inspect items)', () => {
+    const menu = buildContextMenu(params({ isEditable: true, selectionText: 'example.com' }), ui)
+    expect(ids(menu)).toEqual([
+      'undo',
+      'redo',
+      '-',
+      'cut',
+      'copy',
+      'paste',
+      'paste-and-match-style',
+      'select-all',
+    ])
+  })
+
+  it('offers nothing outside its fields except copying a selection', () => {
+    expect(buildContextMenu(params(), ui)).toEqual([])
+    expect(ids(buildContextMenu(params({ selectionText: 'x' }), ui))).toEqual(['copy'])
+    expect(ids(buildContextMenu(params({ linkURL: 'https://a.example/' }), ui))).toEqual([])
+  })
+})
+
+describe('canOpenFromPage', () => {
+  it('opens web pages only, as window.open may', () => {
+    expect(canOpenFromPage('https://a.example/')).toBe(true)
+    expect(canOpenFromPage('http://127.0.0.1:8080/x')).toBe(true)
+    expect(canOpenFromPage('about:blank')).toBe(false)
+    expect(canOpenFromPage('dainamo://history/')).toBe(false)
+    expect(canOpenFromPage('https://')).toBe(false)
+    expect(canOpenFromPage('')).toBe(false)
+  })
+})
+
+describe('actsOnDocument', () => {
+  it('requires the same document for live-document actions only', () => {
+    expect(actsOnDocument({ kind: 'open-in-background', url: 'https://a.example/' })).toBe(false)
+    expect(actsOnDocument({ kind: 'copy-text', text: 'x' })).toBe(false)
+    expect(actsOnDocument({ kind: 'save-url', url: 'https://a.example/i.png' })).toBe(false)
+    expect(actsOnDocument({ kind: 'add-to-dictionary', word: 'x' })).toBe(false)
+    expect(actsOnDocument({ kind: 'edit', command: 'paste' })).toBe(true)
+    expect(actsOnDocument({ kind: 'copy-image-at', x: 1, y: 1 })).toBe(true)
+    expect(actsOnDocument({ kind: 'replace-misspelling', word: 'x' })).toBe(true)
+    expect(actsOnDocument({ kind: 'navigate', command: 'back' })).toBe(true)
+  })
+})
+
+describe('buildTabContextMenu', () => {
+  it('enables closing others and to the right only when there are such tabs', () => {
+    const only = buildTabContextMenu({ index: 0, count: 1, canReopen: false })
+    const enabled = (entries: ReturnType<typeof buildTabContextMenu>) =>
+      Object.fromEntries(
+        entries.flatMap((entry) => (entry.type === 'item' ? [[entry.id, entry.enabled]] : [])),
+      )
+    expect(enabled(only)).toEqual({
+      'new-tab-to-right': true,
+      reload: true,
+      duplicate: true,
+      close: true,
+      'close-others': false,
+      'close-to-right': false,
+      'reopen-closed': false,
+    })
+    expect(enabled(buildTabContextMenu({ index: 1, count: 3, canReopen: true }))).toMatchObject({
+      'close-others': true,
+      'close-to-right': true,
+      'reopen-closed': true,
+    })
+    expect(enabled(buildTabContextMenu({ index: 2, count: 3, canReopen: true }))).toMatchObject({
+      'close-to-right': false,
+    })
+  })
+})

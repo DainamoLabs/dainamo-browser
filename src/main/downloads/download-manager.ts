@@ -16,6 +16,7 @@ import { numberedName, PARTIAL_SUFFIX, sanitizeFilename, uniquePath } from './fi
 export type DownloadItemLike = Pick<
   DownloadItem,
   | 'getURL'
+  | 'getURLChain'
   | 'getFilename'
   | 'getMimeType'
   | 'getTotalBytes'
@@ -55,10 +56,11 @@ export interface DownloadManagerOptions {
   /** A key for the window showing webContents `contentsId` (its save dialogs queue there). */
   readonly windowOf: (contentsId: number | undefined) => number | undefined
   /**
-   * Whether the page in `contentsId` may start this download (the per-tab budget, D-028).
+   * Whether the page in `contentsId` may start this download of `url` (its first URL, before
+   * redirects): the per-tab budget (D-028), or a download the user asked the browser for.
    * Called once per download, before anything is written.
    */
-  readonly allowDownload: (contentsId: number | undefined) => boolean
+  readonly allowDownload: (contentsId: number | undefined, url: string) => boolean
   /** Marks a completed file as downloaded from the internet (`mark-downloaded.ts`). */
   readonly markDownloaded: (path: string, url: string) => Promise<void>
   /** Electron's `shell.showItemInFolder`. */
@@ -408,7 +410,7 @@ export function createDownloadManager(options: DownloadManagerOptions): Download
   return {
     handle(item, contentsId) {
       if (disposed) return false
-      if (!options.allowDownload(contentsId)) {
+      if (!options.allowDownload(contentsId, item.getURLChain()[0] ?? item.getURL())) {
         log.warn('blocked a download the page started without the user', {
           url: urlForLog(item.getURL()),
         })

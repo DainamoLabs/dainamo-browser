@@ -136,12 +136,33 @@ describe.each(PLATFORMS)('shortcuts on %s', (platform) => {
   })
 
   it('leaves editing and page shortcuts to the page', () => {
-    for (const key of ['a', 'c', 'v', 'x', 'z', 'f', 's', 'p', 'g']) {
+    for (const key of ['a', 'c', 'v', 'x', 'z', 's', 'p', 'e']) {
       expect(press(platform, key, mod), key).toBeUndefined()
     }
     expect(press(platform, 'Z', { ...mod, shift: true })).toBeUndefined()
     expect(press(platform, 'a')).toBeUndefined()
     expect(press(platform, 'Enter')).toBeUndefined()
+  })
+})
+
+describe.each(PLATFORMS)('find on %s (D-037)', (platform) => {
+  const definitions = commandDefinitions(platform)
+  const mod = platform === 'darwin' ? { meta: true } : { control: true }
+
+  it('binds find, next and previous; the page has them first on macOS only', () => {
+    expect(press(platform, 'f', mod)).toBe('find')
+    expect(press(platform, 'g', mod)).toBe('find-next')
+    expect(press(platform, 'G', { ...mod, shift: true })).toBe('find-previous')
+    const pageFirst = definitions.filter((definition) => definition.pageFirst).map((d) => d.id)
+    expect(pageFirst).toEqual(platform === 'darwin' ? ['find', 'find-next', 'find-previous'] : [])
+  })
+
+  it('uses F3 for next and previous outside macOS, as Chrome does', () => {
+    const f3 = platform === 'darwin' ? undefined : 'find-next'
+    expect(press(platform, 'F3')).toBe(f3)
+    expect(press(platform, 'F3', { shift: true })).toBe(
+      platform === 'darwin' ? undefined : 'find-previous',
+    )
   })
 })
 

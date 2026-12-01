@@ -1,4 +1,5 @@
 import type { WebContents, WebContentsView, WindowOpenHandlerResponse } from 'electron'
+import type { FindDirection } from '@shared/find'
 import type { TabId, TabState, ZoomDirection } from '@shared/ipc/contract'
 import {
   INTERNAL_SCHEME,
@@ -14,6 +15,7 @@ import { DownloadBudget, isUserAction } from '../downloads/download-budget'
 import { urlForLog, type Logger } from '../logging'
 import type { VisitRecorder } from '../services/history'
 import type { FaviconLoader } from './favicon-loader'
+import { FindInPage } from './find-in-page'
 import {
   isRemovedEntry,
   sanitizeSessionTab,
@@ -120,6 +122,13 @@ export class Tab {
   private restoringUrl: string | null = null
   /** Automatic downloads this tab may still start (D-028). */
   readonly downloadBudget = new DownloadBudget()
+  /** Find in page: the state behind `state.find`. */
+  private readonly finder: FindInPage
+  /**
+   * Counts main-frame cross-document commits: a context menu's live-document actions
+   * (copy, paste, …) only run if the page has not changed since the menu opened.
+   */
+  private documentGeneration = 0
 
   constructor(private readonly options: TabOptions) {
     this.id = options.id
@@ -141,7 +150,14 @@ export class Tab {
       externalRequest: null,
       zoomPercent: 100,
       permissionRequest: null,
+      find: null,
     }
+    this.finder = new FindInPage({
+      target: this.contents,
+      onChange: (find) => {
+        this.update({ find })
+      },
+    })
     this.view.setBackgroundColor(WEB_BACKGROUND)
     this.attachListeners()
   }
@@ -378,6 +394,44 @@ export class Tab {
     if (!this.contents.isDestroyed()) this.contents.focus()
   }
 
+  /** Which document the tab shows (see `documentGeneration`). */
+  get document(): number {
+    return this.documentGeneration
+  }
+
+  /**
+   * Opens the find bar (Cmd/Ctrl+F). False if the page cannot be searched: an error or crash
+   * panel shows instead of it.
+   */
+  openFind(): boolean {
+    if (this.disposed || this.contents.isDestroyed() || this.hidesView) return false
+    this.finder.openBar()
+    return true
+  }
+
+  setFindQuery(query: string): void {
+    if (this.disposed || this.contents.isDestroyed()) return
+    this.finder.setQuery(query)
+  }
+
+  /** Next or previous match; opens the bar if it is closed. False if the page cannot be searched. */
+  stepFind(direction: FindDirection): boolean {
+    if (this.disposed || this.contents.isDestroyed() || this.hidesView) return false
+    this.finder.step(direction)
+    return true
+  }
+
+  /** Closes the find bar; the active match stays selected. */
+  closeFind(): void {
+    if (this.disposed || this.contents.isDestroyed()) return
+    this.finder.close()
+  }
+
+  /** Whether the find bar is open with something to search for. */
+  get hasFindQuery(): boolean {
+    return this.finder.isOpen && (this.finder.state?.query ?? '') !== ''
+  }
+
   /** Destroys the webContents. Safe to call more than once. */
   dispose(): void {
     if (this.disposed) return
@@ -458,6 +512,10 @@ export class Tab {
       this.settlePermission('dismissed')
     })
     contents.on('did-navigate', (_event, url) => {
+      this.documentGeneration += 1
+      // Find results belong to the document; the bar stays open with its query. Only on
+      // commit: a navigation that never commits (204, a download) keeps the page and them.
+      this.finder.onNewDocument()
       // The old document can still ask after the navigation started (a timer, pagehide):
       // its prompt must not outlive it.
       this.settlePermission('dismissed')
@@ -532,9 +590,13 @@ export class Tab {
         })
       },
     )
+    contents.on('found-in-page', (_event, result) => {
+      this.finder.onResult(result)
+    })
     contents.on('render-process-gone', (_event, details) => {
       this.options.log.warn('tab renderer process gone', { tabId: this.id, reason: details.reason })
       this.settlePermission('dismissed')
+      this.finder.onPageGone()
       this.update({ isCrashed: true, isLoading: false })
     })
   }

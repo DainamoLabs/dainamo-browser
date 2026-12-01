@@ -24,7 +24,8 @@ export interface DispatchOptions {
  * runs its command once, unless it is a held key's repeat for a command that does not
  * repeat. Pass-through commands (Esc → stop) run only from tab content and leave the key to
  * the page. Keys pressed while an IME composition is active go to the input method (Esc
- * there cancels the composition, not the page load). Returns whether the key was consumed.
+ * there cancels the composition, not the page load). Page-first commands (find, D-037) are
+ * left to the page and the menu. Returns whether the key was consumed.
  */
 export function dispatchKeyPress(
   event: { preventDefault(): void },
@@ -33,7 +34,8 @@ export function dispatchKeyPress(
 ): boolean {
   if (input.isComposing) return false
   const command = matchCommand(registry.definitions, input, registry.platform)
-  if (command === undefined) return false
+  // Page-first commands (find) run from their menu accelerator once the page declined the key.
+  if (command === undefined || command.pageFirst) return false
   if (command.passThrough) {
     if (target === 'tab' && !input.isAutoRepeat) {
       registry.run(command.id, { windowId: windowId() }, 'keyboard')
