@@ -2,16 +2,20 @@
 
 /*
  * Design tokens. Semantic CSS variables are defined per theme and mapped into Tailwind with
- * `@theme inline`, so a light theme is just another variable set.
- * The default Tailwind palette is removed: use these tokens, not ad-hoc colors.
+ * `@theme inline`. The default Tailwind palette is removed: use these tokens, not ad-hoc colors.
+ *
+ * Themes (D-059): main sets Chromium's theme source from the `appearance.theme` setting, so
+ * `prefers-color-scheme` in every renderer (browser UI, overlays, internal pages) is the
+ * effective theme, and pages switch live without reloading or any IPC. Dark is the default
+ * token set; the light set overrides it. src/main/app/theme.ts mirrors the frame colors for
+ * the native window (a unit test keeps them in step).
  */
 
-:root,
-:root[data-theme='dark'] {
+:root {
   color-scheme: dark;
 
   --surface-0: #0b0b0d; /* window frame, tab strip */
-  --surface-1: #121214; /* toolbar, sidebar */
+  --surface-1: #121214; /* toolbar, sidebar, internal pages */
   --surface-2: #19191c; /* active tab, inputs */
   --surface-3: #222226; /* hover, raised controls */
   --border: rgb(255 255 255 / 0.08);
@@ -25,6 +29,9 @@
   --danger: #f2706b;
   --success: #5cc48a;
   --focus-ring: color-mix(in oklab, var(--accent) 70%, transparent);
+  /* Dialogs and popovers above a page, and the dimmed page behind a modal dialog. */
+  --overlay-shadow: 0 16px 48px rgb(0 0 0 / 0.5);
+  --backdrop: rgb(0 0 0 / 0.5);
 
   /* Letter tiles for sites without an icon: muted hues, picked per host. */
   --tint-1: #f0a35e;
@@ -34,6 +41,43 @@
   --tint-5: #a690ec;
   --tint-6: #e98aa3;
   --tint-7: #58bfc4;
+}
+
+/*
+ * Light: warm neutral surfaces, the same hairline borders in ink, and a deeper orange so the
+ * accent stays readable as text (WCAG AA, at least 4.5:1 on the toolbar and inputs) and
+ * under white text on filled buttons. The focus ring is at least 3:1 on every surface.
+ */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+
+    --surface-0: #e9e6e0;
+    --surface-1: #f6f4f0;
+    --surface-2: #ffffff;
+    --surface-3: #e4e0d9;
+    --border: rgb(29 27 24 / 0.1);
+    --border-strong: rgb(29 27 24 / 0.18);
+    --text: #1d1b18;
+    --text-muted: #58544d;
+    --text-subtle: #67635b;
+    --accent: #a84e00;
+    --accent-hover: #8f4200;
+    --accent-contrast: #ffffff;
+    --danger: #b42318;
+    --success: #17703f;
+    --focus-ring: color-mix(in oklab, var(--accent) 85%, transparent);
+    --overlay-shadow: 0 12px 40px rgb(29 27 24 / 0.16), 0 0 0 1px rgb(29 27 24 / 0.04);
+    --backdrop: rgb(29 27 24 / 0.28);
+
+    --tint-1: #97501a;
+    --tint-2: #735f0b;
+    --tint-3: #2a64a8;
+    --tint-4: #1c6b43;
+    --tint-5: #6247b8;
+    --tint-6: #a83f62;
+    --tint-7: #176a70;
+  }
 }
 
 @theme {
@@ -76,6 +120,8 @@
   --color-tint-5: var(--tint-5);
   --color-tint-6: var(--tint-6);
   --color-tint-7: var(--tint-7);
+  --color-backdrop: var(--backdrop);
+  --shadow-overlay: var(--overlay-shadow);
 }
 
 @layer base {

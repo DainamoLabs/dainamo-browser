@@ -38,10 +38,6 @@ export function registerSettingsHandlers(router: IpcRouter, deps: SettingsHandle
   router.handle('settings:get-all', () => settings.current())
 
   router.handle('settings:set', async ({ key, value }) => {
-    // Only the dark theme exists in Phase 1; the light option is shown as WIP.
-    if (key === 'appearance.theme' && value !== 'dark') {
-      throw new IpcRejection('invalid-request', 'only the dark theme is available')
-    }
     await write(key, value)
     return settings.current()
   })

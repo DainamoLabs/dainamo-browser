@@ -1,4 +1,5 @@
 import {
+  nativeTheme,
   webFrameMain,
   type WebContents,
   type WebContentsView,
@@ -16,6 +17,7 @@ import type { SitePermission } from '@shared/permissions'
 import { isExternalSchemeUrl, isPdfViewerUrl } from '@shared/security/navigation-policy'
 import { originOf } from '@shared/url-origin'
 import { committedTitle, fileNameTitle } from '@shared/url/web-page-url'
+import { currentThemeColors } from '../app/theme'
 import { DownloadBudget, isUserAction } from '../downloads/download-budget'
 import { urlForLog, type Logger } from '../logging'
 import type { VisitRecorder } from '../services/history'
@@ -45,8 +47,11 @@ const ERR_ABORTED = -3
 /** Longer titles are truncated; they only feed the tab strip and the window title. */
 export const MAX_TITLE_LENGTH = 1024
 
-/** Background shown before a page paints: dark for internal pages, white for the web. */
-const INTERNAL_BACKGROUND = '#121214'
+/**
+ * Background shown before a page paints: the theme's page color for internal pages (D-059),
+ * white for the web.
+ */
+const internalBackground = () => currentThemeColors(nativeTheme).internalPage
 const WEB_BACKGROUND = '#ffffff'
 
 export interface TabHooks {
@@ -94,7 +99,11 @@ let nextExternalRequestId = 1
 let nextPermissionRequestId = 1
 
 /** How a permission prompt ended: the user's answer, or dropped without one. */
-export type PermissionAnswer = 'allow' | 'block' | 'dismissed'
+/**
+ * A prompt's outcome: the user's answer, 'dismissed' (the page navigated, crashed or closed
+ * first) or 'busy' (another prompt was showing, so this one was never shown).
+ */
+export type PermissionAnswer = 'allow' | 'block' | 'dismissed' | 'busy'
 
 interface PendingPermission {
   readonly origin: string
@@ -379,7 +388,7 @@ export class Tab {
   /**
    * A page asked for site permissions (D-032); the browser UI shows a prompt bar. Resolves
    * with the user's answer, or 'dismissed' if the page navigates, crashes or closes first.
-   * One prompt per tab: the same request again joins it, any other is dismissed at once.
+   * One prompt per tab: the same request again joins it, any other gets 'busy' at once.
    */
   requestPermission(
     origin: string,
@@ -403,7 +412,7 @@ export class Tab {
             tabId: this.id,
           })
         }
-        resolve('dismissed')
+        resolve('busy')
         return
       }
       this.loggedIgnoredPermission = false
@@ -606,7 +615,7 @@ export class Tab {
 
   private setBackgroundFor(url: string): void {
     this.view.setBackgroundColor(
-      url.startsWith(`${INTERNAL_SCHEME}:`) ? INTERNAL_BACKGROUND : WEB_BACKGROUND,
+      url.startsWith(`${INTERNAL_SCHEME}:`) ? internalBackground() : WEB_BACKGROUND,
     )
   }
 

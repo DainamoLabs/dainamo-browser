@@ -186,6 +186,7 @@ function SectionContent({
       return (
         <AppearanceSection
           theme={settings['appearance.theme']}
+          onThemeChange={(theme) => set('appearance.theme', theme)}
           bookmarksBar={settings['bookmarksBar.visible']}
           onBookmarksBarChange={(value) => {
             set('bookmarksBar.visible', value).catch((error: unknown) => {

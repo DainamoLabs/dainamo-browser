@@ -1269,11 +1269,101 @@ reader are handled but not unit-tested. Not built:
 drag and drop on the bar, arrow keys between bar items, duplicate detection on import,
 per-site mute, tab groups and discarding, Firefox and Safari import.
 
+### D6 — Light theme, window placement, local network access
+
+- Light theme (D-059): Settings → Appearance offers Dark, Light and Match system (no WIP
+  label). Main sets `nativeTheme.themeSource`; every renderer (browser UI, internal pages,
+  suggestions overlay, prompt bars, find bar, bookmarks bar, private windows and their
+  new-tab page) switches live through `prefers-color-scheme` tokens, and web pages'
+  `prefers-color-scheme` follows. Window backgrounds and (Windows/Linux) title-bar overlay
+  colors repaint on `nativeTheme` updates. The light palette keeps WCAG AA (accent text
+  ≥ 4.87:1, white on accent 5.35:1); shadows and dialog backdrops became tokens.
+- Window placement (D-063, migration 009): each regular window's bounds and maximized or
+  full-screen state are saved with the session (never private windows) and restored
+  clamped to the connected displays (off-screen windows move to the nearest display,
+  minimum 480 × 360). Cmd/Ctrl+N cascades 24 px from the focused window.
+- Window menu on Windows and Linux (D-063): lists open windows (focused one checked,
+  private ones as "Private window N", never their page titles), titles through
+  `menuLabelText`, rebuilt only when the list changes. Those windows have no native menu
+  bar, so a toolbar menu button (Windows and Linux only) pops the application menu up
+  (`window:show-app-menu`).
+- Local network access (D-060, D-061): a public site needs the "Local network" permission
+  to reach loopback or local addresses (fetch, images, iframes, websockets, redirects).
+  The prompt bar asks at most once per page load per origin; the first request waits for
+  the answer and others meanwhile are cancelled (another prompt showing does not use up
+  that one prompt); decisions are remembered (in memory in private windows) and revocable
+  in Settings → Privacy. Opaque (`"null"`) initiators count as public, so a frame on a
+  local page cannot borrow its access. Typed and browser-initiated navigations and
+  top-level GETs are allowed; a public page's form POST into the local network is
+  cancelled unless allowed. One `onBeforeRequest` listener per session now runs both the
+  internal request gate and this gate (`security/request-gate.ts`).
+- WebRTC (D-062): `default_public_interface_only` on every webContents, so pages see no
+  local addresses.
+
+**Status: done (2026-12-01; review fixes 2026-12-01).** Verified results on macOS arm64:
+
+- `npm run check` passes: 1,606 unit tests in 131 files. New tests cover address-space
+  classification (IPv4 ranges, IPv6 forms including mapped, translated, NAT64 and
+  local-use NAT64, malformed literals, special names, trailing dots), the local network
+  policy (requester and target spaces, initiators, opaque initiators on local, file and
+  internal pages, the PDF viewer, `file:` initiators, frames, insecure origins, service
+  workers, navigation methods, the e2e origin override and its packaged-build refusal),
+  the gate (holding the first request, cancelling during the prompt, once per page load,
+  a `busy` answer not counting, reset on navigation, remembering answers, dispose, both
+  listeners removed on destroy), both session kinds installing the merged request gate,
+  the theme (effective theme, repainting, overlay only off macOS, `THEME_COLORS` matching
+  `theme.css` and `PRIVATE_THEME_COLORS` matching `chrome.css`, private windows painted
+  with their own surfaces), window placement (display choice, clamping including stacked
+  displays, cascade, plausibility), migration 009 with stepwise seeding (seed for 008),
+  session placements (saved, loaded, implausible ones skipped), the theme setting (each
+  value stored, invalid ones refused), permission handlers treating `busy` like a
+  dismissal, the menu template (window list on Windows/Linux, private windows unnamed,
+  macOS role, labels, bounds) and `window:show-app-menu` (valid, invalid, forbidden
+  surfaces).
+- `npm run test:e2e` passes: 176 tests. New: 2 in `theme.spec.ts` (Light switching the
+  browser UI, the settings page, the suggestions overlay, a web page's
+  `prefers-color-scheme` and the window background live, a new-tab page opened light, the
+  setting persisting across a restart and back to dark; Match system following
+  `nativeTheme.shouldUseDarkColors`, with a stubbed system change repainting the window),
+  4 in `window-placement.spec.ts` (bounds and maximized restored across a restart, an
+  off-screen squashed window clamped, cascade and private windows never saved, the
+  application menu popped up from the browser UI, recorded), 7 in `local-network.spec.ts`
+  (a held fetch, the prompt, requests during it refused, allow, images and redirects
+  after allow, revocation in Settings, block remembered; a cross-origin frame refused
+  with no prompt and the site's own iframe prompting; a form POST refused and a
+  top-level GET allowed; a notification prompt not using up the local network prompt;
+  typed local addresses and local pages unaffected; a sandboxed `srcdoc` frame on a local
+  page refused; WebRTC policy set and no host candidates). Updated: the appearance
+  settings test, the database version and table list. `launchApp()` turns off
+  Playwright's light color-scheme emulation and takes `env`.
+- Mutation checks: letting public requesters through the policy (`requesterSpace` compared
+  with `'loopback'` instead of `'public'`) fails 17 unit tests and 3 of the 4
+  local-network e2e tests of the time; letting opaque initiators inherit the tab's page
+  again fails 1 unit test and the `srcdoc` e2e test (the frame's fetch succeeded, which
+  also confirms Electron reports the initiator as `"null"`). Each file was restored and
+  compared with its backup.
+- Screenshots of the browser UI, the new-tab page and Settings → Appearance in the light
+  theme were checked by eye.
+
+Limitations: **Windows and Linux were never run** (title-bar overlay colors, window
+placement, the Window menu and the menu button, the gate). Local network targets are
+classified by name and address literal, not resolved address, so DNS rebinding and public
+names for private addresses are not caught; Chromium's own LNA is not enforced in Electron
+45 (observed). Top-level GETs from public pages into the local network are not prompted,
+and the local page reached is not gated (an XSS there has full LAN access). WebTransport
+and `<link rel=preconnect>` may bypass the gate (unverified). A local page's own sandboxed
+frames are refused too. Tabs cannot open `file:` pages, so the `file:` rule is unit-tested
+only. WebRTC peers on the same network without STUN/TURN cannot connect directly, real
+STUN/TURN calls were not tested, and crafted remote candidates still send STUN probes to
+LAN addresses; the WebRTC candidate check would also pass on a host without a LAN
+interface. Window size is remembered only while the session is restored. The real OS
+switching appearance was stubbed (`nativeTheme.emit('updated')`), not performed.
+
 ## Out of scope for Phase 1 (tracked)
 
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)
 - Tab discarding under memory pressure.
-- A light theme.
+- A light theme. (Shipped in D6.)
 - All real AI functionality.
 
 ## Known platform limitations to communicate

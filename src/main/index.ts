@@ -3,12 +3,13 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
+  nativeTheme,
   screen,
   session,
   shell,
   webContents,
   type Event as ElectronEvent,
-  type Rectangle,
 } from 'electron'
 import { mkdir, rm } from 'node:fs/promises'
 import { extname, join } from 'node:path'
@@ -27,6 +28,7 @@ import {
 import { createCommandRegistry } from './commands/command-registry'
 import { installApplicationMenu } from './commands/menu'
 import { installShutdownSequence, onShutdown } from './app/lifecycle'
+import { installTheme } from './app/theme'
 import { buildPaths, devServerOrigin, separateDevelopmentProfile } from './app/paths'
 import { setupBrowsingSession } from './app/browsing-session-setup'
 import { createDefaultBrowser, WINDOWS_DEFAULT_APPS_URL } from './app/default-browser'
@@ -67,6 +69,7 @@ import { enforceSandbox } from './security/sandbox-guard'
 import { configureSpellcheck } from './security/spellcheck'
 import { denyAllPermissions } from './security/permissions'
 import { createPrivateBrowsing } from './private/private-browsing'
+import { addressSpaceWith, testPublicOrigins } from './permissions/local-network-policy'
 import { createBrowsingDataCleaner } from './services/browsing-data'
 import { createSessionService } from './services/session'
 import { createWallpaperStore } from './services/wallpaper'
@@ -82,6 +85,12 @@ import { tabForContents, tabManagerForContents, type TabManager } from './tabs/t
 import { chooseDirectory, chooseImageFile, chooseSavePath } from './windows/file-dialogs'
 import { createMainWindow, type MainWindowDeps } from './windows/main-window'
 import { createWindowOrder } from './windows/window-order'
+import {
+  cascadeBounds,
+  clampToDisplays,
+  placementOf,
+  watchPlacement,
+} from './windows/window-placement'
 
 const log = createLogger('app')
 
@@ -211,7 +220,6 @@ function start(): void {
       /** Whether `contentsId` is a private window's browser UI or one of its tabs (D-049). */
       const isPrivateContents = (contentsId: number) =>
         (tabManagers.get(contentsId) ?? tabManagerForContents(contentsId))?.isPrivate === true
-      registerWindowHandlers(router, (uiId) => tabManagers.get(uiId)?.isPrivate === true)
       registerDefaultBrowserHandlers(
         router,
         createDefaultBrowser({
@@ -228,6 +236,20 @@ function start(): void {
         const manager = tabManagerForContents(contentsId)
         return [...tabManagers].find(([, candidate]) => candidate === manager)?.[0]
       }
+      /** The browser window whose browser UI webContents is `uiId`. */
+      const windowOfUi = (uiId: number) =>
+        BrowserWindow.getAllWindows().find(
+          (win) => !win.isDestroyed() && win.webContents.id === uiId,
+        )
+      registerWindowHandlers(router, {
+        isPrivateWindow: (uiId) => tabManagers.get(uiId)?.isPrivate === true,
+        // The menu bar is hidden by the title bar overlay on Windows and Linux (D-063).
+        showAppMenu: (uiId, anchor) => {
+          const window = windowOfUi(uiId)
+          if (window === undefined) return
+          Menu.getApplicationMenu()?.popup({ window, x: anchor.x, y: anchor.y })
+        },
+      })
       const searchEngine = () => resolveSearchEngine(storage.settings.get('search.engine'))
       registerTabHandlers(
         router,
@@ -245,11 +267,16 @@ function start(): void {
       const sessions = createSessionService({
         repository: storage.session,
         settings: storage.settings,
-        // Private windows are never saved or restored (D-051).
+        // Private windows are never saved or restored (D-051). Each regular window keeps
+        // its size, position and state (D-063).
         collect: () =>
-          [...tabManagers.values()].flatMap((manager) =>
-            manager.isPrivate ? [] : (manager.sessionWindow() ?? []),
-          ),
+          [...tabManagers].flatMap(([uiId, manager]) => {
+            if (manager.isPrivate) return []
+            const saved = manager.sessionWindow()
+            if (saved === null) return []
+            const win = windowOfUi(uiId)
+            return [win === undefined ? saved : { ...saved, placement: placementOf(win) }]
+          }),
         log: createLogger('session'),
       })
       // Saved before windows start closing; quitting then tears them down without saving.
@@ -351,6 +378,22 @@ function start(): void {
           log: createLogger('settings'),
         }),
       )
+      // The theme (D-059): Chromium's theme source and every window's native frame colors.
+      onShutdown(
+        'theme',
+        installTheme({
+          settings: storage.settings,
+          nativeTheme,
+          windows: () =>
+            BrowserWindow.getAllWindows().map((window) => ({
+              window,
+              isPrivate:
+                !window.isDestroyed() && tabManagers.get(window.webContents.id)?.isPrivate === true,
+            })),
+          platform: parsePlatform(process.platform),
+          log: createLogger('theme'),
+        }),
+      )
       // Downloads (docs/architecture.md, "Downloads"). Files waiting for "ask where to save"
       // live in the profile; any left by a crash are deleted.
       const pendingDownloads = join(app.getPath('userData'), 'profile', 'downloads-pending')
@@ -399,6 +442,8 @@ function start(): void {
         userAgent,
         platform: process.platform,
         protocol: protocolOptions,
+        // e2e fixtures standing in for public sites (unpackaged builds only, D-060).
+        addressSpaceOf: addressSpaceWith(testPublicOrigins(process.env, app.isPackaged)),
       }
       // Site permissions are asked in the tab and remembered per origin (D-032).
       onShutdown(
@@ -515,7 +560,33 @@ function start(): void {
           },
         }),
       })
-      installApplicationMenu(commands)
+      // The Window menu lists open windows on Windows and Linux too (macOS lists them itself).
+      const applicationMenu = installApplicationMenu(commands, {
+        list: () =>
+          BrowserWindow.getAllWindows().flatMap((win) => {
+            if (win.isDestroyed()) return []
+            const manager = tabManagers.get(win.webContents.id)
+            if (manager === undefined) return []
+            return [
+              {
+                id: win.id,
+                // A private window's page title never reaches the menu (D-063).
+                title: manager.isPrivate ? '' : win.getTitle(),
+                isPrivate: manager.isPrivate,
+                isFocused: win.isFocused(),
+              },
+            ]
+          }),
+        focus: (windowId) => {
+          const win = BrowserWindow.fromId(windowId)
+          if (win === null || win.isDestroyed()) return
+          if (win.isMinimized()) win.restore()
+          win.focus()
+        },
+      })
+      onShutdown('menu', () => {
+        applicationMenu.dispose()
+      })
       onShutdown('ipc', () => {
         router.dispose()
       })
@@ -578,12 +649,13 @@ function start(): void {
           tabMenus,
           suggestionSessions,
           ...(content !== undefined && { content }),
-          ...cascadeFrom(windowOrder.mostRecent()),
+          ...placementFor(content, windowOrder.mostRecent()),
           openWindowWith: (moved: WindowContent) => {
             openWindow(moved, kind)
           },
           onFocused: (windowId: number) => {
             windowOrder.touch(windowId)
+            applicationMenu.refresh()
           },
         } satisfies Partial<MainWindowDeps>
         if (kind === 'private') {
@@ -609,14 +681,18 @@ function start(): void {
               openInRegularWindow([url])
               return true
             },
+            onTabsChanged: () => {
+              applicationMenu.refresh()
+            },
             onClosed: (windowId) => {
               windowOrder.remove(windowId)
+              applicationMenu.refresh()
               void privateBrowsing.close(key)
             },
           })
         }
         sessions.resume()
-        return createMainWindow({
+        const win = createMainWindow({
           ...common,
           log: windowsLog,
           favicons,
@@ -626,6 +702,7 @@ function start(): void {
           canReopenClosedTab: () => closedTabs.size > 0,
           onTabsChanged: () => {
             sessions.schedule()
+            applicationMenu.refresh()
           },
           onClosing: (isLast) => {
             // The last regular window's tabs are the session to restore (quitting on Windows
@@ -637,8 +714,15 @@ function start(): void {
           },
           onClosed: (windowId) => {
             windowOrder.remove(windowId)
+            applicationMenu.refresh()
+            stopWatchingPlacement()
           },
         })
+        // Moving or resizing the window saves the session too (D-063).
+        const stopWatchingPlacement = watchPlacement(win, () => {
+          sessions.schedule()
+        })
+        return win
       }
       let nextPrivateWindowKey = 1
 
@@ -699,26 +783,23 @@ async function openStorageOrExplain(): Promise<ProfileStorage | null> {
   }
 }
 
-/** How far a new window is offset from the window it opens over. */
-const CASCADE_OFFSET = 24
-
 /**
- * Bounds for a new window: the most recent window's size, offset down and right, so the
- * new one does not hide it exactly. Nothing (the default size, centred) if that window is
- * maximized or full screen, or the result would leave its screen's work area.
+ * Where a new window goes (D-063): a restored window at its saved bounds and state, fitted
+ * to the displays connected now; any other window cascades from the most recent one (unless
+ * that one is maximized or full screen: then the default size, centred).
  */
-function cascadeFrom(windowId: number | undefined): { bounds?: Rectangle } {
-  const from = windowId === undefined ? null : BrowserWindow.fromId(windowId)
-  if (from === null || from.isDestroyed() || from.isMaximized() || from.isFullScreen()) return {}
-  const current = from.getBounds()
-  const bounds = {
-    ...current,
-    x: current.x + CASCADE_OFFSET,
-    y: current.y + CASCADE_OFFSET,
+function placementFor(
+  content: WindowContent | undefined,
+  recentWindowId: number | undefined,
+): Pick<MainWindowDeps, 'bounds' | 'state'> {
+  const displays = screen.getAllDisplays()
+  const saved =
+    content !== undefined && 'session' in content ? content.session.placement : undefined
+  if (saved !== undefined) {
+    return { bounds: clampToDisplays(saved.bounds, displays), state: saved.state }
   }
-  const area = screen.getDisplayMatching(current).workArea
-  const fits =
-    bounds.x + bounds.width <= area.x + area.width &&
-    bounds.y + bounds.height <= area.y + area.height
-  return fits ? { bounds } : {}
+  const from = recentWindowId === undefined ? null : BrowserWindow.fromId(recentWindowId)
+  if (from === null || from.isDestroyed() || from.isMaximized() || from.isFullScreen()) return {}
+  const bounds = cascadeBounds(from.getBounds(), displays)
+  return bounds === undefined ? {} : { bounds }
 }

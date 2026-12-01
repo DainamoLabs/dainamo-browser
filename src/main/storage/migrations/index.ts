@@ -7,6 +7,7 @@ import sessionDownloads from './005_session_downloads.sql?raw'
 import sitePermissions from './006_site_permissions.sql?raw'
 import historySuggestions from './007_history_suggestions.sql?raw'
 import bookmarkFoldersPinnedTabs from './008_bookmark_folders_pinned_tabs.sql?raw'
+import sessionWindowPlacement from './009_session_window_placement.sql?raw'
 
 /**
  * Every schema migration, in order. Append only: a released migration is never edited,
@@ -22,4 +23,5 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 6, name: 'site_permissions', sql: sitePermissions },
   { version: 7, name: 'history_suggestions', sql: historySuggestions },
   { version: 8, name: 'bookmark_folders_pinned_tabs', sql: bookmarkFoldersPinnedTabs },
+  { version: 9, name: 'session_window_placement', sql: sessionWindowPlacement },
 ]

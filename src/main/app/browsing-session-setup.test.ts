@@ -38,9 +38,10 @@ function fakeSession() {
       },
     },
     webRequest: {
-      onBeforeRequest: (filter: unknown, handler?: Handler) => {
-        if (filter === null) installed.delete('request-gate')
-        else installed.set('request-gate', handler ?? null)
+      // Called with a listener only (every request) or with a filter first.
+      onBeforeRequest: (filterOrListener: unknown, listener?: Handler) => {
+        if (filterOrListener === null) installed.delete('request-gate')
+        else installed.set('request-gate', listener ?? (filterOrListener as Handler))
       },
     },
     on: (event: string, listener: Handler) => {
@@ -132,6 +133,43 @@ describe('setupBrowsingSession', () => {
     expect(await status('private', 'settings')).toBe(404)
     expect(await status('private', 'history')).toBe(404)
     expect(await status('private', 'bookmarks')).toBe(404)
+  })
+
+  it('gates internal resources and local network requests in both kinds of session', () => {
+    for (const kind of ['regular', 'private'] as const) {
+      const { installed } = setup(kind)
+      const gate = installed.get('request-gate') as Handler
+      const answer = (details: Record<string, unknown>) => {
+        const callback = vi.fn()
+        gate({ method: 'GET', ...details }, callback)
+        return callback.mock.calls[0]?.[0] as unknown
+      }
+      // A web page loading an internal resource.
+      expect(
+        answer({
+          url: 'dainamo://settings/index.js',
+          resourceType: 'script',
+          frame: { url: 'https://evil.example/' },
+        }),
+      ).toEqual({ cancel: true })
+      // A public site's worker probing the local network (no tab to ask in).
+      expect(
+        answer({
+          url: 'http://192.168.1.1/admin',
+          resourceType: 'xhr',
+          initiatorOrigin: 'https://evil.example',
+        }),
+      ).toEqual({ cancel: true })
+      // Public targets and browser-initiated navigations pass.
+      expect(
+        answer({
+          url: 'https://example.com/',
+          resourceType: 'xhr',
+          initiatorOrigin: 'https://evil.example',
+        }),
+      ).toEqual({})
+      expect(answer({ url: 'http://192.168.1.1/', resourceType: 'mainFrame' })).toEqual({})
+    }
   })
 
   it('removes what it installed', () => {

@@ -2,6 +2,12 @@ import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import type { Logger } from '../logging'
 import { sanitizeSessionTab, type SessionTab } from '../tabs/session-entries'
+import {
+  isPlausibleRect,
+  WINDOW_STATES,
+  type WindowPlacement,
+  type WindowState,
+} from '../windows/window-placement'
 import { settled, transaction } from './transaction'
 
 /** A saved tab: its back/forward list and the title the tab strip showed. */
@@ -16,6 +22,8 @@ export interface SavedWindow {
   readonly tabs: readonly SavedTab[]
   /** Index into `tabs`. */
   readonly activeIndex: number
+  /** Its size, position and state (D-063); absent for sessions saved before D6. */
+  readonly placement?: WindowPlacement
 }
 
 /** Upper bounds on what one save writes, whatever the browser holds. */
@@ -50,11 +58,43 @@ interface SessionRow {
   pinned: number
 }
 
+interface PlacementRow {
+  window_ordinal: number
+  x: number
+  y: number
+  width: number
+  height: number
+  state: string
+}
+
+const isWindowState = (state: string): state is WindowState =>
+  (WINDOW_STATES as readonly string[]).includes(state)
+
 export function createSessionRepository(db: DatabaseSync, log: Logger): SessionRepository {
   const selectAll = db.prepare(
     'SELECT window_ordinal, position, active, title, entries, entry_index, pinned FROM session_tabs ORDER BY window_ordinal, position',
   )
   const deleteAll = db.prepare('DELETE FROM session_tabs')
+  const selectPlacements = db.prepare(
+    'SELECT window_ordinal, x, y, width, height, state FROM session_windows',
+  )
+  const deletePlacements = db.prepare('DELETE FROM session_windows')
+  const insertPlacement = db.prepare(
+    'INSERT INTO session_windows (window_ordinal, x, y, width, height, state) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+  /** Saved placements by window ordinal; implausible rows are skipped (a profile is data). */
+  const loadPlacements = () => {
+    const placements = new Map<number, WindowPlacement>()
+    for (const row of selectPlacements.all() as unknown as PlacementRow[]) {
+      const bounds = { x: row.x, y: row.y, width: row.width, height: row.height }
+      if (!isPlausibleRect(bounds) || !isWindowState(row.state)) {
+        log.warn('skipping an invalid saved window placement', { window: row.window_ordinal })
+        continue
+      }
+      placements.set(row.window_ordinal, { bounds, state: row.state })
+    }
+    return placements
+  }
   const insert = db.prepare(
     'INSERT INTO session_tabs (window_ordinal, position, active, title, entries, entry_index, pinned) VALUES (?, ?, ?, ?, ?, ?, ?)',
   )
@@ -90,13 +130,18 @@ export function createSessionRepository(db: DatabaseSync, log: Logger): SessionR
   return {
     load: () =>
       settled(() => {
-        const windows = new Map<number, { tabs: SavedTab[]; activeIndex: number }>()
+        const placements = loadPlacements()
+        const windows = new Map<
+          number,
+          { tabs: SavedTab[]; activeIndex: number; placement?: WindowPlacement }
+        >()
         for (const row of selectAll.all() as unknown as SessionRow[]) {
           const parsed = parseRow(row)
           if (parsed === null) continue
           let window = windows.get(row.window_ordinal)
           if (window === undefined) {
-            window = { tabs: [], activeIndex: 0 }
+            const placement = placements.get(row.window_ordinal)
+            window = { tabs: [], activeIndex: 0, ...(placement !== undefined && { placement }) }
             windows.set(row.window_ordinal, window)
           }
           if (parsed.active) window.activeIndex = window.tabs.length
@@ -109,8 +154,14 @@ export function createSessionRepository(db: DatabaseSync, log: Logger): SessionR
       settled(() => {
         transaction(db, () => {
           deleteAll.run()
+          deletePlacements.run()
           let budget = MAX_SAVED_TABS
           windows.slice(0, MAX_SAVED_WINDOWS).forEach((window, ordinal) => {
+            const placement = window.placement
+            if (placement !== undefined && isPlausibleRect(placement.bounds)) {
+              const { x, y, width, height } = placement.bounds
+              insertPlacement.run(ordinal, x, y, width, height, placement.state)
+            }
             const tabs = window.tabs.slice(0, budget)
             budget -= tabs.length
             tabs.forEach((tab, position) => {
@@ -130,7 +181,10 @@ export function createSessionRepository(db: DatabaseSync, log: Logger): SessionR
 
     clear: () =>
       settled(() => {
-        deleteAll.run()
+        transaction(db, () => {
+          deleteAll.run()
+          deletePlacements.run()
+        })
       }),
   }
 }

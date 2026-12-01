@@ -1,4 +1,3 @@
-import type { Session } from 'electron'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
 import type { Logger } from '../logging'
 import { urlForLog } from '../logging'
@@ -28,27 +27,32 @@ export function isInternalRequestAllowed(request: InternalRequest): boolean {
   return request.frameUrl?.startsWith(`${INTERNAL_SCHEME}://`) ?? false
 }
 
-/** Installs the gate on a session. Returns a function that removes it. */
-export function installInternalRequestGate(target: Session, log: Logger): () => void {
-  target.webRequest.onBeforeRequest({ urls: [`${INTERNAL_SCHEME}://*/*`] }, (details, callback) => {
-    let frameUrl: string | undefined
-    try {
-      frameUrl = details.frame?.url
-    } catch (error) {
-      // Accessing a disposed frame throws; an unknown requester is never trusted.
-      log.debug('requesting frame unavailable', error)
-    }
-    const allowed = isInternalRequestAllowed({ resourceType: details.resourceType, frameUrl })
-    if (!allowed) {
-      log.warn('blocked internal resource request', {
-        url: urlForLog(details.url),
-        resourceType: details.resourceType,
-        frame: frameUrl === undefined ? undefined : urlForLog(frameUrl),
-      })
-    }
-    callback({ cancel: !allowed })
-  })
-  return () => {
-    target.webRequest.onBeforeRequest(null)
+/** What the gate reads of Electron's `onBeforeRequest` details. */
+export interface InternalRequestDetails {
+  readonly url: string
+  readonly resourceType: string
+  readonly frame?: { readonly url: string } | null
+}
+
+/**
+ * Applies `isInternalRequestAllowed` to a `dainamo://` request in a tabs' session (installed
+ * by `installRequestGate`, which owns the session's only `onBeforeRequest` listener).
+ */
+export function checkInternalRequest(details: InternalRequestDetails, log: Logger): boolean {
+  let frameUrl: string | undefined
+  try {
+    frameUrl = details.frame?.url
+  } catch (error) {
+    // Accessing a disposed frame throws; an unknown requester is never trusted.
+    log.debug('requesting frame unavailable', error)
   }
+  const allowed = isInternalRequestAllowed({ resourceType: details.resourceType, frameUrl })
+  if (!allowed) {
+    log.warn('blocked internal resource request', {
+      url: urlForLog(details.url),
+      resourceType: details.resourceType,
+      frame: frameUrl === undefined ? undefined : urlForLog(frameUrl),
+    })
+  }
+  return allowed
 }

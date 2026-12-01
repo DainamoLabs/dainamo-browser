@@ -1,4 +1,12 @@
-import { ArrowLeft, ArrowRight, HatGlasses, RotateCw, Sparkles, X } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  EllipsisVertical,
+  HatGlasses,
+  RotateCw,
+  Sparkles,
+  X,
+} from 'lucide-react'
 import type { TabState } from '@shared/ipc/contract'
 import { IconButton } from '../../ui/components/IconButton'
 import { cx } from '../../ui/cx'
@@ -14,7 +22,8 @@ const ICON = { size: 16, strokeWidth: 1.75, 'aria-hidden': true } as const
 
 /**
  * Navigation row under the title bar: back, forward, reload/stop, the address bar, (once
- * there are downloads) the downloads button, and the AI sidebar toggle.
+ * there are downloads) the downloads button, the AI sidebar toggle and, on Windows and
+ * Linux, the application menu button.
  */
 export function Toolbar() {
   const tab = useTabs(selectActiveTab)
@@ -52,6 +61,7 @@ export function Toolbar() {
       <PrivateBadge />
       <DownloadsButton />
       <AiSidebarButton />
+      <AppMenuButton />
     </nav>
   )
 }
@@ -122,6 +132,36 @@ function AiSidebarButton() {
       }}
     >
       <Sparkles {...ICON} />
+    </IconButton>
+  )
+}
+
+/**
+ * Windows and Linux: the application menu (File, Edit, View, History, Bookmarks, Window with
+ * the open windows, …). The title bar there is the browser UI's, so the window has no native
+ * menu bar (D-063); macOS shows the menu in its own menu bar.
+ */
+function AppMenuButton() {
+  if (bridge.platform === 'darwin') return null
+  return (
+    <IconButton
+      data-testid="app-menu-button"
+      label="Menu"
+      tooltip="Menu"
+      aria-haspopup="menu"
+      className="ml-0.5"
+      onClick={(event) => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        const anchor = {
+          x: Math.max(0, Math.round(rect.left)),
+          y: Math.max(0, Math.round(rect.bottom)),
+        }
+        bridge.window.showAppMenu(anchor).catch((error: unknown) => {
+          console.error('[toolbar] showing the application menu failed', error)
+        })
+      }}
+    >
+      <EllipsisVertical {...ICON} />
     </IconButton>
   )
 }

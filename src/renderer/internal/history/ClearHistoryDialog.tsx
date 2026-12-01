@@ -37,7 +37,7 @@ export function ClearHistoryDialog({ open, onCancel, onConfirm }: ClearHistoryDi
       ref={dialogRef}
       data-testid="clear-history-dialog"
       aria-labelledby={titleId}
-      className="m-auto w-[380px] max-w-[calc(100vw-32px)] rounded-xl border border-border-strong bg-surface-2 p-5 text-text shadow-[0_16px_48px_rgb(0_0_0/0.5)] backdrop:bg-black/50"
+      className="m-auto w-[380px] max-w-[calc(100vw-32px)] rounded-xl border border-border-strong bg-surface-2 p-5 text-text shadow-overlay backdrop:bg-backdrop"
       onCancel={(event) => {
         event.preventDefault()
         if (!busy) onCancel()

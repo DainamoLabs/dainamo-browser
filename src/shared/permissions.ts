@@ -1,8 +1,16 @@
 /**
  * Site permissions the user is asked about (docs/security.md, "Permissions"; D-032). Every
- * other permission a page can request is denied without a prompt in Phase 1.
+ * other permission a page can request is denied without a prompt. `local-network` is not a
+ * Chromium permission: the browser's own request gate asks for it when a public site reaches
+ * the local network (D-060), so Electron's permission handlers never grant it.
  */
-export const SITE_PERMISSIONS = ['geolocation', 'notifications', 'camera', 'microphone'] as const
+export const SITE_PERMISSIONS = [
+  'geolocation',
+  'notifications',
+  'camera',
+  'microphone',
+  'local-network',
+] as const
 
 export type SitePermission = (typeof SITE_PERMISSIONS)[number]
 
@@ -96,6 +104,7 @@ export const PERMISSION_LABELS: Readonly<Record<SitePermission, string>> = {
   notifications: 'Notifications',
   camera: 'Camera',
   microphone: 'Microphone',
+  'local-network': 'Local network',
 }
 
 const ASKS: Readonly<Record<SitePermission, string>> = {
@@ -103,6 +112,7 @@ const ASKS: Readonly<Record<SitePermission, string>> = {
   notifications: 'show notifications',
   camera: 'use your camera',
   microphone: 'use your microphone',
+  'local-network': 'connect to devices on your local network',
 }
 
 /** What the prompt says a site wants: "use your camera and microphone". */

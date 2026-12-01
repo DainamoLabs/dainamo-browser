@@ -49,6 +49,15 @@ describe('settings IPC handlers', () => {
     expect(settings.get('downloads.askWhereToSave')).toBe(true)
   })
 
+  it('stores each theme (D-059)', async () => {
+    for (const value of ['light', 'system', 'dark'] as const) {
+      await expect(
+        ipc.call('settings:set', SENDERS.settings, { key: 'appearance.theme', value }),
+      ).resolves.toMatchObject({ ok: true, value: { 'appearance.theme': value } })
+      expect(settings.get('appearance.theme')).toBe(value)
+    }
+  })
+
   it.each([
     { key: 'search.engine', value: { kind: 'preset', id: 'altavista' } },
     { key: 'search.engine', value: { ...kagi, template: 'javascript:alert(%s)' } },
@@ -59,8 +68,8 @@ describe('settings IPC handlers', () => {
     { key: 'startup.behavior', value: 'everything' },
     { key: 'downloads.askWhereToSave', value: 'yes' },
     { key: 'newTab.showShortcuts' },
-    // Only the dark theme exists.
-    { key: 'appearance.theme', value: 'light' },
+    { key: 'appearance.theme', value: 'neon' },
+    { key: 'appearance.theme', value: 'Light' },
   ])('refuses the invalid value %j and stores nothing', async (payload) => {
     const before = settings.current()
     await expect(ipc.call('settings:set', SENDERS.settings, payload)).resolves.toMatchObject(

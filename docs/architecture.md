@@ -396,7 +396,8 @@ value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value m
   validates with that key's schema (`InvalidSettingError` → `invalid-request`, nothing
   stored); `settings:reset {key}`; `settings:choose-download-directory` (main opens the
   native folder dialog; `downloads.directory` is not page-settable); and
-  `settings:clear-browsing-data`. `appearance.theme` only accepts `dark`.
+  `settings:clear-browsing-data`. `appearance.theme` accepts `dark`, `light` or `system`
+  (D-059).
 - **Keeping renderers in step** (`src/main/ipc/settings-events.ts`): on every settings
   change, main resolves the surface of every live webContents exactly as for incoming IPC
   (registered role + main frame URL). Settings pages get `settings:changed` with the full
@@ -431,7 +432,8 @@ value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value m
   bookmarks and shortcuts are never touched. **Site permissions** (M9) lists remembered
   decisions (origin, permission, Allowed/Blocked) with a remove button each
   (`permissions:list`, `permissions:revoke`).
-- **Appearance:** Dark; Light is disabled and WIP. **AI:** a placeholder card, no controls.
+- **Appearance:** Dark, Light or Match system (D-059, see "Theme"), and the bookmarks bar.
+  **AI:** a placeholder card, no controls.
   **About:** versions from `app:get-info`, the `LICENSE` text bundled at build time
   (`?raw` import), and the project link (opened through `pages:open-url`).
 
@@ -503,7 +505,9 @@ value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value m
 
 Both browsing sessions are set up by one function, `setupBrowsingSession()`
 (`src/main/app/browsing-session-setup.ts`): permission handlers, user agent, spell check,
-the page protocol, the internal request gate and `will-download`. A source-scanning test
+the page protocol, the request gate (`security/request-gate.ts`: the internal request
+gate and the local network gate behind Electron's one `onBeforeRequest` listener, D-060)
+and `will-download`. A source-scanning test
 (`src/main/app/browsing-session-guard.test.ts`) keeps every session handler there.
 
 The scheme is registered separately on each session (`src/main/protocols`), so a tab cannot
@@ -572,6 +576,13 @@ identify themselves as Electron.
   window starts closing, the session is written and then frozen, so windows closing during
   quit don't overwrite it; opening a window unfreezes it. A crash therefore restores the
   last write (at most about a second old).
+- **Window placement** (D-063, migration 009): each regular window's normal bounds and
+  state (`normal`, `maximized`, `fullscreen`) are saved in `session_windows` with its tabs;
+  moves and resizes schedule a save (`window-placement.ts`, `watchPlacement`). Restore
+  clamps them to the current displays (`clampToDisplays`: minimum 480 × 360; kept where
+  it was while its title strip is on any display, otherwise moved onto the display it
+  overlaps most or the nearest) and applies the state before showing the window.
+  New windows cascade 24 px from the most recently focused one (`cascadeBounds`).
 - **Restore:** at startup each saved window opens with `TabManager.restoreSession()`; the
   active tab loads immediately and the others stay unloaded (see "Unloaded tabs"). The
   restored load does not record a history visit, unless another navigation replaces it
@@ -639,6 +650,7 @@ session denies everything (`security/permissions.ts`). See D-032.
 | ------------------------ | --------------------------------------------------------- | ---------------------------------------------------------- |
 | Granted without a prompt | fullscreen, clipboard-sanitized-write                     | always allowed                                             |
 | Prompted                 | geolocation, notifications, media (camera and microphone) | prompt bar; Allow / Block remembered per origin+permission |
+| Prompted by the gate     | local network (`local-network`, D-060)                    | same prompt bar, raised by the request gate (below)        |
 | Denied                   | everything else (MIDI, HID/serial/USB devices, idle, …)   | rejected without a prompt                                  |
 
 - **Who may ask:** only tabs whose top-level page is https, or http on localhost,
@@ -672,6 +684,17 @@ session denies everything (`security/permissions.ts`). See D-032.
   as `embeddingOrigin` (observed), so a worker sees its site's notification grant (e2e).
   A worker check without one is treated as first-party, for notifications only.
 - **Devices:** `setDevicePermissionHandler` returns false (no WebHID/serial/USB).
+- **Local network access** (D-060, D-061; docs/security.md): not a Chromium permission
+  (Electron 45 does not enforce Chromium's LNA). `local-network-policy.ts` (pure) decides
+  each http(s)/ws(s) request from the initiator's and target's address space
+  (`shared/security/local-network.ts`; an opaque `"null"` initiator counts as public, a
+  `file:` one as local, and only the PDF viewer stands for the tab's page);
+  `local-network-gate.ts` holds the request while the tab prompts through
+  `Tab.requestPermission` (at most once per page load per origin, reset on `did-navigate`;
+  a `busy` answer, another prompt showing, does not count as asked), cancels requests made
+  meanwhile, and stores the answer in the
+  session's `SitePermissionService` (in memory for private windows). WebRTC is limited
+  separately (`default_public_interface_only`, D-062).
 
 ### Commands and keyboard shortcuts (M9)
 
@@ -870,6 +893,15 @@ normal `will-download` pipeline.
   recent one (`browser-commands.ts`, `targetOf`). Moving a tab: `TabManager.release(id)`
   detaches the live view (or the saved entries of an unloaded tab) and the new window's
   manager `adoptMoved` it; `Tab.setHooks` points the tab at its new manager.
+- **Window menu** (D-063): on Windows and Linux, `installApplicationMenu(commands, windows)`
+  lists the open windows (`window-menu.ts`, `windowListItems`: focused one checked, private
+  ones marked, titles through `menuLabelText`) and returns a `refresh()` that `index.ts`
+  calls on window open, focus, close and tab changes; it rebuilds the menu at most every
+  200 ms and only when the list changed. Private windows are listed as "Private window N".
+  macOS keeps the native `windowMenu` role. There is no native menu bar on Windows and
+  Linux (the title bar is the browser UI's), so the toolbar's menu button
+  (`AppMenuButton`, not on macOS) calls `window:show-app-menu` and main pops the
+  application menu up at the button.
 - **Private windows** (D-049 to D-051). `createPrivateBrowsing()`
   (`src/main/private/private-browsing.ts`) opens a private session on the first private
   window (`open(windowKey)`) and ends it on the last (`close`): it disposes the session's
@@ -899,7 +931,7 @@ Window Controls Overlay API.
 | Platform | Native controls                                                                                       |
 | -------- | ----------------------------------------------------------------------------------------------------- |
 | macOS    | traffic lights, vertically centred in the 40 px strip (`trafficLightPosition`)                        |
-| Windows  | caption buttons drawn by the OS in our colors                                                         |
+| Windows  | caption buttons drawn by the OS in the theme's colors (`setTitleBarOverlay` on theme changes)         |
 | Linux    | same as Windows; untested so far. Behavior varies by desktop environment and between Wayland and X11. |
 
 **How the UI uses it:**
@@ -1024,6 +1056,7 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   | `shortcuts`                        | new-tab shortcuts: url, title, position (M6); defaults inserted by the migration                                                                     |
   | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host                                     |
   | `session_tabs`                     | per-window ordered tabs: active flag, title, entries (JSON URL + title) and current index (M8); pinned flag (008, D-055)                             |
+  | `session_windows`                  | per-window placement: window ordinal, normal bounds, state (`normal`, `maximized`, `fullscreen`) (009, D-063)                                        |
   | `downloads`                        | download history: URL, file name, stored path, sizes, state, start/end times (indexed) (M8)                                                          |
   | `site_permissions`                 | remembered permission answers: origin, permission, allow/block, updated (indexed) (M9)                                                               |
 
@@ -1104,8 +1137,15 @@ becomes instructions. Sensitive actions need explicit user approval (see
 ## Design system
 
 - **Tokens** are CSS variables (`--surface-0…3`, `--border`, `--text`, `--text-muted`,
-  `--accent`, …) consumed through Tailwind v4 `@theme`. Dark is the default. A light theme
-  is just another token set.
+  `--accent`, …) consumed through Tailwind v4 `@theme`. Dark is the default; the light set
+  is defined inside `@media (prefers-color-scheme: light)` in `ui/styles/theme.css`.
+- **Theme** (D-059, `src/main/app/theme.ts`): main sets `nativeTheme.themeSource` from
+  `appearance.theme`; every renderer (and web content) follows through
+  `prefers-color-scheme`, live and from the first paint, with no IPC. Main repaints window
+  backgrounds and (Windows/Linux) title-bar overlay colors on `nativeTheme` `updated`,
+  with a private window's own surfaces (`PRIVATE_THEME_COLORS`, mirroring `chrome.css`).
+  `THEME_COLORS` mirrors the frame and page surfaces; a unit test compares it with
+  `theme.css`. Shadows and dialog backdrops are tokens (`shadow-overlay`, `bg-backdrop`).
 - **Palette:** near-black and charcoal surfaces, hairline borders
   (`rgba(255,255,255,0.08)`), restrained shadows, and an orange accent sampled from the logo.
 - **Typography:** the platform UI font (SF Pro, Segoe UI Variable, or the system sans on

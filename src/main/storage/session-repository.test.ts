@@ -37,6 +37,49 @@ describe('session repository', () => {
     await expect(repository.load()).resolves.toEqual(windows)
   })
 
+  it('keeps each window’s size, position and state (D-063)', async () => {
+    const db = openTestDatabase()
+    const repository = createSessionRepository(db, testLogger())
+    const windows: SavedWindow[] = [
+      {
+        tabs: [tab(['https://a.example/'])],
+        activeIndex: 0,
+        placement: { bounds: { x: -1600, y: 40, width: 1200, height: 800 }, state: 'normal' },
+      },
+      {
+        tabs: [tab(['https://b.example/'])],
+        activeIndex: 0,
+        placement: { bounds: { x: 10, y: 20, width: 900, height: 700 }, state: 'maximized' },
+      },
+      // Saved before D6 (or by a window without one): restored at the default place.
+      { tabs: [tab(['https://c.example/'])], activeIndex: 0 },
+    ]
+    await repository.save(windows)
+    await expect(repository.load()).resolves.toEqual(windows)
+    await repository.save([{ tabs: [tab(['https://d.example/'])], activeIndex: 0 }])
+    expect(db.prepare('SELECT COUNT(*) AS n FROM session_windows').get()).toEqual({ n: 0 })
+    await repository.save(windows)
+    await repository.clear()
+    expect(db.prepare('SELECT COUNT(*) AS n FROM session_windows').get()).toEqual({ n: 0 })
+  })
+
+  it('skips implausible placements, on save and on load', async () => {
+    const db = openTestDatabase()
+    const repository = createSessionRepository(db, testLogger())
+    await repository.save([
+      {
+        tabs: [tab(['https://a.example/'])],
+        activeIndex: 0,
+        placement: { bounds: { x: 0.5, y: 0, width: 800, height: 600 }, state: 'normal' },
+      },
+    ])
+    expect(db.prepare('SELECT COUNT(*) AS n FROM session_windows').get()).toEqual({ n: 0 })
+    db.prepare('INSERT INTO session_windows VALUES (0, 0, 0, 9999999, 600, ?)').run('normal')
+    await expect(repository.load()).resolves.toEqual([
+      { tabs: [tab(['https://a.example/'])], activeIndex: 0 },
+    ])
+  })
+
   it('replaces the previous save and can be cleared', async () => {
     const repository = createSessionRepository(openTestDatabase(), testLogger())
     await repository.save([

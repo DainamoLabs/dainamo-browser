@@ -527,20 +527,21 @@ test('clearing browsing data removes history, cookies and site data, and keeps t
   expect(storedSetting('search.engine')).toEqual({ kind: 'preset', id: 'google' })
 })
 
-test('appearance, AI and About: dark only, a placeholder, versions and the license', async () => {
+test('appearance, AI and About: three themes, a placeholder, versions and the license', async () => {
   const session = await launch()
   const { app, ui } = session
   await typeAddress(ui, 'dainamo://settings/appearance')
   const page = await pageAt(app, 'dainamo://settings/appearance')
+  // Dark by default; light and "match system" are real choices now (D-059, theme.spec.ts).
   await expect(page.getByTestId('theme-dark')).toBeChecked()
-  await expect(page.getByTestId('theme-light')).toBeDisabled()
-  await expect(page.getByTestId('theme-light')).not.toBeChecked()
-  await expect(page.getByTestId('theme-light-wip')).toBeVisible()
-  // Main refuses the light theme even if a page asks.
+  await expect(page.getByTestId('theme-light')).toBeEnabled()
+  await expect(page.getByTestId('theme-system')).toBeEnabled()
+  await expect(page.getByTestId('settings-section-appearance').getByText('WIP')).toHaveCount(0)
+  // Main still validates the value.
   expect(
     await page.evaluate(async () => {
       const bridge = (window as unknown as { dainamo: InternalBridge }).dainamo
-      return bridge.settings.set('appearance.theme', 'light').then(
+      return bridge.settings.set('appearance.theme', 'neon' as 'dark').then(
         () => 'allowed',
         (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
       )

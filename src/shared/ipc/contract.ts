@@ -444,6 +444,16 @@ export const invokeContract = {
     response: windowStateSchema,
     access: { chrome: true },
   },
+  /**
+   * Windows and Linux: shows the application menu at `anchor` (browser UI CSS px). The window
+   * has no native menu bar (its title bar is the browser UI's), so this is how the menu,
+   * and its Window list (D-063), is reached there.
+   */
+  'window:show-app-menu': {
+    request: z.strictObject({ anchor: menuAnchor }),
+    response: noResponse,
+    access: { chrome: true },
+  },
   'tabs:get-state': {
     request: noRequest,
     response: tabsSnapshotSchema,

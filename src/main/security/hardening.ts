@@ -8,6 +8,14 @@ import { evaluateNavigation, evaluateRedirect } from '@shared/security/navigatio
 import type { ContentsRole } from '../app/contents-registry'
 import { urlForLogFrom, type Logger } from '../logging'
 
+/**
+ * Every webContents' WebRTC IP handling (D-062): only the default route's interface, and no
+ * host candidates for private addresses. Electron's default lists every local address
+ * (observed: LAN, VPN and unique-local IPv6) to any page. Calls still connect through STUN
+ * and TURN servers; peers on the same network without one do not.
+ */
+export const WEBRTC_IP_HANDLING_POLICY = 'default_public_interface_only'
+
 export interface HardeningOptions {
   readonly roleOf: (webContentsId: number) => ContentsRole | undefined
   readonly log: Logger
@@ -21,7 +29,8 @@ export interface HardeningOptions {
  * - window.open / target=_blank denied (M2 turns allowed ones into tabs);
  * - the browser UI (and its suggestion overlay) can never navigate away from itself;
  * - other contents follow the shared navigation and redirect policy, failing closed;
- * - TLS client certificates are never sent automatically.
+ * - TLS client certificates are never sent automatically;
+ * - WebRTC does not reveal local addresses (D-062).
  */
 export function installSecurityHardening(options: HardeningOptions): void {
   const { log } = options
@@ -42,6 +51,10 @@ export function installSecurityHardening(options: HardeningOptions): void {
   })
 
   app.on('web-contents-created', (_event, contents) => {
+    // WebRTC uses only the default route and gathers no local host candidates, so pages
+    // cannot list the machine's local addresses (D-062).
+    contents.setWebRTCIPHandlingPolicy(WEBRTC_IP_HANDLING_POLICY)
+
     contents.on('will-attach-webview', (event) => {
       event.preventDefault()
       log.warn('blocked <webview> attachment', { contentsId: contents.id })

@@ -15,6 +15,13 @@
   --surface-1: #13121a;
 }
 
+@media (prefers-color-scheme: light) {
+  :root[data-window='private'] {
+    --surface-0: #e3e2ea;
+    --surface-1: #f2f1f6;
+  }
+}
+
 @utility app-drag {
   -webkit-app-region: drag;
 }

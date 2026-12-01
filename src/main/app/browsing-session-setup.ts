@@ -7,8 +7,10 @@ import {
   installWebPermissions,
   type PermissionHandlerDeps,
 } from '../permissions/permission-handlers'
-import { installInternalRequestGate } from '../protocols/internal-request-gate'
+import { createLocalNetworkGate } from '../permissions/local-network-gate'
+import type { AddressSpaceOf } from '../permissions/local-network-policy'
 import { serveInternalProtocol, type ServeOptions } from '../protocols/internal-protocol'
+import { installRequestGate } from '../security/request-gate'
 import { configureSpellcheck } from '../security/spellcheck'
 
 /** Which tabs a session serves: the regular profile's, or private windows' (D-049). */
@@ -23,6 +25,11 @@ export interface BrowsingSessionDeps {
   readonly platform: Platform | NodeJS.Platform
   /** dainamo:// pages for tabs (the `pages` zone). */
   readonly protocol: Omit<ServeOptions, 'hosts'>
+  /**
+   * How the local network gate classifies hosts (D-060); by name and address literal unless
+   * the e2e tests reclassify a fixture origin as public (`testPublicOrigins`).
+   */
+  readonly addressSpaceOf?: AddressSpaceOf
   /** Downloads started in the session's tabs. */
   readonly downloads: Pick<DownloadManager, 'handle'>
   readonly log: Logger
@@ -35,7 +42,8 @@ export interface BrowsingSessionDeps {
  * - the Chrome-compatible user agent;
  * - spell checking policy (D-038; also applied on `session-created`);
  * - internal pages (`pages` zone; a private session serves only newtab and downloads, D-050)
- *   and the gate that keeps web pages from loading internal resources;
+ *   and the request gate: web pages load no internal resources, and public sites reach the
+ *   local network only with the user's permission (D-060; decisions kept like the others);
  * - downloads through the download manager (save path, budget D-028, quarantine).
  *
  * App-wide protections cover every session without per-session setup: certificate errors
@@ -54,7 +62,17 @@ export function setupBrowsingSession(target: Session, deps: BrowsingSessionDeps)
       ...(deps.kind === 'private' && { hosts: PRIVATE_INTERNAL_HOSTS }),
     }),
   )
-  disposers.push(installInternalRequestGate(target, deps.log))
+  disposers.push(
+    installRequestGate(target, {
+      localNetwork: createLocalNetworkGate({
+        decisions: deps.permissions.decisions,
+        tabOf: deps.permissions.tabOf,
+        ...(deps.addressSpaceOf !== undefined && { spaceOf: deps.addressSpaceOf }),
+        log: deps.permissions.log,
+      }),
+      log: deps.log,
+    }),
+  )
   const onWillDownload = (
     event: ElectronEvent,
     item: DownloadItem,

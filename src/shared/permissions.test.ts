@@ -46,7 +46,17 @@ describe('sitePermissionsOf', () => {
   })
 
   it('refuses everything else, including media kinds it cannot describe', () => {
-    for (const permission of ['midi', 'clipboard-read', 'display-capture', 'openExternal', 'x']) {
+    for (const permission of [
+      'midi',
+      'clipboard-read',
+      'display-capture',
+      'openExternal',
+      // Chromium's own local network permissions; the browser's request gate asks instead.
+      'local-network',
+      'local-network-access',
+      'loopback-network',
+      'x',
+    ]) {
       expect(sitePermissionsOf(permission)).toBeNull()
     }
     expect(sitePermissionsOf('media', [])).toBeNull()
@@ -61,6 +71,7 @@ describe('sitePermissionOfCheck', () => {
     expect(sitePermissionOfCheck('media', 'audio')).toBe('microphone')
     expect(sitePermissionOfCheck('media', 'unknown')).toBeNull()
     expect(sitePermissionOfCheck('midi')).toBeNull()
+    expect(sitePermissionOfCheck('local-network')).toBeNull()
   })
 })
 
@@ -70,6 +81,9 @@ describe('permissionRequestText', () => {
     expect(permissionRequestText(['microphone', 'camera'])).toBe('use your camera and microphone')
     expect(permissionRequestText(['notifications', 'geolocation'])).toBe(
       'know your location and show notifications',
+    )
+    expect(permissionRequestText(['local-network'])).toBe(
+      'connect to devices on your local network',
     )
   })
 })

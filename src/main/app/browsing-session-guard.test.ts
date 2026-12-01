@@ -49,7 +49,7 @@ describe('the tabs’ sessions are configured in one place', () => {
       'app/browsing-session-setup.ts',
       'permissions/permission-handlers.ts',
       'protocols/internal-protocol.ts',
-      'protocols/internal-request-gate.ts',
+      'security/request-gate.ts',
       'security/spellcheck.ts',
       // Denies everything to the browser UI's default session.
       'security/permissions.ts',

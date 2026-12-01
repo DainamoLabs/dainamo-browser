@@ -1,7 +1,14 @@
-import { app, BrowserWindow, type BrowserWindowConstructorOptions, type Rectangle } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  nativeTheme,
+  type BrowserWindowConstructorOptions,
+  type Rectangle,
+} from 'electron'
 import type { Platform } from '@shared/platform'
 import { parsePlatform } from '@shared/platform'
 import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
+import { currentThemeColors, titleBarOverlayOf, type ThemeColors } from '../app/theme'
 import type { ContentsRegistry } from '../app/contents-registry'
 import { buildPaths } from '../app/paths'
 import type { WindowContent, WindowKind } from '../commands/browser-commands'
@@ -28,17 +35,18 @@ import type { SuggestionProvider } from '../suggestions/suggestion-provider'
 import { SuggestionSession } from '../suggestions/suggestion-session'
 import type { FaviconLoader } from '../tabs/favicon-loader'
 import { TabManager, tabForContents, type ClosedTab, type MovedTab } from '../tabs/tab-manager'
-
-/** Mirrors --surface-0 and --text-muted in src/renderer/ui/styles/theme.css. */
-const FRAME_COLOR = '#0b0b0d'
-const FRAME_SYMBOL_COLOR = '#a3a3aa'
+import { DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, type WindowState } from './window-placement'
 
 /**
  * Platform title-bar treatment (docs/architecture.md, "Window chrome"). Every platform uses
  * a hidden title bar with native window controls and the Window Controls Overlay CSS
- * variables, so the browser UI can lay the tab strip out around the controls.
+ * variables, so the browser UI can lay the tab strip out around the controls. The overlay
+ * takes the theme's frame colors (`installTheme` repaints it when the theme changes).
  */
-export function titleBarOptions(platform: Platform): BrowserWindowConstructorOptions {
+export function titleBarOptions(
+  platform: Platform,
+  colors: ThemeColors,
+): BrowserWindowConstructorOptions {
   if (platform === 'darwin') {
     const buttonHeight = 14
     return {
@@ -47,14 +55,7 @@ export function titleBarOptions(platform: Platform): BrowserWindowConstructorOpt
       titleBarOverlay: true,
     }
   }
-  return {
-    titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: FRAME_COLOR,
-      symbolColor: FRAME_SYMBOL_COLOR,
-      height: TITLE_BAR_HEIGHT,
-    },
-  }
+  return { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlayOf(colors) }
 }
 
 export interface MainWindowDeps {
@@ -88,7 +89,10 @@ export interface MainWindowDeps {
   readonly suggestionSessions: Map<number, SuggestionSession>
   /** What the window opens with; a new-tab page by default. */
   readonly content?: WindowContent
-  /** The tabs changed (opened, closed, moved, activated, navigated): the session saves. */
+  /**
+   * The tabs changed (opened, closed, moved, activated, navigated, retitled): the session
+   * saves and the Window menu shows the new title.
+   */
   readonly onTabsChanged?: () => void
   /** The window is about to close; `isLast` if no other browser window is open. */
   readonly onClosing?: (isLast: boolean) => void
@@ -107,6 +111,8 @@ export interface MainWindowDeps {
   readonly openWindowWith?: (content: WindowContent) => void
   /** Where the window goes, e.g. offset from the window it was opened from. */
   readonly bounds?: Partial<Rectangle>
+  /** Shown maximized or full screen (a restored window, D-063); normal by default. */
+  readonly state?: WindowState
   /** The window was focused (or opened): it becomes the most recent one. */
   readonly onFocused?: (windowId: number) => void
   /** The window closed (after its tabs were disposed). */
@@ -143,6 +149,7 @@ export function createMainWindow({
   openElsewhere,
   openWindowWith,
   bounds,
+  state = 'normal',
   onFocused,
   onClosed,
 }: MainWindowDeps): BrowserWindow {
@@ -150,16 +157,17 @@ export function createMainWindow({
   /** Every logger of a private window hides page addresses and file names (D-051). */
   const loggerFor = (scope: string): Logger =>
     isPrivate ? privateLogger(createLogger(scope)) : createLogger(scope)
+  const colors = currentThemeColors(nativeTheme, isPrivate)
   const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
+    width: DEFAULT_WINDOW_SIZE.width,
+    height: DEFAULT_WINDOW_SIZE.height,
     ...bounds,
-    minWidth: 480,
-    minHeight: 360,
+    minWidth: MIN_WINDOW_SIZE.width,
+    minHeight: MIN_WINDOW_SIZE.height,
     show: false,
-    backgroundColor: FRAME_COLOR,
+    backgroundColor: colors.frame,
     title: 'Dainamo Browser',
-    ...titleBarOptions(parsePlatform(process.platform)),
+    ...titleBarOptions(parsePlatform(process.platform), colors),
     webPreferences: secureWebPreferences({ preload: buildPaths.preload.chrome }),
   })
   registry.register(win.webContents, 'browser-ui')
@@ -384,6 +392,9 @@ export function createMainWindow({
   win.on('blur', emitState)
 
   win.once('ready-to-show', () => {
+    // At its normal bounds first, so un-maximizing or leaving full screen returns there.
+    if (state === 'maximized') win.maximize()
+    else if (state === 'fullscreen') win.setFullScreen(true)
     win.show()
   })
 

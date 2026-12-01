@@ -79,7 +79,7 @@ export function CustomizePanel({
       role="dialog"
       aria-labelledby={titleId}
       data-testid="customize-panel"
-      className="absolute top-12 right-0 z-20 w-80 rounded-xl border border-border-strong bg-surface-2 p-4 text-left shadow-[0_16px_48px_rgb(0_0_0/0.5)]"
+      className="absolute top-12 right-0 z-20 w-80 rounded-xl border border-border-strong bg-surface-2 p-4 text-left shadow-overlay"
     >
       <div className="flex items-center">
         <h2 id={titleId} className="text-[14px] font-semibold text-text">

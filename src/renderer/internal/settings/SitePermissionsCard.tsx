@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bell, Camera, MapPin, Mic, X } from 'lucide-react'
+import { Bell, Camera, MapPin, Mic, Network, X } from 'lucide-react'
 import {
   PERMISSION_LABELS,
   type SitePermission,
@@ -16,6 +16,7 @@ const ICONS: Readonly<Record<SitePermission, typeof MapPin>> = {
   notifications: Bell,
   camera: Camera,
   microphone: Mic,
+  'local-network': Network,
 }
 
 /**

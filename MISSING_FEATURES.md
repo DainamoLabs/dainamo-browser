@@ -48,9 +48,12 @@ or smaller.
   twice, was not automated (D-047); the PDF's title comes from its URL, not a
   `Content-Disposition` file name.
 - **Multiple and private windows, default browser: leftovers (D4).** Shipped in D4
-  (D-048 to D-052), with gaps: window positions and sizes are not restored; tabs cannot be
-  dragged between windows; Windows and Linux have no window list in the Window menu; local
-  HTML files opened from other apps are refused. On Windows the default-browser card cannot
+  (D-048 to D-052), with gaps: tabs cannot be dragged between windows; local HTML files
+  opened from other apps are refused. Window positions, the Windows/Linux window list and
+  a menu button to reach the application menu there shipped in D6 (D-063), but a window's
+  size is remembered only while "Continue where you left off" is chosen, and none of them
+  was run on Windows or Linux (the menu button's popup was checked on macOS only, by
+  recording it). On Windows the default-browser card cannot
   tell whether Dainamo is the default (it opens Settings → Default apps instead), and on
   Linux it reads the status once per run (Electron calls xdg tools synchronously). Windows'
   "Default apps" registration, the private Mark-of-the-Web without `HostUrl` and the Linux
@@ -71,18 +74,31 @@ or smaller.
 - **Bookmarks bar and page polish.** No drag and drop on the bar and no arrow-key
   navigation between its items (D-054). The bookmarks page pages a folder's rows (500 at a
   time) but renders the whole folder tree, however many folders there are.
-- **Light theme.** It shows in Settings with a "WIP" label.
-- **Local network access.** macOS (15+) asks the user to "allow Electron/Dainamo Browser
-  to find devices on local network" when a web page reaches the local network, e.g.
-  WebRTC, a page loading from `192.168.x.x` or `router.local`, or a script probing the
-  LAN. Seen during development on 2026-11-30, raised by web content: Dainamo's own code
-  does no local discovery. Status:
-  - The packaged app's `Info.plist` now has an `NSLocalNetworkUsageDescription` (D4), so
-    the prompt says why; the prompt itself still comes from the OS, not from Dainamo.
-  - There is no policy for public websites reaching private-network addresses. Chrome's
-    Private Network Access work makes sites ask first. Decide whether pages may reach
-    local addresses at all, ask per site (like other permissions, D-032), or allow only
-    when the user navigates there directly.
+- **Light theme leftovers.** Light, Dark and Match system ship (D-059). Not verified on
+  Windows and Linux (title-bar overlay colors, the system switching appearance). There is
+  no option to force a dark (or light) rendering of websites that have no dark mode.
+- **Local network access leftovers.** Public sites need the user's permission to reach
+  loopback and the local network (D-060 to D-062). Gaps:
+  - Targets are classified by host name and address literal, not by resolved address, so
+    DNS rebinding and public names that resolve to private addresses are not caught.
+    Chromium's own Local Network Access checks, which would catch them, are not enforced in
+    Electron 45 (observed).
+  - Top-level GET navigations from public pages into the local network are allowed
+    without a prompt (D-061): there is no user-gesture information to tell a click from a
+    script. The local page reached that way is not gated, so an XSS on a router's admin
+    page has full local network access.
+  - WebTransport and `<link rel=preconnect>` may not pass through the request gate
+    (unverified). A local page's own sandboxed or `srcdoc` frames are refused along with
+    third-party ones. There is no embargo after repeated dismissals (as with D-032).
+  - WebRTC hides local addresses (`default_public_interface_only`); same-network calls
+    without a STUN/TURN server cannot connect directly, and calls through a real
+    STUN/TURN service were not tested. Crafted remote ICE candidates still let a page send
+    STUN probes to LAN addresses.
+  - `file:` pages would count as local, but tabs cannot open them at all yet.
+  - macOS 15's own "find devices on your local network" prompt (for the app as a whole,
+    `NSLocalNetworkUsageDescription`, D4) still appears once, independently of Dainamo's
+    per-site prompt.
+  - Never run on Windows or Linux.
 
 ## Bigger gaps
 

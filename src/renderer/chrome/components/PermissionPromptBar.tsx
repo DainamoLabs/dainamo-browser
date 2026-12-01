@@ -1,4 +1,4 @@
-import { Bell, Camera, MapPin, Mic } from 'lucide-react'
+import { Bell, Camera, MapPin, Mic, Network } from 'lucide-react'
 import { permissionRequestText, type SitePermission } from '@shared/permissions'
 import { Button } from '../../ui/components/Button'
 import { useActivationDelay } from '../../ui/hooks/use-activation-delay'
@@ -18,6 +18,7 @@ function PermissionIcon({ permissions }: { readonly permissions: readonly SitePe
   if (permissions.includes('camera')) return <Camera {...ICON} />
   if (permissions.includes('microphone')) return <Mic {...ICON} />
   if (permissions.includes('notifications')) return <Bell {...ICON} />
+  if (permissions.includes('local-network')) return <Network {...ICON} />
   return <MapPin {...ICON} />
 }
 

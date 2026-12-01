@@ -83,6 +83,15 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       'UPDATE history_visits SET typed = 1 WHERE id = 2; UPDATE history_urls SET typed_count = 1 WHERE id = 1',
     ).run()
   },
+  8: (db) => {
+    // A pinned tab in a second window, a bookmark on the bar.
+    db.prepare(
+      'INSERT INTO session_tabs VALUES (1, 0, 1, \'B\', \'[{"url":"https://b.example/","title":"B"}]\', 0, 1)',
+    ).run()
+    db.prepare(
+      "INSERT INTO bookmarks (parent_id, url, title, position, created_at, updated_at) VALUES ((SELECT id FROM bookmarks WHERE root = 'bar'), 'https://d.example/', 'D', 0, 5, 5)",
+    ).run()
+  },
 }
 
 /**
@@ -140,8 +149,12 @@ describe('migrate', () => {
   for (let version = 0; version < LATEST; version += 1) {
     it(`upgrades a version ${version} database to the latest schema, keeping its data`, () => {
       const db = fresh()
-      migrate(db, MIGRATIONS.slice(0, version), testLogger())
-      for (let seeded = 1; seeded <= version; seeded += 1) SEEDS[seeded]?.(db)
+      // Each seed runs at its own version, as the app wrote it then: later schemas may
+      // refuse older shapes (008's triggers refuse top-level bookmarks).
+      for (let step = 0; step <= version; step += 1) {
+        migrate(db, MIGRATIONS.slice(0, step), testLogger())
+        SEEDS[step]?.(db)
+      }
       const before = Object.fromEntries(
         (
           db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {

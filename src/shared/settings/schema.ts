@@ -24,6 +24,11 @@ const searchEngineSetting = z.discriminatedUnion('kind', [
 
 export type SearchEngineSetting = z.infer<typeof searchEngineSetting>
 
+/** The `appearance.theme` choices; 'system' follows the operating system. */
+export const APPEARANCE_THEMES = ['dark', 'light', 'system'] as const
+
+export type AppearanceTheme = (typeof APPEARANCE_THEMES)[number]
+
 /** Bounds of the AI sidebar's width in CSS px (the browser UI also keeps the page usable). */
 export const AI_SIDEBAR_WIDTH = { min: 280, max: 560, default: 360 } as const
 
@@ -52,8 +57,12 @@ export const SETTINGS = {
   /** Downloads (M8); a null directory means the system Downloads folder. */
   'downloads.askWhereToSave': define(z.boolean(), false),
   'downloads.directory': define(z.string().min(1).max(4096).nullable(), null),
-  /** Appearance (M7); only dark is implemented in Phase 1. */
-  'appearance.theme': define(z.enum(['dark', 'light']), 'dark'),
+  /**
+   * The browser's theme (D-059): dark, light, or the operating system's appearance. It sets
+   * Chromium's theme source, so every renderer's `prefers-color-scheme` (pages included),
+   * native menus and dialogs follow it.
+   */
+  'appearance.theme': define(z.enum(APPEARANCE_THEMES), 'dark'),
   /** The AI sidebar (M9): shown in every window, collapsed by default; width in CSS px. */
   'aiSidebar.open': define(z.boolean(), false),
   'aiSidebar.width': define(

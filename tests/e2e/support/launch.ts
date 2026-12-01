@@ -17,6 +17,8 @@ export interface LaunchOptions {
    * The caller owns it: close() leaves it in place.
    */
   readonly userDataDir?: string
+  /** Extra environment variables for the app (e.g. `DAINAMO_E2E_PUBLIC_ORIGINS`). */
+  readonly env?: Readonly<Record<string, string>>
 }
 
 /** A fresh, empty profile directory (realpath: on macOS /var is a symlink to /private/var). */
@@ -31,6 +33,12 @@ export async function launchApp(options: LaunchOptions = {}): Promise<LaunchedAp
   const app = await electron.launch({
     args: [projectRoot, `--user-data-dir=${userDataDir}`],
     cwd: projectRoot,
+    // Playwright emulates `prefers-color-scheme: light` by default, which would override the
+    // theme main sets through nativeTheme (D-059); the app's own color scheme applies.
+    colorScheme: null,
+    ...(options.env !== undefined && {
+      env: { ...(process.env as Record<string, string>), ...options.env },
+    }),
   })
   return {
     app,

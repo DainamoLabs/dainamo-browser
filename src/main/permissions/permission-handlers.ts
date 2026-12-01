@@ -93,7 +93,7 @@ export function createPermissionHandlers({ decisions, tabOf, log }: PermissionHa
       }
       tab.requestPermission(verdict.origin, verdict.permissions).then(
         (answer) => {
-          if (answer === 'dismissed') {
+          if (answer === 'dismissed' || answer === 'busy') {
             callback(false)
             return
           }

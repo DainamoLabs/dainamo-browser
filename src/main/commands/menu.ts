@@ -1,6 +1,22 @@
 import { app, Menu, type KeyboardEvent, type MenuItemConstructorOptions } from 'electron'
 import { acceleratorOf, type CommandId } from './bindings'
 import type { CommandRegistry } from './command-registry'
+import { windowListItems, type ListedWindow } from './window-menu'
+
+/** The open windows for the Window menu on Windows and Linux (macOS lists them itself). */
+export interface WindowListSource {
+  readonly list: () => readonly ListedWindow[]
+  readonly focus: (windowId: number) => void
+}
+
+export interface ApplicationMenu {
+  /** The windows or their titles changed: the Window menu is rebuilt soon (not on macOS). */
+  refresh(): void
+  dispose(): void
+}
+
+/** Window list changes within this long rebuild the menu once. */
+const REFRESH_DELAY_MS = 200
 
 /**
  * The application menu (D-030). Electron's default menu exposes Reload and Toggle Developer
@@ -13,7 +29,60 @@ import type { CommandRegistry } from './command-registry'
  * nothing of ours has focus); a duplicate accelerator is ignored by the registry. Each item's
  * id is its command id, so tests can trigger them.
  */
-export function installApplicationMenu(registry: CommandRegistry): void {
+export function installApplicationMenu(
+  registry: CommandRegistry,
+  windows?: WindowListSource,
+): ApplicationMenu {
+  const build = (listed: readonly ListedWindow[]) => {
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate(
+        applicationMenuTemplate(registry, {
+          isPackaged: app.isPackaged,
+          windows: listed,
+          focusWindow: windows?.focus ?? (() => undefined),
+        }),
+      ),
+    )
+  }
+  build(windows?.list() ?? [])
+  // macOS keeps its own window list (the windowMenu role); only other platforms rebuild.
+  if (registry.platform === 'darwin' || windows === undefined) {
+    return { refresh: () => undefined, dispose: () => undefined }
+  }
+  let timer: NodeJS.Timeout | undefined
+  let shown = ''
+  return {
+    refresh() {
+      if (timer !== undefined) return
+      timer = setTimeout(() => {
+        timer = undefined
+        const listed = windows.list()
+        const key = JSON.stringify(listed)
+        if (key === shown) return
+        shown = key
+        build(listed)
+      }, REFRESH_DELAY_MS)
+    },
+    dispose() {
+      clearTimeout(timer)
+      timer = undefined
+    },
+  }
+}
+
+export interface MenuTemplateOptions {
+  /** Packaged builds have no Develop menu. */
+  readonly isPackaged: boolean
+  /** Windows and Linux: the open windows, listed in the Window menu. */
+  readonly windows: readonly ListedWindow[]
+  readonly focusWindow: (windowId: number) => void
+}
+
+/** The application menu's template (pure but for the command registry's definitions). */
+export function applicationMenuTemplate(
+  registry: CommandRegistry,
+  options: MenuTemplateOptions,
+): MenuItemConstructorOptions[] {
   const isMac = registry.platform === 'darwin'
 
   const item = (id: CommandId): MenuItemConstructorOptions => {
@@ -142,7 +211,7 @@ export function installApplicationMenu(registry: CommandRegistry): void {
         item('show-bookmarks'),
       ],
     },
-    ...(app.isPackaged
+    ...(options.isPackaged
       ? []
       : [
           {
@@ -164,9 +233,13 @@ export function installApplicationMenu(registry: CommandRegistry): void {
         item('next-tab'),
         item('previous-tab'),
         ...(isMac ? [separator, { role: 'front' } as const] : []),
+        // macOS appends its own list of windows to the windowMenu role (D-048).
+        ...(isMac || options.windows.length === 0
+          ? []
+          : [separator, ...windowListItems(options.windows, options.focusWindow)]),
       ],
       ...(isMac && { role: 'windowMenu' }),
     },
   ]
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+  return template
 }

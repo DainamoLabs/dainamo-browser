@@ -67,10 +67,12 @@ describe('permission handlers', () => {
     expect(requestPermission).toHaveBeenCalledTimes(1)
   })
 
-  it('denies a dismissed prompt without remembering anything', async () => {
-    const { request, decisions } = setup('dismissed')
-    await expect(request('geolocation')).resolves.toBe(false)
-    expect(decisions.remember).not.toHaveBeenCalled()
+  it('denies a dismissed or never-shown (busy) prompt without remembering anything', async () => {
+    for (const answer of ['dismissed', 'busy'] as const) {
+      const { request, decisions } = setup(answer)
+      await expect(request('geolocation')).resolves.toBe(false)
+      expect(decisions.remember).not.toHaveBeenCalled()
+    }
   })
 
   it('denies requests from anything that is not a tab, and unpromptable ones, without asking', async () => {

@@ -33,6 +33,8 @@ export interface ChromeBridge {
     getState(): Promise<WindowState>
     /** Returns an unsubscribe function. */
     onStateChanged(listener: (state: WindowState) => void): () => void
+    /** Windows and Linux: shows the application menu at `anchor` (D-063). */
+    showAppMenu(anchor: { readonly x: number; readonly y: number }): Promise<void>
   }
   /** Tabs of this window. The main process owns tab state; these are intents. */
   readonly tabs: {

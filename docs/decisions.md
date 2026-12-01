@@ -1752,3 +1752,158 @@ are untrusted strings everywhere they appear:
 
 **Rejected:** sanitizing once at import and trusting stored titles: the page and the star
 editor write them too.
+
+### D-059 — Light theme and "Match system" through `nativeTheme` and `prefers-color-scheme` (2026-12-01)
+
+**Decision:** `appearance.theme` is `dark` (default), `light` or `system`. Main sets
+`nativeTheme.themeSource` from it at startup and on every change (`src/main/app/theme.ts`).
+Every renderer (the browser UI, internal pages, the suggestions overlay, prompt bars, find
+bar, bookmarks bar, private windows and their new-tab page) defines its tokens on `:root`
+for dark and again inside `@media (prefers-color-scheme: light)`, so they switch live
+without IPC and paint the right theme from their first frame. Main repaints what CSS
+cannot reach on `nativeTheme` `updated`: each window's `setBackgroundColor` and, on
+Windows and Linux, `setTitleBarOverlay` colors; new internal-page tabs take their
+background from the current theme. Native menus and dialogs follow `themeSource` by
+themselves.
+
+- **Light palette** (`theme.css`): warm off-white surfaces, near-black text, the accent
+  darkened to `#a84e00` so it keeps WCAG AA (≥ 4.5:1) as text on every light surface; white
+  on the accent is 5.35:1, the focus ring ≥ 3:1. Dialog shadows and backdrops became
+  tokens (`shadow-overlay`, `bg-backdrop`); no component has a hard-coded color. Private
+  windows keep their distinct (cooler) surfaces in both themes, and their native frame
+  (background, title-bar overlay) uses them too (`PRIVATE_THEME_COLORS`).
+- **Websites follow the theme:** `themeSource` also sets `prefers-color-scheme` for web
+  content (e2e-checked), as in Chrome. There is no separate "force dark pages" option.
+
+**Rejected:** an IPC broadcast of the effective theme to every surface (each renderer
+would paint dark first and flash, and every new surface would need a channel), and a
+`data-theme` attribute set per document (the same flash, and pages would disagree with
+`prefers-color-scheme`).
+
+**Not verified:** Windows and Linux (title-bar overlay colors, system appearance changes).
+
+### D-060 — Local network access: one request gate per browsing session, a per-site permission (2026-12-01)
+
+**Context:** Chromium's Private Network Access / Local Network Access checks are **not
+enforced in Electron 45** (observed with a probe app: a public page's `fetch` to a
+private address succeeded with no preflight and no prompt, whatever the feature flags).
+macOS 15's own local-network prompt names the app, not the site, and appears only once.
+
+**Decision:** a public website may reach loopback or the local network only after the user
+allows that site (permission `local-network`, D-032's prompt bar, remembered per origin,
+revocable in Settings → Privacy; private windows keep their answers in memory).
+
+- **Classification** (`src/shared/security/local-network.ts`, pure): by host name or
+  address literal. Loopback: `127/8`, `::1`, `localhost`, `*.localhost`. Local: RFC 1918,
+  CGNAT `100.64/10`, link-local, `0/8`, multicast and reserved, IPv6 ULA, link-local,
+  site-local and multicast, IPv4-mapped/compatible/translated and NAT64 (`64:ff9b::/96`)
+  forms by their embedded IPv4, local-use NAT64 `64:ff9b:1::/48`, `.local`, `.internal`,
+  `.lan`, `.home.arpa` and single-label names (trailing dots ignored). Everything else is
+  public. Malformed IPv6 counts as local (fail closed).
+- **The gate** (`local-network-policy.ts` pure, `local-network-gate.ts` glue): who asks is
+  the request's initiator origin, classified directly. An **opaque initiator (`"null"`:
+  sandboxed, `srcdoc` or `data:` frames) counts as public** and is refused without a
+  prompt, whatever page it is in: a third-party frame on a local page (a development
+  server) could otherwise create one and inherit the page's access. Only the PDF viewer's
+  extension origin (D-047) counts as the tab's top-level page. A `file:` initiator counts
+  as local, as in Chromium's LNA; tabs cannot open `file:` pages today (the tab manager
+  refuses them, D-052), so this is unit-tested only.
+- Public requester + non-public target: a stored allow passes, a stored block cancels;
+  otherwise the tab prompts **at most once per page load per origin**. The triggering
+  request waits for the answer; requests while the prompt shows, or after the page was
+  already asked, are cancelled. If another permission prompt is showing in the tab, the
+  tab answers `busy`: the request is cancelled but the origin is not marked as asked, so
+  a later request can ask once that prompt is gone. A frame not on the top-level origin is
+  refused without a prompt (D-032's iframe rule), as is a plain-http public top-level page
+  (it cannot be asked, D-032) and a request without a tab (a service worker) unless
+  allowed. Requests from `dainamo://` pages and browser-initiated requests are not gated.
+  As with D-032, there is no embargo: a page dismissed (or blocked and then revoked) can
+  ask again on its next page load.
+- **One `onBeforeRequest` listener:** Electron keeps one per session, so
+  `src/main/security/request-gate.ts` dispatches each request to D-013's internal gate
+  (`dainamo:`) or the local network gate (http, https, ws, wss); a throwing gate cancels.
+- **Tests:** `DAINAMO_E2E_PUBLIC_ORIGINS` (exact http(s) origins, at most 8) makes the
+  gate treat a loopback fixture as public. It is read only when `!app.isPackaged`.
+
+**Limits (documented in security.md):** classification is by name, not resolved address,
+so a public name that resolves to a private address (DNS rebinding, or a public DNS record
+for a LAN host) is not caught. Connections that may not pass through `onBeforeRequest`
+(WebTransport over QUIC, `<link rel=preconnect>` opening a socket without a request) are
+unverified; a preconnect carries no request data. A sandboxed or `srcdoc` frame of a
+local page's own is refused too (the cost of the opaque-initiator rule). Rejected: learning addresses from `onResponseStarted.ip`
+(too late to block, and a proxy's address would mark every host local) and resolving each
+host first with `session.resolveHost` (a second lookup, racy against rebinding, slow on
+every request).
+
+**Rejected:** relying on Chromium's LNA (not enforced, D-060 context); blocking local
+targets outright (breaks routers' setup pages and development servers that sites
+legitimately call); asking on mouse events (`before-mouse-event` would run on every move).
+
+### D-061 — Top-level navigations into the local network: GET allowed, other methods need an allow (2026-12-01)
+
+**Decision:** typed addresses, bookmarks and other browser-initiated navigations to local
+addresses are never gated. A top-level navigation that a public page starts (a link, a
+redirect, `location.href`) is allowed when it is a GET or HEAD: the user sees where they
+land, as with any link. A non-GET top-level navigation (a form POST to a router's admin
+page, the classic CSRF) from a public page is cancelled without a prompt unless the site
+already has a stored allow.
+
+**Why not prompt for navigations:** Electron 45's `onBeforeRequest` carries no user-gesture
+information, and the page is leaving, so a prompt would show over the wrong document.
+
+**Consequence:** once a public page has sent the tab to a local page (say a router's admin
+page), that page is local and its own requests are not gated. A cross-site scripting bug on
+the router page therefore has full access to the local network, as it would in a browser
+without LNA.
+
+### D-062 — WebRTC: `default_public_interface_only` (2026-12-01)
+
+**Decision:** every webContents gets `setWebRTCIPHandlingPolicy('default_public_interface_only')`
+in hardening's `web-contents-created`. ICE uses only the default route's interface and
+gathers no host candidates for private addresses, so pages cannot read the machine's LAN,
+VPN or unique-local IPv6 addresses (Electron's default listed them all, observed).
+
+**Trade-off:** peers on the same network without a STUN or TURN server cannot connect
+directly (observed with a loopback test). Calls through STUN/TURN are expected to work as
+in Chrome's equivalent policy but were not tested against a real service.
+
+**Not covered:** the policy limits what a page learns, not where ICE sends. A page can
+still add crafted remote candidates with LAN addresses and make WebRTC send STUN binding
+requests there (probing whether a host answers); the request gate does not see them.
+
+**Rejected:** `disable_non_proxied_udp` (breaks most calls), and leaving the default
+(exposes local addresses to every site).
+
+### D-063 — Window placement and the Window menu on Windows and Linux (2026-12-01)
+
+**Decision:**
+
+- **Saved with the session:** each regular window's normal bounds (`getNormalBounds`) and
+  state (`normal`, `maximized`, `fullscreen`) go into `session_windows` (migration 009),
+  written in the same transaction as its tabs, only while "Continue where you left off"
+  is chosen. Private windows are never saved. Moves and resizes schedule the usual
+  throttled save.
+- **Restore** clamps to `screen.getAllDisplays()`: at least 480 × 360, at most the work
+  area; a window is kept where it was if at least 160 px of it is visible horizontally
+  and its 40 px title strip is inside a work area, otherwise it moves fully inside the
+  display it overlaps most (or the nearest). Maximized and full-screen states are applied
+  before the window is shown. Implausible stored values are skipped with a warning.
+- **New windows** (Cmd/Ctrl+N, links from other apps) cascade 24 px from the most recently
+  focused window, wrapping to the work area's top-left; after a maximized or full-screen
+  window they take the default size.
+- **Restore clamping, stacked displays:** a window whose title strip is inside any
+  display's work area is kept, even when most of it is on another display.
+- **Window menu (Windows and Linux):** after the tab commands, a checkbox item per open
+  window (the focused one checked), at most 30, titles through D-058's `menuLabelText`.
+  A private window is listed as "Private window N", never with its page title, because
+  the application menu leaves the app (Linux global menus publish it over D-Bus). The
+  menu is rebuilt at most every 200 ms and only when the list changed (window opened,
+  focused, closed or retitled). macOS keeps its `windowMenu` role, which lists windows
+  natively.
+- **Reaching the menu on Windows and Linux:** the title bar is the browser UI's
+  (`titleBarStyle: 'hidden'` with an overlay), so there is no native menu bar. A toolbar
+  menu button (vertical ellipsis, Windows and Linux only) asks main to pop up the
+  application menu (`window:show-app-menu`, browser UI only, anchor validated).
+
+**Not done:** window size is not remembered when the session is not restored. Neither
+placement nor the Window menu was run on Windows or Linux.

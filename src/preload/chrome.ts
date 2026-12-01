@@ -14,6 +14,8 @@ const bridge: ChromeBridge = Object.freeze({
   }),
   window: Object.freeze({
     getState: () => invoke('window:get-state'),
+    showAppMenu: (anchor: { readonly x: number; readonly y: number }) =>
+      invoke('window:show-app-menu', { anchor: { x: anchor.x, y: anchor.y } }),
     onStateChanged: (listener: Parameters<ChromeBridge['window']['onStateChanged']>[0]) =>
       subscribe('window:state-changed', listener),
   }),

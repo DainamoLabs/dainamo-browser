@@ -111,7 +111,14 @@ keep logic in pure functions next to them and test those.
 
 - Each test launches the app with `--user-data-dir=<temp dir>` (`launchApp()` in
   `tests/e2e/support/launch.ts`), so tests never touch your profiles. Pass
-  `launchApp({ userDataDir })` to relaunch with the same profile.
+  `launchApp({ userDataDir })` to relaunch with the same profile, and
+  `launchApp({ env })` for extra environment variables.
+- `launchApp()` turns off Playwright's default `prefers-color-scheme: light` emulation
+  (`colorScheme: null`), so pages follow the app's own theme (D-059).
+- Fixture servers are all on loopback, which the local network gate treats as local. To
+  test a "public" site reaching the local network (D-060), pass
+  `env: { DAINAMO_E2E_PUBLIC_ORIGINS: '<origin>' }` (exact http(s) origins, comma
+  separated, at most 8; ignored by packaged builds), as `local-network.spec.ts` does.
 - Tests never use the internet. `tests/e2e/support/fixture-server.ts` serves pages from
   `127.0.0.1` (and https with a self-signed certificate where needed), records requests
   and can delay responses.

@@ -210,7 +210,8 @@ default-src 'none'; sandbox`, `nosniff` and the internal
 
 Deny by default (D-032; details in architecture.md, "Permissions").
 
-- **Promptable:** geolocation, notifications, camera and microphone. Fullscreen and
+- **Promptable:** geolocation, notifications, camera and microphone, and local network
+  access (D-060, its own section below). Fullscreen and
   sanitized clipboard writes are granted; everything else (MIDI, devices, idle detection,
   …) is denied without a prompt, and `setDevicePermissionHandler` refuses all devices.
 - **Only secure top-level origins** may ask: https, or http on localhost, `*.localhost`,
@@ -244,6 +245,69 @@ Deny by default (D-032; details in architecture.md, "Permissions").
 - **macOS:** the packaged app's `Info.plist` has camera, microphone and location usage
   descriptions (M10); without them macOS would refuse devices the user allowed here.
   Whether macOS then prompts and grants was not exercised (no e2e media device).
+
+### Local network access (D6)
+
+A public website may not reach this machine or the local network unless the user allowed
+that site (D-060, D-061). Main enforces it in the browsing sessions' single
+`onBeforeRequest` listener (`src/main/security/request-gate.ts` →
+`src/main/permissions/local-network-gate.ts`), for http, https, ws and wss requests from
+regular and private tabs alike.
+
+- **Local targets:** loopback (`127/8`, `::1`, `localhost`, `*.localhost`), private and
+  special IPv4 ranges, IPv6 ULA/link-local/site-local/multicast, IPv4 embedded in IPv6,
+  `.local`, `.internal`, `.lan`, `.home.arpa` and single-label names
+  (`src/shared/security/local-network.ts`).
+- **Who is gated:** requests whose initiator origin is public. Local pages (and `file:`
+  initiators, which tabs cannot load today) may reach local targets; internal pages and
+  browser-initiated navigations (typed addresses, bookmarks, restore) are not gated. An
+  **opaque initiator (`"null"`: sandboxed, `srcdoc`, `data:` frames) counts as public**,
+  even on a local page, so a third-party frame cannot create one to borrow the page's
+  access (e2e-checked); only the PDF viewer counts as the page it shows a PDF in.
+- **Asking:** the prompt bar, at most once per page load per origin. The first request
+  waits for the answer; others meanwhile are cancelled, never queued. If another prompt
+  (geolocation, …) is showing, the request is cancelled without using up the page's one
+  prompt. Allow and Block are remembered per origin (in memory for private windows) and
+  revocable in Settings → Privacy. As with other permissions (D-032), there is no embargo
+  after repeated dismissals: the page may ask again on each page load. Cross-origin frames, plain-http public pages (not a secure context, D-032) and
+  service workers (no tab) are refused without a prompt unless the site has a stored allow.
+- **Top-level navigations** from a public page: GET/HEAD allowed (the user sees the
+  destination), other methods (a form POST into a router) cancelled unless allowed (D-061).
+- **Fail closed:** a throwing gate cancels the request; malformed IPv6 hosts count as local.
+- **Tests only:** `DAINAMO_E2E_PUBLIC_ORIGINS` lets e2e tests treat a loopback fixture origin
+  as public. Packaged builds ignore it (`app.isPackaged`); it accepts at most 8 exact
+  http(s) origins.
+
+**Limits:**
+
+- **Classification is by name and address literal, not by resolved address.** A public
+  name that resolves to a private address is not caught: DNS rebinding, public DNS records
+  for LAN hosts, `/etc/hosts` entries. Chromium's own Local Network Access checks, which
+  look at the connected address, are **not enforced in Electron 45** (observed), and
+  `webRequest` cannot block after the address is known (D-060).
+- WebRTC data channels and other non-HTTP transports are not covered by the gate (WebRTC
+  is limited below). WebTransport (QUIC) and `<link rel=preconnect>` (a socket opened
+  without a request) may not pass through `onBeforeRequest`; unverified. Requests started
+  by the browser UI's session are not website requests and are not gated.
+- Top-level GETs from a public page into the local network are allowed (D-061). The local
+  page they land on is not gated, so an XSS on, say, a router's admin page has full local
+  network access.
+- A local page's own sandboxed or `srcdoc` frames are refused too (opaque initiators).
+- The prompt names the top-level site; an allowed site's same-origin frames share its
+  answer.
+- Windows and Linux were never run.
+
+### WebRTC (D6)
+
+Every webContents gets the WebRTC IP handling policy `default_public_interface_only`
+(`src/main/security/hardening.ts`, D-062): no host candidates for private addresses, only
+the default route's interface. Pages cannot read LAN, VPN or unique-local IPv6 addresses
+(e2e: no `typ host` candidates; on a host without a LAN interface that check alone would
+pass anyway, so the e2e test also reads the policy). Trade-off: peers on the same network
+with no STUN/TURN server cannot connect directly; calls through STUN/TURN were not tested
+against a real service. **Not covered:** a page can add crafted remote ICE candidates with
+LAN addresses, so WebRTC still sends STUN binding requests to them (a reachability probe)
+outside the request gate.
 
 ### Keyboard shortcuts
 
@@ -353,8 +417,9 @@ Internal responses also carry these headers:
   not enforce CORP for custom schemes.
 
 **Internal request gate:** `src/main/protocols/internal-request-gate.ts` is the actual
-control. On the browsing session, a `webRequest` hook cancels every `dainamo://` request
-except two kinds:
+control. On each browsing session, the single `webRequest` hook
+(`src/main/security/request-gate.ts`, shared with the local network gate, D-060) cancels
+every `dainamo://` request except two kinds:
 
 - top-level documents, which the navigation policy already governs;
 - subresources requested by a frame that is itself a `dainamo://` page.
@@ -569,6 +634,12 @@ Playwright e2e tests use their own launch flags, and only in tests.
 The application menu is set explicitly (`src/main/commands/menu.ts`). Electron's default
 menu offers Reload and DevTools for the trusted browser UI. The Develop menu (Reload
 Browser UI, DevTools) exists only in unpackaged builds.
+
+On Windows and Linux its Window menu lists open windows (D-063). Page titles go through
+`menuLabelText`; private windows are listed as "Private window N", never with their page
+title, because the menu leaves the app (Linux global menus publish it over D-Bus). The
+browser UI's menu button pops the menu up through `window:show-app-menu` (browser UI
+only; the anchor is validated).
 
 ### Logging URLs
 
