@@ -22,6 +22,35 @@ describe('bookmark repository', () => {
     ])
   })
 
+  it('searches URLs and titles case-insensitively, newest first, bounded', async () => {
+    const { db, bookmarks } = setup()
+    await bookmarks.add({ url: 'https://docs.example/Rust', title: 'Docs' })
+    await bookmarks.add({ url: 'https://b.example/', title: 'The RUST book' })
+    await bookmarks.add({ url: 'https://c.example/', title: 'Other' })
+    db.prepare(
+      "INSERT INTO bookmarks (url, title, position, created_at, updated_at) VALUES (NULL, 'rust folder', 9, 9, 9)",
+    ).run()
+    const found = await bookmarks.search('rust', 10)
+    expect(found.map((bookmark) => bookmark.title)).toEqual(['The RUST book', 'Docs'])
+    expect(await bookmarks.search('rust', 1)).toHaveLength(1)
+    expect(await bookmarks.search('nothing', 10)).toEqual([])
+  })
+
+  it('searches the newest bookmarks through the created_at index', () => {
+    const { db } = setup()
+    const plan = (
+      db
+        .prepare(
+          `EXPLAIN QUERY PLAN SELECT id FROM bookmarks WHERE url IS NOT NULL
+           ORDER BY created_at DESC, id DESC LIMIT 5000`,
+        )
+        .all() as { detail: string }[]
+    )
+      .map((row) => row.detail)
+      .join('\n')
+    expect(plan).toContain('bookmarks_created_at')
+  })
+
   it('finds bookmarks by exact URL, oldest first', async () => {
     const { bookmarks } = setup()
     const first = await bookmarks.add({ url: 'https://a.example/', title: 'First' })

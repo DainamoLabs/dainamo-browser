@@ -958,3 +958,252 @@ is a separate view, and gives up native menu behavior and accessibility); the
 
 **Not done:** media (video/audio) items, "Save Link As", "Open Link in New Window", Look Up
 and Services on macOS.
+
+### D-040 — Address-bar dropdown in an overlay WebContentsView, a `suggestions` surface (2026-11-30)
+
+**Context:** the address-bar dropdown (D2) must cover the top of the page. A tab's native
+`WebContentsView` always paints above the browser UI's DOM, so a dropdown drawn by the
+browser UI would be hidden under the page. Moving the page down (as the find bar and the
+permission bar do) would make the page jump on every keystroke.
+
+**Decision:**
+
+- **One overlay view per window** (`src/main/suggestions/suggestion-overlay.ts`), created
+  on first use with `secureWebPreferences()` in the default session (the browser UI's,
+  which serves only `dainamo://ui` and holds no site data), registered with the new
+  contents role `suggestions`. It loads `dainamo://ui/suggestions` (a small React app in
+  `src/renderer/suggestions` under the browser UI's CSP) with its own preload
+  (`src/preload/suggestions.ts`). Its background is transparent and it uses
+  `setBorderRadius`, so its rounded corners show the page under them.
+- **Attached only while open:** `show` adds it to the window's content view last, above the
+  tab view. It is added again if a tab view was attached since, and `TabManager` re-raises
+  it whenever it attaches a tab view (`onViewAttached`, e.g. a crashed tab's replacement).
+  `hide` removes it. Its bounds come from the address bar's rectangle, which the UI reports
+  (`overlayBounds`, clamped to the window). If its renderer crashes, the view is detached
+  and closed (which unregisters it) and a new one is created on the next show.
+- **It never keeps the focus.** The keyboard stays in the address bar, which tells main
+  which row is highlighted. When the overlay's webContents gets the focus (a click), main
+  focuses the browser UI again; rows call `preventDefault` on mousedown. When the bar blurs
+  because the whole UI lost the focus, the bar leaves the decision to main and keeps the
+  dropdown open.
+- **Main dismisses it** and tells the UI with `suggestions:dismissed` when:
+  - the window blurs, resizes, or enters or leaves fullscreen;
+  - a tab's page gets the focus;
+  - the active tab changes.
+
+  The UI closes it on Esc, on a focus move inside the UI, on Enter and on navigation.
+
+- **A new surface, `{ kind: 'suggestions' }`:**
+  - The resolver grants it only to a registered `suggestions` webContents whose top frame
+    is on the browser UI's origin.
+  - It may call exactly two channels: `suggestions:overlay-get-state` and
+    `suggestions:overlay-pointer` (`{ requestId, index, action: 'open' | 'remove' }`,
+    nothing else).
+  - Main relays a click only for a row of the result it is showing. It sends it as
+    `suggestions:pointer` to that window's browser UI, which acts on it like a key press.
+  - The overlay cannot navigate, query or remove anything itself.
+- **Main resolves every action.** The browser UI's channels (`suggestions:query`,
+  `:open`, `:remove`, `:show-overlay`, `:hide-overlay`) carry a request id and a row index,
+  never a URL. Each window's `SuggestionSession`:
+  - keeps its 4 newest results by request id (`RECENT_RESULTS`). The UI may act on a
+    result that is no longer the newest: the user pressed Down or removed a row while a
+    newer answer was on its way, and the UI drops that answer to keep what the user
+    picked. An answer older than all kept ones is returned but not kept;
+  - resolves the index against the result the UI names;
+  - checks that the tab belongs to the sender's window;
+  - re-validates the target:
+    - page rows must be http(s) and openable (`NavigationRefused` otherwise);
+    - searches are built from the current engine's template;
+    - tab rows must name a tab still in that window;
+    - what was typed goes through the same `classifyInput` path as Enter.
+
+**Consequences:**
+
+- A second kind of trusted renderer exists, with a narrower surface than the browser UI.
+- Web content and internal pages get nothing new. The e2e tests check that the channels are
+  forbidden from a web page with either preload and from an unregistered view on
+  `dainamo://ui/suggestions`, and that the internal bridge has no suggestions API.
+- The overlay shows main's rows as text only.
+- Playwright's clicks do not move the focus between views, so the tests did not exercise
+  the focus hand-back after a real mouse click (see the D2 limitations).
+
+**Rejected:**
+
+- Drawing the dropdown in the browser UI and shrinking the tab view while it is open: the
+  page jumps.
+- A `<webview>` or iframe: forbidden by the architecture.
+- Making the overlay a child `BrowserWindow`: a separate OS window brings focus, stacking
+  and Mission Control problems.
+- Letting the overlay call `suggestions:open` directly: that would be a second renderer
+  that can navigate tabs.
+
+### D-041 — Suggestion ranking: local sources, frecency tiers, indexed bounded queries (2026-11-30)
+
+**Context:** suggestions are requested on every keystroke and computed in the main process.
+History can hold tens of thousands of pages. Lookups must be fast, local and predictable.
+
+**Decision:**
+
+- **Sources:** history, bookmarks and the window's other open http(s) tabs; nothing else
+  (no network, D-044). `createSuggestionProvider` asks history for at most 40 candidates
+  and bookmarks for at most 40, then adds the tabs. The pure `rankSuggestions`
+  (`src/shared/suggestions/rank.ts`) merges and ranks them and builds at most 8 rows.
+- **Match tiers** (`classifyMatch`, best first):
+  1. `host-prefix`: the typed word starts the host, ignoring the scheme and `www.`. IDN
+     hosts also match by their punycode form.
+  2. `url-prefix`: the typed word starts the URL and reaches into the path.
+  3. `word`: every typed word starts a word of the URL or title.
+  4. `substring`: every typed word appears somewhere in the URL or title.
+
+  A higher tier always ranks above a lower one.
+
+- **Within a tier, frecency:** `weight(age of last visit) × (visits + 3 × typed visits)`.
+  The weights are Firefox-like: 100, 70, 50, 30 and 10 for a last visit under 4 days,
+  under 14, under 31, under 90, and older. Visits are capped at 100 and typed visits at 50.
+  A bookmark adds 300 and an open tab 200.
+- **Typed visits:** migration 007 adds `history_visits.typed` (the visit started from the
+  address bar: typed, or a row picked there) and `history_urls.typed_count`, recounted
+  from the visits whenever visits are deleted or moved, like `visit_count`. So clearing
+  recent history, deleting entries or expiry also forgets their typed visits. A visit
+  replaced by its tab (pushState coalescing, the visit budget) keeps its flag, and a typed
+  commit that replaces the tab's last visit makes it typed. The flag is tracked per tab
+  from the load to the commit (`TypedNavigation`): redirects keep it; any other
+  navigation, a failed load, and a typed load that stays in the same document
+  (`page#x`) end it, so a later page-initiated load of that URL is not typed.
+- **Indexed and bounded queries:**
+  - `history_urls.match_key` is the URL lowercased, without `http(s)://` and `www.`. It is
+    computed by `urlMatchKey` and backfilled in SQL by the migration.
+  - It is indexed, so a typed prefix is a range seek
+    (`match_key >= ? AND match_key < ? || '\uffff'`), ordered by typed count, visits and
+    recency, with `LIMIT 40`.
+  - Words in the middle of URLs or titles are searched only among the 5,000 most recently
+    visited pages (through the `history_urls_last_visit_at` index) and the 5,000 newest
+    bookmarks (through `bookmarks_created_at`, also added by 007).
+  - The 007 backfill rewrites every `history_urls` row once, at the first start after the
+    upgrade, a one-time cost that grows with history (about 0.1 s for 100,000 pages in an
+    in-memory database on an M-series Mac; more on a slow disk).
+  - A unit test with 50,000 pages checks that each lookup stays under 50 ms (about 5 ms
+    measured on an M-series Mac) and that the query plans use the indexes.
+- **Rows:**
+  - Rows are deduplicated by the history key (credentials and fragment ignored). An open
+    tab wins over a bookmark, and a bookmark over plain history.
+  - The row for what was typed is always present: first, or second after an inline
+    completion. It is worded as `addressHint` would word it.
+  - URL-like text without a scheme also gets a "Search <engine>" row, last.
+  - The page equal to what was typed is not repeated.
+  - Only history rows are removable.
+- **Stale answers:**
+  - The browser UI numbers its requests and applies an answer only if it is the latest
+    (`createRequestSequence`). Highlighting a row, pressing Esc or closing the dropdown
+    invalidates pending ones.
+  - An answer that arrives after the caret moved is applied without its inline
+    completion.
+  - Main keeps the 4 newest results (D-040), so the result the UI acts on can still be
+    resolved. If it cannot (or its row cannot be opened), the UI does what Enter does with
+    the typed text instead of showing an error.
+
+**Consequences:**
+
+- SQLite's `lower()` and `instr` work on ASCII and bytes. Titles with uppercase non-ASCII
+  letters may miss word matches. URLs are stored as ASCII, so URL matching is unaffected.
+- Old pages are still found by host prefix. Once 5,000 newer pages have been visited, they
+  are no longer found by a word in the middle of their title.
+
+**Rejected:**
+
+- FTS5: more storage and write cost for a result of about 50 rows. Revisit with Phase 5
+  memory.
+- Loading all history into memory.
+- A utility process: lookups take a few milliseconds.
+
+### D-042 — Inline completion: host roots only, when typing forward and confident (2026-11-30)
+
+**Context:** inline autocomplete saves typing but must never change what the user meant.
+An independent review found that the first version turned a complete host the user typed
+into a longer one: with `paypal.com/` and `paypal.com.evil.io/a` in history, typing
+`paypal.com` completed `paypal.com.evil.io/` and Enter opened it. Visits through links,
+which pages can cause, counted as confidence.
+
+**Decision:**
+
+- **When the bar completes:** all of these must hold:
+  - the input event is `insertText` (not a deletion, paste or composition);
+  - the caret is at the end;
+  - the text has no space and is still inside a host;
+  - the best row is a `host-prefix` match;
+  - **the exact host wins:** no matching page has exactly the typed host (with or without
+    `www.`). What was typed then stays row 0, as in Chrome;
+  - **no labels after a dotted name:** text with a dot is never extended by more labels
+    (`paypal.com` is never completed to `paypal.com.evil.io/`, even when that host was
+    typed before or `paypal.com` is unknown);
+  - **not past another known host:** the completed host does not extend another matching
+    host by labels (`paypal` is not completed to `paypal.com.evil.io/` when `paypal.com` is
+    in history);
+  - **IP addresses are typed in full:** after an IP address only a port is completed
+    (`127.0.0.1` → `127.0.0.1:8080/`); `192.168.1.1` never becomes `192.168.1.10/`;
+  - **confidence:** the completed host was typed in the address bar before
+    (`typed_count`) or is bookmarked. Link visits do not count.
+- **What it completes:** that host's root only (`git` → `github.com/`, with the added tail
+  selected), never into a path.
+- **Keys:**
+  - Typing the next letters of a completion keeps it until main answers.
+  - Enter opens the completed row (the host root).
+  - Backspace or Delete removes the selected tail. No completion comes back until the user
+    types forward again.
+  - The first Esc removes the completion and closes the dropdown. The next Esc restores the
+    page URL, as before.
+
+**Consequences:** `mail.google` is not completed to `mail.google.com/` (a dotted name is
+not extended); `example.c` still completes to `example.com/` within the label, and
+`example.co` does not when `example.co` itself is in history.
+
+**Rejected:**
+
+- Completing to full URLs: surprising paths.
+- Completing after a paste or a deletion: it fights the user.
+- Counting link visits as confidence: pages can cause them.
+
+### D-043 — Dropdown behavior: shown only with pages; keys and removal (2026-11-30)
+
+**Decision:**
+
+- **When it opens:** only when there is at least one page row. With only "what you typed"
+  (and the search row) it stays closed. The hint next to the bar already says what Enter
+  does, so plain typing looks as before.
+- **Keys:**
+  - **Up/Down** move the highlight, stopping at the ends, and put the row's text in the bar
+    (its URL without `https://`). Down opens the dropdown when it is closed and the bar has
+    been edited.
+  - **Enter** opens the highlighted row. On the typed row it is exactly the old Enter.
+  - **Esc**, pressed first, goes back to what was typed and closes the dropdown.
+  - A highlighted open tab shows "Switch to tab" as the hint. Activating it never reloads
+    the tab.
+- **Tab is left alone:** it moves the focus out of the bar as before, which closes the
+  dropdown. Chrome uses Tab to move through rows; we keep one way to do that (the arrows)
+  and the normal focus order.
+- **Removal:**
+  - Shift+Delete on a highlighted history row, or the row's x button, deletes the page from
+    history through the history service's `deleteUrl`. That removes all its visits and its
+    favicon link (unless it is bookmarked), and makes the D-029 announcement that drops it
+    from back/forward lists. Then the bar asks for suggestions again. Until the new answer
+    arrives, the typed row is selected, so Enter does what it does with the typed text.
+  - Bookmarks and tabs cannot be removed from the dropdown.
+- **Mouse:** hovering highlights a row only in the overlay. A click opens the row as Enter
+  would. Middle clicks and modifier clicks are not handled.
+- **Row content:**
+  - Icons are Lucide: globe, search, star and window. A tab row shows its favicon only when
+    the tab's state already has it as a `data:` URL.
+  - All row text is rendered as text, with matched spans in `<strong>`.
+
+### D-044 — No remote search suggestions (2026-11-30)
+
+**Context:** mainstream browsers send every keystroke in the address bar to the search
+engine for query suggestions.
+
+**Decision:** Dainamo sends nothing while the user types. Suggestions come only from the
+profile (history, bookmarks) and the window's open tabs. Remote suggestions could return
+only as an explicit opt-in per engine, off by default, whose setting names what is sent and
+to whom. Tracked in `MISSING_FEATURES.md`.
+
+**Consequences:** there are no "people also search for" completions. Search rows only
+repeat what was typed.

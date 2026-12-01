@@ -83,6 +83,26 @@ const bridge: ChromeBridge = Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>
       invoke('layout:set-content-insets', { ...insets }),
   }),
+  suggestions: Object.freeze({
+    query: (requestId: number, tabId: number, text: string, allowInline: boolean) =>
+      invoke('suggestions:query', { requestId, tabId, text, allowInline }),
+    open: (requestId: number, tabId: number, index: number) =>
+      invoke('suggestions:open', { requestId, tabId, index }),
+    remove: (requestId: number, index: number) =>
+      invoke('suggestions:remove', { requestId, index }),
+    showOverlay: (
+      requestId: number,
+      selected: number,
+      anchor: Parameters<ChromeBridge['suggestions']['showOverlay']>[2],
+    ) => invoke('suggestions:show-overlay', { requestId, selected, anchor: { ...anchor } }),
+    hideOverlay: () => invoke('suggestions:hide-overlay'),
+    onPointer: (listener: Parameters<ChromeBridge['suggestions']['onPointer']>[0]) =>
+      subscribe('suggestions:pointer', listener),
+    onDismissed: (listener: () => void) =>
+      subscribe('suggestions:dismissed', () => {
+        listener()
+      }),
+  }),
   downloads: Object.freeze({
     getSummary: () => invoke('downloads:get-summary'),
     showPage: () => invoke('downloads:show-page'),

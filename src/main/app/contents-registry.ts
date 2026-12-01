@@ -1,10 +1,11 @@
 import type { WebContents } from 'electron'
 
 /**
- * What each webContents is, by id. The IPC sender policy and navigation guards consult this,
+ * What each webContents is, by id: the browser UI, a tab, or a window's address-bar
+ * suggestion overlay. The IPC sender policy and navigation guards consult this,
  * so a webContents is only trusted after its owner registered it.
  */
-export type ContentsRole = 'browser-ui' | 'tab'
+export type ContentsRole = 'browser-ui' | 'tab' | 'suggestions'
 
 export interface ContentsRegistry {
   readonly register: (contents: WebContents, role: ContentsRole) => void

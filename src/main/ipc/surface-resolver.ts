@@ -29,6 +29,10 @@ export function createSurfaceResolver(options: SurfaceResolverOptions) {
     switch (options.roleOf(event.sender.id)) {
       case 'browser-ui':
         return originOf(frame.url) === options.browserUiOrigin ? { kind: 'chrome' } : null
+      // The suggestion overlay is served by the browser UI's origin too; its role (only
+      // main registers it) is what tells it apart.
+      case 'suggestions':
+        return originOf(frame.url) === options.browserUiOrigin ? { kind: 'suggestions' } : null
       case 'tab': {
         const host = parseInternalUrl(frame.url)
         return host === null ? null : { kind: 'internal', host }

@@ -5,6 +5,10 @@ import type {
   ContentInsets,
   DownloadSummary,
   SearchEngineInfo,
+  SuggestionAnchor,
+  SuggestionOpenOutcome,
+  SuggestionPointer,
+  SuggestionsResult,
   TabId,
   TabsSnapshot,
   WindowState,
@@ -99,6 +103,29 @@ export interface ChromeBridge {
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */
     setContentInsets(insets: ContentInsets): Promise<void>
+  }
+  /**
+   * Address-bar suggestions (D2). Main keeps the latest result per window; rows are referred
+   * to by request id and index.
+   */
+  readonly suggestions: {
+    query(
+      requestId: number,
+      tabId: TabId,
+      text: string,
+      allowInline: boolean,
+    ): Promise<SuggestionsResult>
+    /** Opens row `index` in tab `tabId` (or switches to its tab). */
+    open(requestId: number, tabId: TabId, index: number): Promise<SuggestionOpenOutcome>
+    /** Deletes a history row's page from history. */
+    remove(requestId: number, index: number): Promise<void>
+    /** Shows the dropdown under `anchor` (the address bar's box) with row `selected` lit. */
+    showOverlay(requestId: number, selected: number, anchor: SuggestionAnchor): Promise<void>
+    hideOverlay(): Promise<void>
+    /** A dropdown row was clicked. Returns an unsubscribe function. */
+    onPointer(listener: (pointer: SuggestionPointer) => void): () => void
+    /** Main closed the dropdown (focus left, resize, tab switch). Returns an unsubscribe. */
+    onDismissed(listener: () => void): () => void
   }
   /** The toolbar's downloads button. */
   readonly downloads: {

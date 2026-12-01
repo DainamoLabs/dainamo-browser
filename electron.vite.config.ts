@@ -62,6 +62,7 @@ export default defineConfig({
         input: {
           chrome: resolve(root, 'src/preload/chrome.ts'),
           internal: resolve(root, 'src/preload/internal.ts'),
+          suggestions: resolve(root, 'src/preload/suggestions.ts'),
         },
         output: {
           format: 'cjs',
@@ -86,6 +87,7 @@ export default defineConfig({
         input: {
           chrome: resolve(root, 'src/renderer/chrome/index.html'),
           internal: resolve(root, 'src/renderer/internal/index.html'),
+          suggestions: resolve(root, 'src/renderer/suggestions/index.html'),
         },
       },
     },

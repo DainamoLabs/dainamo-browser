@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { createHistoryRepository, escapeLike, MAX_HISTORY_TITLE_LENGTH } from './history-repository'
+import { urlMatchKey } from '@shared/suggestions/match'
+import {
+  createHistoryRepository,
+  escapeLike,
+  MAX_HISTORY_TITLE_LENGTH,
+  SUGGESTION_RECENT_WINDOW,
+} from './history-repository'
 import { openTestDatabase } from './testing'
 
 const setup = () => {
@@ -277,5 +283,199 @@ describe('history repository', () => {
     expect(plan('DELETE FROM history_visits WHERE visited_at < 5')).toContain(
       'history_visits_visited_at',
     )
+  })
+
+  it("counts typed visits and stores each page's match key", async () => {
+    const { db, history } = setup()
+    await history.recordVisit('https://www.Example.com/A', 'A', 1, true)
+    await history.recordVisit('https://www.Example.com/A', '', 2)
+    await history.recordVisit('https://www.Example.com/A', '', 3, true)
+    expect(
+      db.prepare('SELECT visit_count, typed_count, match_key FROM history_urls').get(),
+    ).toEqual({ visit_count: 3, typed_count: 2, match_key: 'example.com/a' })
+  })
+})
+
+describe('history suggestion candidates', () => {
+  const seed = async (
+    history: ReturnType<typeof createHistoryRepository>,
+    pages: readonly [url: string, title: string, at: number, typed?: boolean][],
+  ) => {
+    for (const [url, title, at, typed] of pages) await history.recordVisit(url, title, at, typed)
+  }
+
+  it('finds pages whose key starts with a prefix, most typed and visited first', async () => {
+    const { history } = setup()
+    await seed(history, [
+      ['https://github.com/a', 'A', 1],
+      ['https://github.com/b', 'B', 2, true],
+      ['https://www.gitlab.com/', 'GitLab', 3],
+      ['https://example.com/github', 'Not a prefix', 4],
+      ['http://gi.example/', 'Gi', 5],
+    ])
+    const found = await history.suggestionCandidates({ prefixes: ['git'], term: null, limit: 10 })
+    expect(found.map((page) => page.url)).toEqual([
+      'https://github.com/b',
+      'https://www.gitlab.com/',
+      'https://github.com/a',
+    ])
+    expect(found[0]).toEqual({
+      url: 'https://github.com/b',
+      title: 'B',
+      visitCount: 1,
+      typedCount: 1,
+      lastVisitAt: 2,
+    })
+    const limited = await history.suggestionCandidates({ prefixes: ['git'], term: null, limit: 1 })
+    expect(limited).toHaveLength(1)
+  })
+
+  it('finds a word in the URL or title among recent pages, deduplicated', async () => {
+    const { history } = setup()
+    await seed(history, [
+      ['https://a.example/rust', 'Something', 1],
+      ['https://b.example/', 'The Rust Book', 2],
+      ['https://rust.example/', 'Rust', 3],
+      ['https://c.example/', 'Other', 4],
+    ])
+    const found = await history.suggestionCandidates({
+      prefixes: ['rust'],
+      term: 'rust',
+      limit: 10,
+    })
+    expect(found.map((page) => page.url).sort()).toEqual([
+      'https://a.example/rust',
+      'https://b.example/',
+      'https://rust.example/',
+    ])
+  })
+
+  it('looks for words only among the most recently visited pages', async () => {
+    const { db, history } = setup()
+    const insert = db.prepare(
+      `INSERT INTO history_urls (url, title, visit_count, last_visit_at, match_key)
+       VALUES (?, ?, 1, ?, ?)`,
+    )
+    const old = 'https://old.example/needle'
+    insert.run(old, '', 0, urlMatchKey(old))
+    for (let n = 1; n <= SUGGESTION_RECENT_WINDOW; n += 1) {
+      const url = `https://new${n}.example/`
+      insert.run(url, '', n, urlMatchKey(url))
+    }
+    const found = await history.suggestionCandidates({ prefixes: [], term: 'needle', limit: 10 })
+    expect(found).toEqual([])
+  })
+
+  it('recounts typed visits when visits are deleted (clearing recent history)', async () => {
+    const { history } = setup()
+    await history.recordVisit('https://a.example/', 'A', 100)
+    await history.recordVisit('https://a.example/', 'A', 10_000, true)
+    await history.recordVisit('https://a.example/', 'A', 10_001, true)
+    await history.deleteSince(5_000)
+    const [page] = await history.suggestionCandidates({ prefixes: ['a.'], term: null, limit: 5 })
+    expect(page).toMatchObject({ visitCount: 1, typedCount: 0, lastVisitAt: 100 })
+  })
+
+  it("moves a visit's typed flag with it when the visit is replaced", async () => {
+    const { history } = setup()
+    const typed = await history.recordVisit('https://a.example/', 'A', 1, true)
+    await history.replaceVisit(typed, 'https://a.example/next', '', 2)
+    const link = await history.recordVisit('https://b.example/', 'B', 3)
+    await history.replaceVisit(link, 'https://b.example/typed', '', 4, true)
+    const found = await history.suggestionCandidates({
+      prefixes: ['a.', 'b.'],
+      term: null,
+      limit: 5,
+    })
+    expect(Object.fromEntries(found.map((page) => [page.url, page.typedCount]))).toEqual({
+      'https://a.example/next': 1,
+      'https://b.example/typed': 1,
+    })
+  })
+
+  it('deletes a page with all its visits', async () => {
+    const { db, history } = setup()
+    await seed(history, [
+      ['https://a.example/', 'A', 1],
+      ['https://a.example/', 'A', 2],
+      ['https://b.example/', 'B', 3],
+    ])
+    await expect(history.deleteUrl('https://a.example/')).resolves.toEqual(['https://a.example/'])
+    await expect(history.deleteUrl('https://a.example/')).resolves.toEqual([])
+    expect(db.prepare('SELECT COUNT(*) AS n FROM history_visits').get()).toEqual({ n: 1 })
+    expect(urls(await history.query({ limit: 10 }))).toEqual(['https://b.example/'])
+  })
+
+  it('seeks the match key and recent-visit indexes', () => {
+    const { db } = setup()
+    const plan = (sql: string) =>
+      (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+        .map((row) => row.detail)
+        .join('\n')
+    expect(
+      plan(
+        `SELECT url FROM history_urls WHERE match_key >= 'a' AND match_key < 'b'
+         ORDER BY typed_count DESC, visit_count DESC, last_visit_at DESC LIMIT 40`,
+      ),
+    ).toMatch(
+      /SEARCH history_urls USING INDEX history_urls_match_key \(match_key>\? AND match_key<\?\)/,
+    )
+    expect(
+      plan(
+        `SELECT url FROM (SELECT url, title, match_key FROM history_urls
+         ORDER BY last_visit_at DESC LIMIT 5000) WHERE instr(match_key, 'a') > 0 LIMIT 40`,
+      ),
+    ).toContain('history_urls_last_visit_at')
+  })
+
+  /** Per keystroke lookup on the main thread (AGENTS.md: never block it). */
+  const BUDGET_MS = 50
+
+  it('answers within a time budget with 50,000 pages in history', async () => {
+    const { db, history } = setup()
+    const insert = db.prepare(
+      `INSERT INTO history_urls (url, title, visit_count, last_visit_at, typed_count, match_key)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    db.exec('BEGIN')
+    for (let n = 0; n < 50_000; n += 1) {
+      // A third of history on one site, so a one-letter prefix spans a large range.
+      const url =
+        n % 3 === 0
+          ? `https://example.com/articles/${n}?ref=feed`
+          : `https://site${n % 2_000}.example/page/${n}`
+      insert.run(
+        url,
+        `Page ${n} about topic${n % 50}`,
+        1 + (n % 7),
+        n,
+        n % 11 === 0 ? 1 : 0,
+        urlMatchKey(url),
+      )
+    }
+    db.exec('COMMIT')
+
+    const queries = [
+      { prefixes: ['e'], term: 'e' },
+      { prefixes: ['ex'], term: 'ex' },
+      { prefixes: ['example.com/articles/4'], term: 'example.com/articles/4' },
+      { prefixes: ['s'], term: 's' },
+      { prefixes: ['site19'], term: 'site19' },
+      { prefixes: ['zzz'], term: 'zzz' },
+      { prefixes: [], term: 'topic42' },
+      { prefixes: [], term: 'nothing-matches-this' },
+    ]
+    const timings: string[] = []
+    let slowest = 0
+    for (const query of queries) {
+      const started = performance.now()
+      const found = await history.suggestionCandidates({ ...query, limit: 40 })
+      const elapsed = performance.now() - started
+      expect(found.length).toBeLessThanOrEqual(80)
+      timings.push(`${query.prefixes[0] ?? query.term}: ${elapsed.toFixed(1)} ms`)
+      slowest = Math.max(slowest, elapsed)
+    }
+    // Generous for loaded machines; on an M-series Mac the slowest lookup takes ~5 ms.
+    expect(slowest, timings.join(', ')).toBeLessThan(BUDGET_MS)
   })
 })

@@ -1,0 +1,15 @@
+@import '../ui/styles/theme.css';
+
+/* The overlay view is transparent: only the rounded list is painted. */
+@layer base {
+  html,
+  body {
+    background: transparent;
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    font-size: 13px;
+    user-select: none;
+    cursor: default;
+  }
+}

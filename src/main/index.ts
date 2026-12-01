@@ -39,6 +39,7 @@ import { registerShortcutHandlers } from './ipc/handlers/shortcuts'
 import { registerSidebarHandlers } from './ipc/handlers/sidebar'
 import { registerTabHandlers } from './ipc/handlers/tabs'
 import { registerFindHandlers } from './ipc/handlers/find'
+import { registerSuggestionHandlers } from './ipc/handlers/suggestions'
 import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
 import { installSettingsEvents } from './ipc/settings-events'
@@ -58,6 +59,8 @@ import { createSessionService } from './services/session'
 import { createWallpaperStore } from './services/wallpaper'
 import { DatabaseTooNewError } from './storage/migrate'
 import { openProfileStorage, type ProfileStorage } from './storage/profile'
+import { createSuggestionProvider } from './suggestions/suggestion-provider'
+import type { SuggestionSession } from './suggestions/suggestion-session'
 import { createClosedTabStack } from './tabs/closed-tabs'
 import { createFaviconLoader } from './tabs/favicon-loader'
 import { tabForContents, tabManagerForContents, type TabManager } from './tabs/tab-manager'
@@ -210,6 +213,18 @@ function start(): void {
       onShutdown('session:history', stopForgettingTabs)
 
       registerHistoryHandlers(router, history)
+      // Address-bar suggestions (D2): local sources only, one session per window.
+      const suggestionSessions = new Map<number, SuggestionSession>()
+      const suggestionProvider = createSuggestionProvider({
+        history,
+        bookmarks: storage.bookmarks,
+        engine: searchEngine,
+      })
+      registerSuggestionHandlers(router, {
+        byBrowserUi: (id) => suggestionSessions.get(id),
+        byOverlay: (id) =>
+          [...suggestionSessions.values()].find((session) => session.overlayContentsId === id),
+      })
       registerBookmarkHandlers(router, storage.bookmarks, (uiId, tabId) =>
         tabManagers.get(uiId)?.pageOf(tabId),
       )
@@ -363,6 +378,9 @@ function start(): void {
           askWhereToSave: () => storage.settings.get('downloads.askWhereToSave'),
           tabMenus,
           canReopenClosedTab: () => closedTabs.size > 0,
+          suggestionProvider,
+          deleteHistoryUrl: (url) => history.deleteUrl(url),
+          suggestionSessions,
           ...(content !== undefined && { content }),
           onTabsChanged: () => {
             sessions.schedule()

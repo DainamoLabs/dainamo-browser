@@ -22,6 +22,7 @@ import {
   type HistoryRemoval,
   type SessionTab,
 } from './session-entries'
+import { TypedNavigation } from './typed-navigation'
 import { VisitTracker, type CommitKind } from './visit-tracker'
 import { nextZoomFactor, zoomPercentOf } from './zoom'
 
@@ -120,6 +121,8 @@ export class Tab {
    * navigation, and when the load fails or is stopped.
    */
   private restoringUrl: string | null = null
+  /** Whether the committing document came from the address bar (typed history visits). */
+  private readonly typedNavigation = new TypedNavigation()
   /** Automatic downloads this tab may still start (D-028). */
   readonly downloadBudget = new DownloadBudget()
   /** Find in page: the state behind `state.find`. */
@@ -187,10 +190,14 @@ export class Tab {
     return { id: this.id, ...this.state, isBookmarked }
   }
 
-  /** Browser-initiated navigation. Callers validate the URL (isOpenableUrl). */
-  load(url: string): void {
+  /**
+   * Browser-initiated navigation. Callers validate the URL (isOpenableUrl). `typed`: the
+   * user typed or picked it in the address bar, so its history visit counts as typed.
+   */
+  load(url: string, typed = false): void {
     this.requestedUrl = url
     this.restoringUrl = null
+    this.typedNavigation.loaded(url, typed)
     // The user typed or picked this URL: a download it leads to is the user's.
     this.downloadBudget.userNavigated()
     this.setBackgroundFor(url)
@@ -499,7 +506,9 @@ export class Tab {
       if (isUserAction(input.type)) this.downloadBudget.userActed()
     })
     contents.on('did-start-navigation', (details) => {
-      if (!details.isMainFrame || details.isSameDocument) return
+      if (!details.isMainFrame) return
+      this.typedNavigation.started(details.url, details.isSameDocument)
+      if (details.isSameDocument) return
       // Another navigation (typed URL, Back, a link) replaces the restored entry's load.
       if (this.restoringUrl !== null && details.url !== this.restoringUrl) {
         this.restoringUrl = null
@@ -524,12 +533,14 @@ export class Tab {
       // already has its title, and send no title update if it does not change.
       this.pageTitle = committedTitle(this.contents.getTitle(), url).slice(0, MAX_TITLE_LENGTH)
       const kind = this.commitKind(false)
+      // Redirects keep it: the page the typed address ended up at is the typed visit.
+      const typed = this.typedNavigation.committed()
       if (this.restoringUrl !== null) {
         // The page was visited in an earlier session; later title updates are not recorded.
         this.restoringUrl = null
         this.visits?.reset()
       } else {
-        this.visits?.commit(url, kind, this.pageTitle)
+        this.visits?.commit(url, kind, this.pageTitle, typed)
       }
       // A new document: its icon and title are unknown until the page reports them.
       this.faviconRequest += 1
@@ -546,6 +557,7 @@ export class Tab {
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (!isMainFrame) return
+      this.typedNavigation.inPage()
       this.visits?.commit(url, this.commitKind(true), this.pageTitle)
       this.update(this.navigationState())
     })
@@ -572,6 +584,7 @@ export class Tab {
         if (!isMainFrame) return
         // A restore that failed or was stopped is over; what loads next is a new visit.
         this.restoringUrl = null
+        this.typedNavigation.failed()
         if (errorCode === ERR_ABORTED) return
         // The error document replaces the page: its title must not land on that page's row.
         this.pageTitle = ''

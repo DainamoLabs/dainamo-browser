@@ -19,8 +19,10 @@ Related docs:
 Gaps a user hits in the first day of normal browsing. Each one is roughly milestone-sized
 or smaller.
 
-- **Address-bar suggestions.** There is no autocomplete from history, bookmarks or open
-  tabs. Users must type full URLs or search.
+- **Remote search suggestions (deliberately absent).** The address bar suggests only from
+  history, bookmarks and open tabs (D2), and sends nothing while typing (D-044). Query
+  completions from the search engine could return only as an explicit, off-by-default
+  opt-in per engine.
 - **Spell check on Windows and Linux.** Off on every session (D-038): Chromium would
   download Hunspell dictionaries from a Google CDN. It needs bundled dictionaries or a
   consented download. That no download starts today is **unverified** (never run there).

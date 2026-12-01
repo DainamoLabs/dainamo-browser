@@ -5,13 +5,14 @@ is a foundational constraint. These invariants apply to every change.
 
 ## Trust zones
 
-| Zone                                       | Trust                    | Can reach                                                     |
-| ------------------------------------------ | ------------------------ | ------------------------------------------------------------- |
-| Main process                               | trusted                  | everything                                                    |
-| Browser UI (`renderer/chrome`)             | trusted, still sandboxed | `chrome` IPC surface only                                     |
-| Internal pages (`dainamo://<host>`)        | trusted, sandboxed       | the IPC channels allowed for that host                        |
-| Web content (all other origins)            | **untrusted**            | nothing. No preload API, no IPC                               |
-| AI model output / page text seen by agents | **untrusted data**       | nothing directly. Only via permission-checked tools (Phase 4) |
+| Zone                                        | Trust                    | Can reach                                                     |
+| ------------------------------------------- | ------------------------ | ------------------------------------------------------------- |
+| Main process                                | trusted                  | everything                                                    |
+| Browser UI (`renderer/chrome`)              | trusted, still sandboxed | `chrome` IPC surface only                                     |
+| Suggestion overlay (`renderer/suggestions`) | trusted, sandboxed       | two `suggestions` channels: read its rows, report a click     |
+| Internal pages (`dainamo://<host>`)         | trusted, sandboxed       | the IPC channels allowed for that host                        |
+| Web content (all other origins)             | **untrusted**            | nothing. No preload API, no IPC                               |
+| AI model output / page text seen by agents  | **untrusted data**       | nothing directly. Only via permission-checked tools (Phase 4) |
 
 ## Invariants
 
@@ -369,6 +370,45 @@ It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websock
 - "Add to Dictionary" (macOS) writes to the profile's custom dictionary and the user's
   system dictionary (Electron; not exercised in tests). "Clear browsing data" does not clear
   them.
+
+### Address-bar suggestions
+
+- The browser UI's channels (`suggestions:query`, `:open`, `:remove`, `:show-overlay`,
+  `:hide-overlay`) are browser UI only. They are zod-bounded: text of at most 1,024
+  characters, row indexes 0–7, anchor coordinates 0–10,000. Rows are named by request id
+  and index, never by URL, and the tab id must belong to the sender's window.
+- **Main re-validates** what a row opens against its own result for that request (the
+  window's 4 newest are kept):
+  - page rows must be http(s) and pass `isOpenableUrl`;
+  - searches use the configured engine's template;
+  - tab rows must name a tab still in the window;
+  - typed text goes through the same classification as Enter.
+
+  Rows are never taken from the renderer: an unknown request id or index is refused.
+
+- **The overlay** (D-040) is a separate `WebContentsView` with `secureWebPreferences()` in
+  the default session, registered with the `suggestions` role. Its surface is granted only
+  to that role on the browser UI's origin, and allows exactly two channels: reading its
+  rows and reporting `{ requestId, index, action }` for a click. Main relays a click only
+  for a row it is showing, and the overlay cannot navigate. Navigation away from its page
+  is blocked like the browser UI's.
+- Web content and internal pages get nothing new. The e2e tests check that the channels are
+  `[forbidden]` from a web page with the chrome or suggestions preload and from an
+  unregistered view on `dainamo://ui/suggestions`, and that the internal bridge has no
+  suggestions API. Mutation checks on the stale-answer guard and the URL re-validation
+  failed the unit tests.
+- **Inline completion never turns a typed host into another one** (D-042): the exact host
+  wins, a dotted name is never extended by more labels, a host is never completed past
+  another known host, IP addresses are not completed within the address, and only typed or
+  bookmarked hosts are completed (pages cannot earn it with link visits). A lookalike
+  (`paypal.com.evil.io` when the user types `paypal.com`) is listed below what was typed,
+  never preselected. Unit and e2e tests; removing the rules fails both.
+- **Clearing history clears typed visits:** the typed flag is stored per visit and
+  `typed_count` is recounted from the visits, so "clear the last hour" also removes the
+  boost and the completions those visits gave.
+- **Privacy:** nothing is sent over the network while typing (no remote suggestions,
+  D-044). Removing a row deletes the page from history like the history page does.
+- Row text (titles, URLs) is rendered as text only, with matches in `<strong>` elements.
 
 ### Untrusted strings
 

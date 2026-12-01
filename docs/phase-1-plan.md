@@ -945,9 +945,117 @@ can be used by the page's own download of the same URL (D-039). The tab menu ope
 pointer even from the keyboard. Not built: media items, Save Link As, Look Up/Services,
 Cmd+E (use selection for find), Windows/Linux spell check.
 
+### D2 — Address-bar suggestions
+
+- Local sources only, with no network while typing (D-044):
+  - history, ranked by frecency (visits, recency, typed visits), with host and prefix
+    matches above mid-string and title-word matches;
+  - bookmarks;
+  - the window's open tabs ("Switch to tab" activates the existing tab);
+  - a "what you typed" row, always present (`classifyInput`/`addressHint`).
+
+  Rows are deduplicated by URL, at most 8; input is zod-bounded (D-041).
+
+- Pure, unit-tested ranking. Queries are indexed and bounded: migration 007 adds a typed
+  flag per visit, `typed_count` (recounted from the visits) and `match_key`, plus three
+  indexes. Stale answers are dropped by request id in the UI; main keeps the 4 newest
+  results so the one the UI acts on still resolves.
+- Inline completion to a host root, only when typing forward with the caret at the end, not
+  composing, and on a host typed before or bookmarked. It never extends a host the user
+  typed into another one (lookalikes, IP addresses). Enter accepts the completion. Esc
+  removes it first and then restores the URL (D-042).
+- A dropdown in an overlay `WebContentsView` above the tab, attached only while open
+  (D-040). It supports Up/Down, Enter, Esc, Shift+Delete or the x button to remove history
+  rows (through `HistoryService.deleteUrl`, D-029), hover and click. Tab keeps its normal
+  behavior. Rows have Lucide icons, text-only content and emphasised matches (D-043).
+- Navigation goes through main: rows are resolved by request id and index against the
+  window's kept results and re-validated with the navigation policy, and the tab must
+  belong to the sender's window. Web content and internal pages get nothing new.
+
+**Status: done (2026-11-30).** Verified results on macOS arm64:
+
+- `npm run check` passes: 1,251 unit tests in 105 files. New tests cover:
+  - matching and ranking: prefix vs substring, scheme and `www.` stripping, punycode/IDN,
+    frecency order, dedupe, the typed and search rows;
+  - the inline rules, including lookalike hosts (`paypal.com` vs `paypal.com.evil.io`),
+    dotted names, IP addresses and link-visit confidence, and the stale-request sequence;
+  - the address bar's answer handling with a faked bridge (stale answers, a caret moved
+    before the answer);
+  - the 007 backfill against `urlMatchKey`;
+  - the repository's candidate queries, typed counts recounted after deleting visits and
+    moved with replaced visits, typed over-budget commits, the typed flag of a tab's
+    navigation (same-document loads end it), and `deleteUrl`, with index query plans
+    and a 50,000-page time budget (each lookup under 50 ms; about 5 ms measured);
+  - bookmark search through the `created_at` index;
+  - the session's id resolution against its 4 newest results (Down, then Enter, while a
+    newer answer arrived) and re-validation;
+  - credentials never in a tab row;
+  - IPC valid/invalid/forbidden for both surfaces, the surface resolver, the
+    `/suggestions` route and the overlay geometry.
+- `npm run test:e2e` passes: 122 tests, 10 of them new in `suggestions.spec.ts`. They
+  check against the fixture server:
+  - visited pages listed in the overlay's DOM, with the overlay as the topmost view over
+    the tab and detached when closed;
+  - inline completion when typing forward but not after Backspace, and Enter opening the
+    host root;
+  - no completion of `paypal.com` or `paypal` to a seeded, more visited and typed
+    `paypal.com.evil.io` (listed, never preselected);
+  - Up/Down showing rows in the bar, and Enter opening the highlighted one;
+  - Esc restoring first the typed text, then the URL;
+  - a never-visited bookmark;
+  - "Switch to tab" with no new request to the fixture server;
+  - Shift+Delete and x-button removal, checked in the database after quitting;
+  - the search row using a custom engine template;
+  - the new channels `[forbidden]` from web content and unregistered views.
+
+  The bridge-key list in `security.spec` was updated, and the e2e `browserUi()` helper now
+  matches `dainamo://ui/` exactly.
+
+- Mutation checks, all restored and checked with `shasum`/`git diff`:
+  - skipping the http(s) re-check on `open` fails the re-validation test;
+  - removing the address bar's `isLatest` guard fails both renderer stale-answer tests;
+  - after an independent review (below): removing the exact-host rule fails the lookalike
+    unit test; removing all three lookalike rules fails it and the lookalike e2e test;
+    keeping only main's newest result fails 2 session tests; not recounting `typed_count`
+    from the visits fails 2 repository tests.
+
+  Apart from the lookalike rules, no e2e test catches these.
+
+- An independent review found: inline completion of a typed host into a longer lookalike
+  (and within IP addresses), with link visits counting as confidence; Down or Shift+Delete
+  then Enter failing with the address error while a newer answer arrived; typed counts
+  surviving "clear recent history" and visit replacement; a typed same-document load
+  marking a later page load as typed; a crashed overlay never closed; credentials in a tab
+  row's fill; a missing bookmark `created_at` index; a completion applied after the caret
+  moved; the overlay not re-raised over a replaced tab view. All fixed with tests.
+
+Limitations:
+
+- **Windows and Linux were never run**: the overlay's transparency, rounded corners,
+  stacking and focus hand-back there are unverified.
+- Playwright's clicks do not move the focus between views. The tests only approximate a
+  real mouse click in the overlay (`webContents.focus()` plus native input events). The
+  rule that a click bouncing the focus keeps the dropdown open rests on reasoning, so check
+  it by hand.
+- SQLite's ASCII `lower()` misses uppercase non-ASCII title words.
+- A partly typed IDN label does not prefix-match its punycode host.
+- Mid-string matches only cover the 5,000 most recent pages and bookmarks.
+- A dotted name is never extended inline (`mail.google` does not complete to
+  `mail.google.com/`), and IP addresses complete only their port.
+- Visits recorded before 007 count as not typed, so nothing completes inline until a host
+  is typed again or bookmarked. The 007 backfill rewrites every history page once at the
+  first start (about 0.1 s for 100,000 pages, measured in memory).
+- A same-document navigation started by the old page while a typed load is pending
+  (pushState) ends the typed flag, so that load is not counted as typed.
+- The re-raise of the overlay over a replaced (crashed) tab view and the overlay's crash
+  recovery were not exercised by tests.
+- Favicons appear only on tab rows that already have a `data:` icon.
+- There is no middle-click or modifier-click disposition, no Tab navigation through rows,
+  and no remote suggestions.
+- Screenshots are of the UI and overlay views separately, not a composite.
+
 ## Out of scope for Phase 1 (tracked)
 
-- Address-bar suggestions.
 - Bookmark folders UI and bookmark import.
 - Multiple windows. The architecture supports them; the UI only opens one.
 - Tab discarding under memory pressure.

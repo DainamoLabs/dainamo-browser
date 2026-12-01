@@ -19,7 +19,7 @@ export interface HardeningOptions {
  * App-wide protections (docs/security.md, "Renderer configuration" and "Navigation"):
  * - no <webview> tags;
  * - window.open / target=_blank denied (M2 turns allowed ones into tabs);
- * - the browser UI can never navigate away from itself;
+ * - the browser UI (and its suggestion overlay) can never navigate away from itself;
  * - other contents follow the shared navigation and redirect policy, failing closed;
  * - TLS client certificates are never sent automatically.
  */
@@ -76,9 +76,9 @@ function guardNavigation(
   { roleOf, log, onExternalNavigation }: HardeningOptions,
 ): void {
   const role = roleOf(contents.id)
-  if (role === 'browser-ui') {
+  if (role === 'browser-ui' || role === 'suggestions') {
     details.preventDefault()
-    log.warn('blocked browser UI navigation', { url: urlForLog(details.url) })
+    log.warn('blocked browser UI navigation', { url: urlForLog(details.url), role })
     return
   }
   if (role === undefined && contents.getURL().startsWith('devtools://')) return

@@ -9,7 +9,7 @@ const failures: string[] = []
 // 1. Sandboxed preloads must be single, self-contained CommonJS files.
 const preloadDir = join(out, 'preload')
 const preloads = (await readdir(preloadDir)).filter((f) => !f.endsWith('.map'))
-for (const expected of ['chrome.cjs', 'internal.cjs']) {
+for (const expected of ['chrome.cjs', 'internal.cjs', 'suggestions.cjs']) {
   if (!preloads.includes(expected)) failures.push(`missing preload ${expected}`)
 }
 for (const file of preloads) {
@@ -36,7 +36,7 @@ for (const file of preloads.filter((f) => f.endsWith('.cjs'))) {
 }
 
 // 3. Pages are served from dainamo://<host>/<route>, so asset URLs must be absolute.
-for (const page of ['chrome', 'internal']) {
+for (const page of ['chrome', 'internal', 'suggestions']) {
   const html = await readFile(join(out, 'renderer', page, 'index.html'), 'utf8')
   const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1] ?? '')
   const relative = refs.filter((ref) => !ref.startsWith('/assets/'))

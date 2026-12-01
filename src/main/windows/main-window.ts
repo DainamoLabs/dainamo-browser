@@ -15,7 +15,7 @@ import {
 import { windowStateOf } from '../ipc/handlers/window'
 import type { IpcRouter } from '../ipc/router'
 import { createLogger, type Logger } from '../logging'
-import { BROWSER_UI_URL } from '../protocols/internal-routes'
+import { BROWSER_UI_URL, SUGGESTIONS_URL } from '../protocols/internal-routes'
 import { secureWebPreferences } from '../security/web-preferences'
 import { externalApps } from '../navigation/external-apps'
 import type { TabId } from '@shared/ipc/contract'
@@ -23,6 +23,9 @@ import type { SearchEngine } from '@shared/search-engines'
 import type { BookmarkService } from '../services/bookmarks'
 import type { VisitRecorder } from '../services/history'
 import { sessionSignature } from '../services/session'
+import { createSuggestionOverlay } from '../suggestions/suggestion-overlay'
+import type { SuggestionProvider } from '../suggestions/suggestion-provider'
+import { SuggestionSession } from '../suggestions/suggestion-session'
 import type { FaviconLoader } from '../tabs/favicon-loader'
 import { TabManager, tabForContents, type ClosedTab } from '../tabs/tab-manager'
 
@@ -77,6 +80,11 @@ export interface MainWindowDeps {
   readonly tabMenus: Map<number, (tabId: TabId) => void>
   /** Whether "reopen closed tab" has a tab to reopen. */
   readonly canReopenClosedTab: () => boolean
+  /** Address-bar suggestions (D2): where they come from, and removing a history row's page. */
+  readonly suggestionProvider: SuggestionProvider
+  readonly deleteHistoryUrl: (url: string) => Promise<boolean>
+  /** Each window's suggestion session by browser UI webContents id (added, removed on close). */
+  readonly suggestionSessions: Map<number, SuggestionSession>
   /** What the window opens with; a new-tab page by default. */
   readonly content?: WindowContent
   /** The tabs changed (opened, closed, moved, activated, navigated): the session saves. */
@@ -102,6 +110,9 @@ export function createMainWindow({
   askWhereToSave,
   tabMenus,
   canReopenClosedTab,
+  suggestionProvider,
+  deleteHistoryUrl,
+  suggestionSessions,
   content,
   onTabsChanged,
   onClosing,
@@ -141,6 +152,15 @@ export function createMainWindow({
   })
   /** The session-relevant state last reported, so other updates schedule no save. */
   let savedSignature = ''
+  /** Set once the tab manager exists; tab callbacks only run after that. */
+  let suggestions: SuggestionSession | null = null
+  let publishedActiveId: TabId | null = null
+  /** Set once the overlay exists: keeps the open dropdown above a tab view attached later. */
+  let raiseSuggestions = (): void => undefined
+  /** The page got the focus: the address-bar dropdown closes, as when clicking a page. */
+  const dismissSuggestions = () => {
+    suggestions?.dismiss()
+  }
   const tabs = new TabManager({
     window: win,
     registry,
@@ -159,6 +179,11 @@ export function createMainWindow({
     publish: (snapshot) => {
       if (!win.isDestroyed()) {
         router.emit(win.webContents, { kind: 'chrome' }, 'tabs:state-changed', snapshot)
+      }
+      // Another tab became active: the dropdown belonged to the previous one.
+      if (snapshot.activeTabId !== publishedActiveId) {
+        publishedActiveId = snapshot.activeTabId
+        dismissSuggestions()
       }
       const signature = sessionSignature(snapshot)
       if (signature === savedSignature) return
@@ -189,10 +214,16 @@ export function createMainWindow({
         allowInspect: !app.isPackaged,
         log: contextMenuLog,
       })
+      contents.on('focus', dismissSuggestions)
       return () => {
+        if (!contents.isDestroyed()) contents.off('focus', dismissSuggestions)
         detachContextMenu()
         detachShortcuts()
       }
+    },
+    // E.g. a crashed tab's view replaced while the dropdown is open.
+    onViewAttached: () => {
+      raiseSuggestions()
     },
     onEmpty: () => {
       // Closing the last tab closes the window, as in other desktop browsers.
@@ -200,6 +231,45 @@ export function createMainWindow({
     },
   })
   tabManagers.set(uiContentsId, tabs)
+  const suggestionOverlay = createSuggestionOverlay({
+    window: win,
+    registry,
+    router,
+    url:
+      devServerOrigin !== undefined ? `${devServerOrigin}/suggestions/index.html` : SUGGESTIONS_URL,
+    log: createLogger('suggestions'),
+  })
+  const suggestionSession = new SuggestionSession({
+    provider: suggestionProvider,
+    tabs,
+    history: { deleteUrl: deleteHistoryUrl },
+    engine: searchEngine,
+    overlay: suggestionOverlay,
+    onPointer: (pointer) => {
+      router.emit(win.webContents, { kind: 'chrome' }, 'suggestions:pointer', pointer)
+    },
+    onDismissed: () => {
+      router.emit(win.webContents, { kind: 'chrome' }, 'suggestions:dismissed', {})
+    },
+    log: createLogger('suggestions'),
+  })
+  suggestions = suggestionSession
+  raiseSuggestions = () => {
+    suggestionOverlay.raise()
+  }
+  suggestionSessions.set(uiContentsId, suggestionSession)
+  // The dropdown sits at fixed coordinates under the address bar: it closes when the window
+  // changes size or loses the focus (main decides, since the browser UI cannot tell a click
+  // in the overlay from one in another app).
+  win.on('blur', dismissSuggestions)
+  win.on('resize', dismissSuggestions)
+  win.on('enter-full-screen', dismissSuggestions)
+  win.on('leave-full-screen', dismissSuggestions)
+  // A reloaded browser UI numbers its requests from 1 again.
+  const resetSuggestions = () => {
+    suggestionSession.reset()
+  }
+  win.webContents.on('did-navigate', resetSuggestions)
   tabMenus.set(uiContentsId, (tabId) => {
     showTabContextMenu(tabId, {
       window: win,
@@ -223,6 +293,13 @@ export function createMainWindow({
     onClosing?.(others.length === 0)
   })
   win.once('closed', () => {
+    win.off('blur', dismissSuggestions)
+    win.off('resize', dismissSuggestions)
+    win.off('enter-full-screen', dismissSuggestions)
+    win.off('leave-full-screen', dismissSuggestions)
+    suggestionSession.dispose()
+    suggestionOverlay.dispose()
+    suggestionSessions.delete(uiContentsId)
     detachUiShortcuts()
     detachUiContextMenu()
     stopWatchingBookmarks()

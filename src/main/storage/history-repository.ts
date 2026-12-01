@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
+import { urlMatchKey } from '@shared/suggestions/match'
 import { settled, transaction } from './transaction'
 
 /** One visit, with its page's current title. */
@@ -38,6 +39,31 @@ export interface HistoryRun {
 /** Longest stored title; longer ones are cut. */
 export const MAX_HISTORY_TITLE_LENGTH = 1024
 
+/** A page that may be suggested in the address bar, with what ranks it. */
+export interface HistorySuggestionCandidate {
+  readonly url: string
+  readonly title: string
+  readonly visitCount: number
+  readonly typedCount: number
+  readonly lastVisitAt: number
+}
+
+/** What the address bar's suggestions look up (see `suggestionCandidates`). */
+export interface HistorySuggestionQuery {
+  /** Starts of `match_key` (URL lowercased, no scheme, no `www.`); at most a few. */
+  readonly prefixes: readonly string[]
+  /** One lowercased word every candidate of the recent-pages search contains. */
+  readonly term: string | null
+  /** Most rows per lookup. */
+  readonly limit: number
+}
+
+/**
+ * The most recently visited pages the word search looks through. It bounds the scan on the
+ * main thread whatever the size of history (docs/architecture.md, "Address-bar suggestions").
+ */
+export const SUGGESTION_RECENT_WINDOW = 5_000
+
 /**
  * Browsing history: pages (`history_urls`) and their visits (`history_visits`). Callers pass
  * normalised page URLs (`historyUrlOf`); the repository stores what it is given. Deleting
@@ -47,18 +73,23 @@ export const MAX_HISTORY_TITLE_LENGTH = 1024
  * Promise-based although node:sqlite is synchronous (docs/architecture.md, "Storage").
  */
 export interface HistoryRepository {
-  /** Records a visit and resolves to its id. An empty title keeps the page's known title. */
-  recordVisit(url: string, title: string, visitedAt: number): Promise<number>
+  /**
+   * Records a visit and resolves to its id. An empty title keeps the page's known title.
+   * `typed`: the visit came from the address bar (it counts in `typed_count`).
+   */
+  recordVisit(url: string, title: string, visitedAt: number, typed?: boolean): Promise<number>
   /**
    * Turns an existing visit into a visit to `url` at `visitedAt` (a page that keeps changing
-   * its URL leaves one visit, not one per change). Resolves to null if the visit is gone;
-   * otherwise to the URLs of pages left without visits.
+   * its URL leaves one visit, not one per change). The visit keeps its typed flag, and
+   * becomes typed with `typed`. Resolves to null if the visit is gone; otherwise to the URLs
+   * of pages left without visits.
    */
   replaceVisit(
     visitId: number,
     url: string,
     title: string,
     visitedAt: number,
+    typed?: boolean,
   ): Promise<{ readonly removed: string[] } | null>
   /** Sets a recorded page's title; no-op for pages not in history. */
   setTitle(url: string, title: string): Promise<void>
@@ -66,6 +97,15 @@ export interface HistoryRepository {
   hasUrl(url: string): Promise<boolean>
   /** Visits, newest first. */
   query(query: HistoryQuery): Promise<HistoryEntry[]>
+  /**
+   * Pages for address-bar suggestions: those whose match key starts with one of the
+   * prefixes (an index range seek, most typed and visited first), and, among the
+   * SUGGESTION_RECENT_WINDOW most recently visited pages, those whose URL or title contains
+   * the term. Deduplicated; the caller ranks them.
+   */
+  suggestionCandidates(query: HistorySuggestionQuery): Promise<HistorySuggestionCandidate[]>
+  /** Deletes a page and all its visits. Resolves to [url] if it was in history, else []. */
+  deleteUrl(url: string): Promise<string[]>
   /** Deletes visits by id. Resolves to the URLs of pages left with no visits (now removed). */
   deleteVisits(visitIds: readonly number[]): Promise<string[]>
   /** Deletes a run of visits (see HistoryRun), however long. Resolves as deleteVisits. */
@@ -93,17 +133,22 @@ export function escapeLike(text: string): string {
 
 export function createHistoryRepository(db: DatabaseSync): HistoryRepository {
   const upsertUrl = db.prepare(
-    `INSERT INTO history_urls (url, title, visit_count, last_visit_at) VALUES (?, ?, 1, ?)
+    `INSERT INTO history_urls (url, title, visit_count, last_visit_at, typed_count, match_key)
+     VALUES (?, ?, 1, ?, ?, ?)
      ON CONFLICT (url) DO UPDATE SET
        title = CASE WHEN excluded.title = '' THEN title ELSE excluded.title END,
        visit_count = visit_count + 1,
-       last_visit_at = max(last_visit_at, excluded.last_visit_at)
+       last_visit_at = max(last_visit_at, excluded.last_visit_at),
+       typed_count = typed_count + excluded.typed_count
      RETURNING id`,
   )
   const insertVisit = db.prepare(
-    'INSERT INTO history_visits (url_id, visited_at) VALUES (?, ?) RETURNING id',
+    'INSERT INTO history_visits (url_id, visited_at, typed) VALUES (?, ?, ?) RETURNING id',
   )
-  const moveVisit = db.prepare('UPDATE history_visits SET url_id = ?, visited_at = ? WHERE id = ?')
+  // A moved visit keeps its typed flag (a typed page that changes its URL), or becomes typed.
+  const moveVisit = db.prepare(
+    'UPDATE history_visits SET url_id = ?, visited_at = ?, typed = max(typed, ?) WHERE id = ?',
+  )
   const updateTitle = db.prepare('UPDATE history_urls SET title = ? WHERE url = ?')
   const urlExists = db.prepare('SELECT 1 FROM history_urls WHERE url = ?')
 
@@ -147,9 +192,28 @@ export function createHistoryRepository(db: DatabaseSync): HistoryRepository {
   const recount = db.prepare(
     `UPDATE history_urls SET
        visit_count = (SELECT COUNT(*) FROM history_visits WHERE url_id = ?),
-       last_visit_at = (SELECT MAX(visited_at) FROM history_visits WHERE url_id = ?)
+       last_visit_at = (SELECT MAX(visited_at) FROM history_visits WHERE url_id = ?),
+       typed_count = (SELECT COUNT(*) FROM history_visits WHERE url_id = ? AND typed = 1)
      WHERE id = ?`,
   )
+  const candidateColumns = 'url, title, visit_count, typed_count, last_visit_at'
+  // `match_key >= ? AND match_key < ?` is a range on the match_key index (a LIKE prefix
+  // would need case_sensitive_like). Keys are ASCII (URLs are stored encoded), so every key
+  // starting with the prefix sorts below prefix + U+FFFF.
+  const byPrefix = db.prepare(
+    `SELECT ${candidateColumns} FROM history_urls
+     WHERE match_key >= ? AND match_key < ?
+     ORDER BY typed_count DESC, visit_count DESC, last_visit_at DESC LIMIT ?`,
+  )
+  // The newest pages through the last_visit_at index, then a filter on those only.
+  const byTerm = db.prepare(
+    `SELECT ${candidateColumns} FROM (
+       SELECT ${candidateColumns}, match_key FROM history_urls
+       ORDER BY last_visit_at DESC LIMIT ?
+     ) WHERE instr(match_key, ?) > 0 OR instr(lower(title), ?) > 0 LIMIT ?`,
+  )
+  const urlIdOf = db.prepare('SELECT id FROM history_urls WHERE url = ?')
+  const deleteVisitsOfUrl = db.prepare('DELETE FROM history_visits WHERE url_id = ?')
   const deleteAllVisits = db.prepare('DELETE FROM history_visits')
   const deleteAllUrls = db.prepare('DELETE FROM history_urls')
 
@@ -158,7 +222,7 @@ export function createHistoryRepository(db: DatabaseSync): HistoryRepository {
     const removed: string[] = []
     for (const urlId of urlIds) {
       const row = deleteIfUnvisited.get(urlId, urlId) as { url: string } | undefined
-      if (row === undefined) recount.run(urlId, urlId, urlId)
+      if (row === undefined) recount.run(urlId, urlId, urlId, urlId)
       else removed.push(row.url)
     }
     return removed
@@ -190,25 +254,49 @@ export function createHistoryRepository(db: DatabaseSync): HistoryRepository {
       visitedAt: row.visited_at,
     }))
 
-  const upsert = (url: string, title: string, visitedAt: number): number =>
-    (upsertUrl.get(url, title.slice(0, MAX_HISTORY_TITLE_LENGTH), visitedAt) as { id: number }).id
+  const upsert = (url: string, title: string, visitedAt: number, typed = false): number =>
+    (
+      upsertUrl.get(
+        url,
+        title.slice(0, MAX_HISTORY_TITLE_LENGTH),
+        visitedAt,
+        typed ? 1 : 0,
+        urlMatchKey(url),
+      ) as { id: number }
+    ).id
+
+  interface CandidateRow {
+    url: string
+    title: string
+    visit_count: number
+    typed_count: number
+    last_visit_at: number
+  }
+  const candidates = (rows: unknown[]): HistorySuggestionCandidate[] =>
+    (rows as CandidateRow[]).map((row) => ({
+      url: row.url,
+      title: row.title,
+      visitCount: row.visit_count,
+      typedCount: row.typed_count,
+      lastVisitAt: row.last_visit_at,
+    }))
 
   return {
-    recordVisit: (url, title, visitedAt) =>
+    recordVisit: (url, title, visitedAt, typed = false) =>
       settled(() =>
         transaction(db, () => {
-          const urlId = upsert(url, title, visitedAt)
-          return (insertVisit.get(urlId, visitedAt) as { id: number }).id
+          const urlId = upsert(url, title, visitedAt, typed)
+          return (insertVisit.get(urlId, visitedAt, typed ? 1 : 0) as { id: number }).id
         }),
       ),
 
-    replaceVisit: (visitId, url, title, visitedAt) =>
+    replaceVisit: (visitId, url, title, visitedAt, typed = false) =>
       settled(() =>
         transaction(db, () => {
           const previous = visitOf(visitId)
           if (previous === undefined) return null
           const urlId = upsert(url, title, visitedAt)
-          moveVisit.run(urlId, visitedAt, visitId)
+          moveVisit.run(urlId, visitedAt, typed ? 1 : 0, visitId)
           // Recounts both pages; removes the previous one if this was its only visit.
           return { removed: settle(new Set([previous.url_id, urlId])) }
         }),
@@ -234,6 +322,32 @@ export function createHistoryRepository(db: DatabaseSync): HistoryRepository {
           ? run(queries.text, pattern, pattern, limit)
           : run(queries.textAfter, pattern, pattern, ...cursor, limit)
       }),
+
+    suggestionCandidates: ({ prefixes, term, limit }) =>
+      settled(() => {
+        const found = new Map<string, HistorySuggestionCandidate>()
+        const add = (rows: HistorySuggestionCandidate[]) => {
+          for (const row of rows) if (!found.has(row.url)) found.set(row.url, row)
+        }
+        for (const prefix of prefixes) {
+          if (prefix === '') continue
+          add(candidates(byPrefix.all(prefix, `${prefix}\uffff`, limit)))
+        }
+        if (term !== null && term !== '') {
+          add(candidates(byTerm.all(SUGGESTION_RECENT_WINDOW, term, term, limit)))
+        }
+        return [...found.values()]
+      }),
+
+    deleteUrl: (url) =>
+      settled(() =>
+        transaction(db, () => {
+          const row = urlIdOf.get(url) as { id: number } | undefined
+          if (row === undefined) return []
+          deleteVisitsOfUrl.run(row.id)
+          return settle([row.id])
+        }),
+      ),
 
     deleteVisits: (visitIds) => settled(() => transaction(db, () => deleteByIds(visitIds))),
 

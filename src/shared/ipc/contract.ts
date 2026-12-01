@@ -8,6 +8,8 @@ import {
 } from '../permissions'
 import { AI_SIDEBAR_WIDTH, SETTING_KEYS, settingsSchema, type SettingKey } from '../settings/schema'
 import { MAX_SHORTCUT_TITLE_LENGTH, MAX_SHORTCUT_URL_LENGTH, MAX_SHORTCUTS } from '../shortcuts'
+import { MAX_MATCH_RANGES, MAX_SUGGESTION_QUERY_LENGTH } from '../suggestions/match'
+import { MAX_SUGGESTIONS, SUGGESTION_KINDS } from '../suggestions/rank'
 import type { SurfaceAccess } from './surface'
 
 /**
@@ -252,6 +254,51 @@ export const aiSidebarStateSchema = z.object({
 
 /** Where an internal page opens a link: in its own tab, or a new (background) tab. */
 export const openDispositionSchema = z.enum(['current', 'new-tab', 'background-tab'])
+
+const matchRangeSchema = z.tuple([z.number().int().min(0), z.number().int().min(0)]).readonly()
+
+/** One address-bar suggestion as the browser UI and the dropdown show it (text only). */
+export const suggestionRowSchema = z.object({
+  kind: z.enum(SUGGESTION_KINDS),
+  title: z.string().max(MAX_URL_LENGTH),
+  detail: z.string().max(MAX_URL_LENGTH),
+  titleMatches: z.array(matchRangeSchema).max(MAX_MATCH_RANGES).readonly(),
+  detailMatches: z.array(matchRangeSchema).max(MAX_MATCH_RANGES).readonly(),
+  fill: z.string().max(MAX_URL_LENGTH),
+  removable: z.boolean(),
+  favicon: z.string().max(140_000).nullable(),
+})
+
+const suggestionRequestId = z.number().int().positive()
+const suggestionIndex = z
+  .number()
+  .int()
+  .min(0)
+  .max(MAX_SUGGESTIONS - 1)
+
+/** The answer to `suggestions:query`: rows best first, and the inline completion, if any. */
+export const suggestionsResultSchema = z.object({
+  requestId: suggestionRequestId,
+  rows: z.array(suggestionRowSchema).max(MAX_SUGGESTIONS).readonly(),
+  /** The typed text completed inline (row 0 opens it); null when nothing is completed. */
+  inline: z.string().nullable(),
+})
+
+/** What the dropdown overlay renders: main's latest rows and the highlighted one. */
+export const suggestionOverlayStateSchema = z.object({
+  requestId: suggestionRequestId,
+  rows: z.array(suggestionRowSchema).max(MAX_SUGGESTIONS).readonly(),
+  /** -1 when no row is highlighted. */
+  selected: z.number().int().min(-1),
+})
+
+export const suggestionPointerSchema = z.strictObject({
+  requestId: suggestionRequestId,
+  index: suggestionIndex,
+  action: z.enum(['open', 'remove']),
+})
+
+const anchorCoordinate = z.number().int().min(0).max(10_000)
 
 const noRequest = z.undefined()
 const noResponse = z.void()
@@ -655,6 +702,84 @@ export const invokeContract = {
     response: noResponse,
     access: { chrome: true },
   },
+  /**
+   * Address-bar suggestions for `text` typed in tab `tabId`'s address bar (history,
+   * bookmarks, this window's other tabs, and what was typed). Main keeps the result as the
+   * window's latest, so `suggestions:open` can resolve a row by index. `allowInline`: the
+   * user is typing forward at the end, so row 0 may complete the text inline.
+   */
+  'suggestions:query': {
+    request: z.strictObject({
+      requestId: suggestionRequestId,
+      tabId: tabIdSchema,
+      text: z.string().min(1).max(MAX_SUGGESTION_QUERY_LENGTH),
+      allowInline: z.boolean(),
+    }),
+    response: suggestionsResultSchema,
+    access: { chrome: true },
+  },
+  /**
+   * Opens row `index` of the window's latest result `requestId` in tab `tabId` (a tab of the
+   * sender's window): main re-validates its URL with the navigation policy, or switches to
+   * the row's tab. Refused when the result is no longer the latest.
+   */
+  'suggestions:open': {
+    request: z.strictObject({
+      requestId: suggestionRequestId,
+      tabId: tabIdSchema,
+      index: suggestionIndex,
+    }),
+    response: z.enum(['navigated', 'switched']),
+    access: { chrome: true },
+  },
+  /** Deletes a history row's page from history (Shift+Delete, the row's remove button). */
+  'suggestions:remove': {
+    request: z.strictObject({ requestId: suggestionRequestId, index: suggestionIndex }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /**
+   * Shows the dropdown overlay under the address bar (`anchor`, in the browser UI's CSS px)
+   * with the latest result's rows, row `selected` highlighted (-1: none).
+   */
+  'suggestions:show-overlay': {
+    request: z.strictObject({
+      requestId: suggestionRequestId,
+      selected: z
+        .number()
+        .int()
+        .min(-1)
+        .max(MAX_SUGGESTIONS - 1),
+      anchor: z.strictObject({
+        x: anchorCoordinate,
+        y: anchorCoordinate,
+        width: anchorCoordinate,
+        height: anchorCoordinate,
+      }),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  'suggestions:hide-overlay': {
+    request: noRequest,
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** The overlay's rows when it (re)loads; null while the dropdown is closed. */
+  'suggestions:overlay-get-state': {
+    request: noRequest,
+    response: suggestionOverlayStateSchema.nullable(),
+    access: { suggestions: true },
+  },
+  /**
+   * A click in the overlay (open the row, or remove it): main checks it against what the
+   * overlay shows and hands it to the browser UI, which acts as for the keyboard.
+   */
+  'suggestions:overlay-pointer': {
+    request: suggestionPointerSchema,
+    response: noResponse,
+    access: { suggestions: true },
+  },
 } as const satisfies Record<string, InvokeSpec>
 
 export const eventContract = {
@@ -709,6 +834,24 @@ export const eventContract = {
     payload: aiSidebarStateSchema,
     access: { chrome: true },
   },
+  /** The user clicked a dropdown row (relayed from the overlay). */
+  'suggestions:pointer': {
+    payload: suggestionPointerSchema,
+    access: { chrome: true },
+  },
+  /**
+   * Main closed the dropdown: the page or another app got the focus, the window was resized
+   * or its active tab changed.
+   */
+  'suggestions:dismissed': {
+    payload: z.strictObject({}),
+    access: { chrome: true },
+  },
+  /** The rows the overlay shows (sent to the overlay only). */
+  'suggestions:overlay-state': {
+    payload: suggestionOverlayStateSchema,
+    access: { suggestions: true },
+  },
 } as const satisfies Record<string, EventSpec>
 
 export interface InvokeSpec {
@@ -759,5 +902,11 @@ export type DownloadState = z.output<typeof downloadStateSchema>
 export type DownloadEvent = z.output<typeof downloadEventSchema>
 export type DownloadSummary = z.output<typeof downloadSummarySchema>
 export type ShowInFolderOutcome = InvokeResponse<'downloads:show-in-folder'>
+export type SuggestionRowState = z.output<typeof suggestionRowSchema>
+export type SuggestionsResult = z.output<typeof suggestionsResultSchema>
+export type SuggestionOverlayState = z.output<typeof suggestionOverlayStateSchema>
+export type SuggestionPointer = z.output<typeof suggestionPointerSchema>
+export type SuggestionAnchor = InvokeRequest<'suggestions:show-overlay'>['anchor']
+export type SuggestionOpenOutcome = InvokeResponse<'suggestions:open'>
 export type DownloadDirectoryOutcome =
   InvokeResponse<'settings:choose-download-directory'>['outcome']

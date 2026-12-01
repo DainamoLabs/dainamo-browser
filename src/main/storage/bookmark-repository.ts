@@ -35,7 +35,15 @@ export interface BookmarkRepository {
   remove(id: number): Promise<boolean>
   /** The URL of every bookmark (with duplicates). */
   urls(): Promise<string[]>
+  /**
+   * Bookmarks whose URL or title contains `term` (lowercased; ASCII case-insensitive), among
+   * the BOOKMARK_SEARCH_WINDOW most recently added, newest first: address-bar suggestions.
+   */
+  search(term: string, limit: number): Promise<Bookmark[]>
 }
+
+/** How many of the newest bookmarks an address-bar lookup looks through (bounds the scan). */
+export const BOOKMARK_SEARCH_WINDOW = 5_000
 
 interface BookmarkRow {
   id: number
@@ -77,6 +85,12 @@ export function createBookmarkRepository(
   )
   const deleteRow = db.prepare('DELETE FROM bookmarks WHERE id = ? AND url IS NOT NULL')
   const selectUrls = db.prepare('SELECT url FROM bookmarks WHERE url IS NOT NULL')
+  const searchRecent = db.prepare(
+    `SELECT ${COLUMNS} FROM (
+       SELECT ${COLUMNS} FROM bookmarks WHERE url IS NOT NULL
+       ORDER BY created_at DESC, id DESC LIMIT ?
+     ) WHERE instr(lower(url), ?) > 0 OR instr(lower(title), ?) > 0 LIMIT ?`,
+  )
 
   return {
     list: () =>
@@ -88,6 +102,14 @@ export function createBookmarkRepository(
       ),
 
     get: (id) => settled(() => toBookmark(selectOne.get(id))),
+
+    search: (term, limit) =>
+      settled(() =>
+        searchRecent.all(BOOKMARK_SEARCH_WINDOW, term, term, limit).flatMap((row) => {
+          const bookmark = toBookmark(row)
+          return bookmark === null ? [] : [bookmark]
+        }),
+      ),
 
     findByUrl: (url) => settled(() => toBookmark(selectByUrl.get(url))),
 

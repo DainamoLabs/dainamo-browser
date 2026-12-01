@@ -49,7 +49,8 @@ export async function launchApp(options: LaunchOptions = {}): Promise<LaunchedAp
 export async function browserUi(app: ElectronApplication, timeoutMs = 10_000): Promise<Page> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const page = app.windows().find((candidate) => candidate.url().startsWith('dainamo://ui/'))
+    // The address-bar dropdown overlay (dainamo://ui/suggestions) is on the same origin.
+    const page = app.windows().find((candidate) => candidate.url() === 'dainamo://ui/')
     if (page !== undefined) {
       await page.waitForLoadState('domcontentloaded')
       return page

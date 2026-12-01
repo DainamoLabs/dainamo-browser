@@ -28,6 +28,8 @@ export class BookmarkNotFoundError extends Error {
 export interface BookmarkService {
   isBookmarked(pageUrl: string): boolean
   list(): Promise<Bookmark[]>
+  /** Bookmarks whose URL or title contains `term` (address-bar suggestions; bounded). */
+  search(term: string, limit: number): Promise<Bookmark[]>
   /**
    * The bookmark of `pageUrl`, created (titled `title`) if the page has none yet. Throws
    * InvalidBookmarkUrlError for non-web URLs. Credentials are dropped from the URL.
@@ -89,6 +91,8 @@ export async function createBookmarkService(
     },
 
     list: () => repository.list(),
+
+    search: (term, limit) => repository.search(term.toLowerCase(), limit),
 
     async bookmarkPage(pageUrl, title) {
       const url = normalise(pageUrl)

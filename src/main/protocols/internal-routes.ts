@@ -12,6 +12,9 @@ export type ProtocolZone = 'ui' | 'pages'
 
 export const BROWSER_UI_HOST = 'ui'
 export const BROWSER_UI_URL = `${INTERNAL_SCHEME}://${BROWSER_UI_HOST}/`
+/** The address-bar dropdown, shown in its own overlay view (D-040). */
+export const SUGGESTIONS_PATH = '/suggestions'
+export const SUGGESTIONS_URL = `${INTERNAL_SCHEME}://${BROWSER_UI_HOST}${SUGGESTIONS_PATH}`
 
 export type RouteTarget =
   | { readonly kind: 'document'; readonly file: string }
@@ -56,8 +59,10 @@ export function resolveInternalRoute(url: string, zone: ProtocolZone): RouteTarg
   }
 
   if (zone === 'ui') {
-    return path === '/' || path === '/index.html'
-      ? { kind: 'document', file: 'chrome/index.html' }
+    if (path === '/' || path === '/index.html')
+      return { kind: 'document', file: 'chrome/index.html' }
+    return path === SUGGESTIONS_PATH
+      ? { kind: 'document', file: 'suggestions/index.html' }
       : notFound
   }
   return PAGE_ROUTE.test(path) ? { kind: 'document', file: 'internal/index.html' } : notFound

@@ -40,6 +40,30 @@ describe('VisitTracker', () => {
     expect([...visits.values()]).toEqual(['https://a.example/x'])
   })
 
+  it('passes on whether a new document was typed in the address bar', async () => {
+    const recordVisit = vi.fn(() => Promise.resolve(1))
+    const { recorder } = fakeHistory()
+    const tracker = new VisitTracker({ ...recorder, recordVisit }, () => 0)
+    tracker.commit('https://a.example/', 'document', 'A', true)
+    tracker.commit('https://b.example/', 'document', 'B')
+    await settle()
+    expect(recordVisit).toHaveBeenNthCalledWith(1, 'https://a.example/', 'A', true)
+    expect(recordVisit).toHaveBeenNthCalledWith(2, 'https://b.example/', 'B', false)
+  })
+
+  it('keeps the typed flag when a typed commit replaces the last visit (over budget)', async () => {
+    const { recorder } = fakeHistory()
+    const replaceVisit = vi.fn(() => Promise.resolve(1))
+    const tracker = new VisitTracker({ ...recorder, replaceVisit }, () => 0, {
+      ...VISIT_LIMITS,
+      budgets: [{ visits: 1, windowMs: 60_000 }],
+    })
+    tracker.commit('https://a.example/', 'document', 'A')
+    tracker.commit('https://b.example/', 'document', 'B', true)
+    await settle()
+    expect(replaceVisit).toHaveBeenCalledWith(1, 'https://b.example/', 'B', true)
+  })
+
   it('never records URLs longer than the limit', async () => {
     const { recorder, visits, titles } = fakeHistory()
     const tracker = new VisitTracker(recorder, () => 0)

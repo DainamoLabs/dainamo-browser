@@ -13,23 +13,36 @@ import type {
   HistoryQuery,
   HistoryRepository,
   HistoryRun,
+  HistorySuggestionCandidate,
+  HistorySuggestionQuery,
 } from '../storage/history-repository'
 
 /** What tabs report to history (docs/architecture.md, "History and bookmarks"). */
 export interface VisitRecorder {
-  /** Records a visit to `url`; resolves to its id, or null if nothing was recorded. */
-  recordVisit(url: string, title: string): Promise<number | null>
+  /**
+   * Records a visit to `url`; resolves to its id, or null if nothing was recorded. `typed`:
+   * the user typed or picked the address in the address bar (or the new-tab page's input).
+   */
+  recordVisit(url: string, title: string, typed?: boolean): Promise<number | null>
   /**
    * Makes visit `visitId` a visit to `url` now (a page changing its URL in quick succession
    * leaves one visit). Records a new visit if that one is gone. Resolves as recordVisit.
    */
-  replaceVisit(visitId: number, url: string, title: string): Promise<number | null>
+  replaceVisit(visitId: number, url: string, title: string, typed?: boolean): Promise<number | null>
   /** The page at `url` set its title. */
   recordTitle(url: string, title: string): void
 }
 
 export interface HistoryService extends VisitRecorder {
   query(query: HistoryQuery): Promise<HistoryEntry[]>
+  /** Pages the address bar may suggest (see HistoryRepository.suggestionCandidates). */
+  suggestionCandidates(query: HistorySuggestionQuery): Promise<HistorySuggestionCandidate[]>
+  /**
+   * Deletes a page and every visit to it (an address-bar suggestion the user removed). Like
+   * any deletion, back/forward lists and closed tabs forget it (D-029). Resolves to whether
+   * it was in history.
+   */
+  deleteUrl(url: string): Promise<boolean>
   /** Deletes one row of the history page: a run of back-to-back visits, however long. */
   deleteEntry(run: HistoryRun): Promise<void>
   clear(range: HistoryClearRange): Promise<void>
@@ -102,22 +115,22 @@ export function createHistoryService(options: HistoryServiceOptions): HistorySer
     return null
   }
 
-  const recordVisit = (url: string, title: string): Promise<number | null> => {
+  const recordVisit = (url: string, title: string, typed = false): Promise<number | null> => {
     const key = recordable(url)
     if (key === null) return Promise.resolve(null)
-    return repository.recordVisit(key, title, now()).catch(failed('record a visit', key))
+    return repository.recordVisit(key, title, now(), typed).catch(failed('record a visit', key))
   }
 
   return {
     recordVisit,
 
-    replaceVisit(visitId, url, title) {
+    replaceVisit(visitId, url, title, typed = false) {
       const key = recordable(url)
       if (key === null) return Promise.resolve(null)
       return repository
-        .replaceVisit(visitId, key, title, now())
+        .replaceVisit(visitId, key, title, now(), typed)
         .then(async (replaced) => {
-          if (replaced === null) return recordVisit(key, title)
+          if (replaced === null) return recordVisit(key, title, typed)
           await forgetIcons(replaced.removed)
           return visitId
         })
@@ -131,6 +144,17 @@ export function createHistoryService(options: HistoryServiceOptions): HistorySer
     },
 
     query: (query) => repository.query(query),
+
+    suggestionCandidates: (query) => repository.suggestionCandidates(query),
+
+    async deleteUrl(url) {
+      const key = historyUrlOf(url)
+      if (key === null) return false
+      const removed = await repository.deleteUrl(key)
+      await forgetIcons(removed)
+      announce({ all: false, urls: new Set(removed) })
+      return removed.length > 0
+    },
 
     async deleteEntry(run) {
       const removed = await repository.deleteRun(run)

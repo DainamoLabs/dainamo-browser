@@ -13,6 +13,7 @@ export const SENDERS = {
   settings: 4,
   newtab: 5,
   downloads: 6,
+  suggestions: 7,
   unknown: 99,
 } as const
 
@@ -23,6 +24,7 @@ const SURFACES = new Map<number, Surface>([
   [SENDERS.settings, { kind: 'internal', host: 'settings' }],
   [SENDERS.newtab, { kind: 'internal', host: 'newtab' }],
   [SENDERS.downloads, { kind: 'internal', host: 'downloads' }],
+  [SENDERS.suggestions, { kind: 'suggestions' }],
 ])
 
 export interface TestRouter {

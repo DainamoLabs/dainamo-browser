@@ -8,6 +8,7 @@ import {
   schemaVersion,
   type Migration,
 } from './migrate'
+import { urlMatchKey } from '@shared/suggestions/match'
 import { MIGRATIONS } from './migrations'
 import { testLogger } from './testing'
 
@@ -140,7 +141,8 @@ describe('migrate', () => {
         const after = db.prepare(`SELECT * FROM "${table}"`).all()
         // Migrations that seed AUTOINCREMENT tables (004's default shortcuts) add counters.
         if (table === 'sqlite_sequence') expect(after, table).toEqual(expect.arrayContaining(rows))
-        else expect(after, table).toEqual(rows)
+        // Rows keep every value; columns added later (007's history_urls ones) may appear.
+        else expect(after, table).toEqual(rows.map((row): unknown => expect.objectContaining(row)))
       }
     })
   }
@@ -148,6 +150,26 @@ describe('migrate', () => {
   it('has a seed for every version but the latest, so upgrades are tested with data', () => {
     for (let version = 1; version < LATEST; version += 1)
       expect(SEEDS[version], `v${version}`).toBeDefined()
+  })
+
+  it('derives the history match keys of existing pages as urlMatchKey does (007)', () => {
+    const db = fresh()
+    migrate(db, MIGRATIONS.slice(0, 6), testLogger())
+    const urls = [
+      'https://www.Example.com/A?q=1',
+      'http://www.www.example/',
+      'https://github.com/x',
+      'http://127.0.0.1:8080/a',
+      'https://wwwx.example/',
+      'https://xn--bcher-kva.example/%C3%BC',
+    ]
+    const insert = db.prepare(
+      'INSERT INTO history_urls (url, title, visit_count, last_visit_at) VALUES (?, ?, 1, 1)',
+    )
+    for (const url of urls) insert.run(url, '')
+    migrate(db, MIGRATIONS, testLogger())
+    const rows = db.prepare('SELECT url, match_key, typed_count FROM history_urls').all()
+    expect(rows).toEqual(urls.map((url) => ({ url, match_key: urlMatchKey(url), typed_count: 0 })))
   })
 
   it('refuses a database from a newer version without touching it', () => {

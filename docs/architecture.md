@@ -88,6 +88,7 @@ dainamo-browser/
 │   │   ├── ipc/                router, sender policy, per-domain handlers
 │   │   ├── commands/           command registry, key bindings, menu, before-input-event
 │   │   ├── context-menu/       native context menus (pure item builder + popup)
+│   │   ├── suggestions/        address-bar suggestions: provider, session, overlay view
 │   │   ├── downloads/          download tracking
 │   │   ├── permissions/        permission request/check handlers, prompts
 │   │   ├── services/           history, bookmarks, settings, session, shortcuts, favicons
@@ -95,14 +96,17 @@ dainamo-browser/
 │   │   └── logging/            structured logger with secret redaction
 │   ├── preload/
 │   │   ├── chrome.ts           API for the browser UI
-│   │   └── internal.ts         API for dainamo:// pages (conditionally exposed)
+│   │   ├── internal.ts         API for dainamo:// pages (conditionally exposed)
+│   │   └── suggestions.ts      API for the address-bar dropdown overlay
 │   ├── renderer/
 │   │   ├── chrome/             browser UI app (tab strip, toolbar, sidebar)
 │   │   ├── internal/           internal pages app (newtab, settings, history, …)
+│   │   ├── suggestions/        address-bar dropdown overlay app
 │   │   └── ui/                 shared design system: tokens, components, icons
 │   ├── shared/                 cross-process contracts & pure logic
 │   │   ├── ipc/                channel contract + zod schemas
 │   │   ├── url/                input classification, search templates
+│   │   ├── suggestions/        suggestion matching, ranking, inline rules
 │   │   └── settings/           settings schema + defaults
 │   └── core/                   Electron-free domain logic for later phases
 │       └── ai/                 provider-agnostic AI types (Phase 1: interfaces only)
@@ -208,8 +212,9 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
   keeps error pages out of navigation history.
 - Dialogs that belong to an internal page (such as "Add shortcut") are rendered by that
   page.
-- Address-bar suggestions, which would need to float over content, are **out of scope** for
-  Phase 1. When they arrive they will use a transparent overlay `WebContentsView`.
+- The address-bar dropdown (D2) floats over the page in a transparent overlay
+  `WebContentsView`, attached above the tab view only while it is open (D-040, see
+  "Address-bar suggestions").
 - The bookmark editor (M5) is a bar between the toolbar and the content area, like the
   external-app prompt, so the view shrinks rather than covering it (D-020).
 - The permission prompt (M9) is a bar in the same place (see "Permissions"); the AI
@@ -694,6 +699,59 @@ D-039. `src/main/context-menu/`:
 - **Spelling** (D-038): `src/main/security/spellcheck.ts` switches spell checking off on
   every session as it is created (`session-created`), except on macOS.
 
+### Address-bar suggestions (D2)
+
+D-040 to D-044. Local sources only: nothing is sent anywhere while the user types.
+
+- **Ranking** (`src/shared/suggestions/`, pure and unit tested):
+  - `match.ts` parses typed text (words, prefixes without scheme and `www.`, the punycode
+    form of IDN hosts) and classifies a page as `host-prefix`, `url-prefix`, `word` or
+    `substring`.
+  - `rank.ts` merges history, bookmark and tab candidates by history key. It ranks by tier,
+    then by frecency plus bonuses for bookmarks and open tabs, and builds at most 8 rows:
+    an inline-completed host root, the "what you typed" row (`classifyInput` and
+    `addressHint`, as Enter), pages, and a "Search <engine>" row for URL-like text.
+  - `inline.ts` holds the typing-forward rules; `request-sequence.ts` the stale-answer
+    guard; `layout.ts` the overlay's geometry.
+- **Sources** (`src/main/suggestions/suggestion-provider.ts`):
+  - `HistoryService.suggestionCandidates`: a prefix range seek on
+    `history_urls.match_key`, plus a word search among the 5,000 most recently visited
+    pages; 40 rows each.
+  - `BookmarkService.search`: the 5,000 newest bookmarks.
+  - The window's other http(s) tabs from its tab snapshot.
+- **Session** (`suggestion-session.ts`, one per window, in a map keyed by the browser UI's
+  webContents id):
+  - keeps the 4 newest results by request id (the UI may act on an older one);
+  - resolves `open` and `remove` by index;
+  - checks that the tab belongs to the window;
+  - re-validates URLs (http(s) and openable), builds searches with the current engine, and
+    activates tabs (`switched`, no reload) or loads with `TabManager.openTyped`;
+  - relays overlay clicks for rows it shows.
+- **Overlay** (`suggestion-overlay.ts`, `src/renderer/suggestions`,
+  `src/preload/suggestions.ts`):
+  - a lazily created `WebContentsView` (role `suggestions`) on `dainamo://ui/suggestions`;
+  - added on top of the content view while open and removed when closed;
+  - transparent with rounded corners, sized from the address bar's rectangle;
+  - hands the focus straight back to the browser UI.
+
+  Main dismisses it on window blur, resize, fullscreen changes, a tab's page getting the
+  focus, and an active-tab change.
+
+- **Browser UI** (`AddressBar.tsx`, `address-suggestions.ts`, `state/suggestions.ts`):
+  - asks on every edit;
+  - applies only the latest answer (without its completion if the caret moved);
+  - shows the highlighted row's text in the bar;
+  - handles Up/Down, Enter, Esc and Shift+Delete. The dropdown is shown only when there is
+    at least one page row.
+- **Typed visits:** `TabManager.navigate` and `openTyped` load with `typed = true`. The tab
+  keeps that flag through redirects until the commit (`TypedNavigation`; a same-document
+  load ends it), and history stores it on the visit (`history_visits.typed`) and recounts
+  `typed_count` from the visits.
+- **Overlay stacking:** `TabManager` calls `onViewAttached` after attaching a tab view, and
+  the window re-raises an open overlay above it.
+- **Removing** a history row calls `HistoryService.deleteUrl`: all the page's visits, its
+  favicon link (unless it is bookmarked), and the D-029 removal announcement.
+
 ### Window chrome
 
 Every platform uses `titleBarStyle: "hidden"` plus `titleBarOverlay`, which turns on the
@@ -731,11 +789,12 @@ Window Controls Overlay API.
   Unknown channels and invalid payloads are rejected and logged.
 
 - **Surfaces** are resolved in `surface-resolver.ts` from main-process facts only:
-  - the sender webContents' registered role (`browser-ui` or `tab`, from
+  - the sender webContents' registered role (`browser-ui`, `tab` or `suggestions`, from
     `contents-registry.ts`)
   - the URL of the sending frame, which must be the sender's current `mainFrame`
 
-  The browser UI must be on its own origin. Tabs only count as `internal:<host>` while
+  The browser UI must be on its own origin, and so must the suggestion overlay (surface
+  `suggestions`, D-040). Tabs only count as `internal:<host>` while
   showing a valid `dainamo://<host>` page. Unregistered webContents are never trusted, even
   on a `dainamo://` URL.
 
@@ -818,16 +877,16 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   `utilityProcess` or worker without changing callers.
 - **Phase 1 tables:**
 
-  | Table                              | Contents                                                                                                         |
-  | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-  | `settings`                         | key → JSON, validated by the shared settings schema (M4)                                                         |
-  | `history_visits` + `history_urls`  | visit log (`url_id`, `visited_at`, indexed) and per-URL title, visit count and last visit (M5)                   |
-  | `bookmarks`                        | `parent_id` (folders: rows without a URL), `url` (indexed), title, position (M5); the Phase 1 UI is a flat list  |
-  | `shortcuts`                        | new-tab shortcuts: url, title, position (M6); defaults inserted by the migration                                 |
-  | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host |
-  | `session_tabs`                     | per-window ordered tabs: active flag, title, entries (JSON URL + title) and current index (M8)                   |
-  | `downloads`                        | download history: URL, file name, stored path, sizes, state, start/end times (indexed) (M8)                      |
-  | `site_permissions`                 | remembered permission answers: origin, permission, allow/block, updated (indexed) (M9)                           |
+  | Table                              | Contents                                                                                                                                             |
+  | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `settings`                         | key → JSON, validated by the shared settings schema (M4)                                                                                             |
+  | `history_visits` + `history_urls`  | visit log (`url_id`, `visited_at`, indexed; `typed`, D2) and per-URL title, visit count and last visit (M5); typed count and match key (indexed, D2) |
+  | `bookmarks`                        | `parent_id` (folders: rows without a URL), `url` (indexed), title, position (M5); the Phase 1 UI is a flat list                                      |
+  | `shortcuts`                        | new-tab shortcuts: url, title, position (M6); defaults inserted by the migration                                                                     |
+  | `favicon_images` + `favicon_pages` | icon bytes by icon URL, and each page's icon (M4); served same-origin as `/_favicon?url=…` on each internal host                                     |
+  | `session_tabs`                     | per-window ordered tabs: active flag, title, entries (JSON URL + title) and current index (M8)                                                       |
+  | `downloads`                        | download history: URL, file name, stored path, sizes, state, start/end times (indexed) (M8)                                                          |
+  | `site_permissions`                 | remembered permission answers: origin, permission, allow/block, updated (indexed) (M9)                                                               |
 
 - **Secrets** (Phase 2 API keys): encrypted with `safeStorage` and stored as ciphertext. On
   Linux, if `safeStorage.getSelectedStorageBackend()` returns `basic_text`, the app refuses

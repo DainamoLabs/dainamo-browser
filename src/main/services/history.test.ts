@@ -187,6 +187,34 @@ describe('history service', () => {
     expect(await history.query({ limit: 10 })).toEqual([])
     expect(iconPages(db)).toEqual(['https://marked.example/'])
   })
+  it('deletes a suggested page with its visits and icon, announcing it (D-029)', async () => {
+    const { db, history, visit } = await setup()
+    const removals: unknown[] = []
+    history.onRemoved((removed) => removals.push(removed))
+    await visit('https://a.example/x', 1 * HOUR)
+    await visit('https://a.example/x', 2 * HOUR)
+    await visit('https://b.example/', 3 * HOUR)
+    // The URL is normalised like recorded ones (credentials and fragment ignored).
+    await expect(history.deleteUrl('https://user@a.example/x#top')).resolves.toBe(true)
+    await expect(history.deleteUrl('https://a.example/x')).resolves.toBe(false)
+    await expect(history.deleteUrl('dainamo://history/')).resolves.toBe(false)
+    expect(iconPages(db)).toEqual(['https://b.example/'])
+    expect(removals).toEqual([{ all: false, urls: new Set(['https://a.example/x']) }])
+    const left = await history.query({ limit: 10 })
+    expect(left.map((entry) => entry.url)).toEqual(['https://b.example/'])
+  })
+
+  it('records typed visits and serves suggestion candidates', async () => {
+    const { history } = await setup()
+    await history.recordVisit('https://github.com/a', 'A', true)
+    await history.recordVisit('https://github.com/a', 'A')
+    await expect(
+      history.suggestionCandidates({ prefixes: ['git'], term: 'git', limit: 5 }),
+    ).resolves.toEqual([
+      expect.objectContaining({ url: 'https://github.com/a', visitCount: 2, typedCount: 1 }),
+    ])
+  })
+
   it('announces deleted pages to back/forward lists, but not empty deletions', async () => {
     const { history, visit, setNow } = await setup()
     const removals: unknown[] = []

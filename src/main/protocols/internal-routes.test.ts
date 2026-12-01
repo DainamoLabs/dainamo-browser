@@ -19,6 +19,16 @@ describe('resolveInternalRoute — ui zone', () => {
     })
   })
 
+  it('serves the suggestion overlay document (D-040), in the ui zone only', () => {
+    expect(resolveInternalRoute('dainamo://ui/suggestions', 'ui')).toEqual({
+      kind: 'document',
+      file: 'suggestions/index.html',
+    })
+    expect(resolveInternalRoute('dainamo://ui/suggestions/', 'ui').kind).toBe('not-found')
+    expect(resolveInternalRoute('dainamo://ui/suggestions', 'pages').kind).toBe('not-found')
+    expect(resolveInternalRoute('dainamo://newtab/suggestions', 'ui').kind).toBe('not-found')
+  })
+
   it('serves nothing for internal page hosts or other paths', () => {
     expect(resolveInternalRoute('dainamo://newtab/', 'ui').kind).toBe('not-found')
     expect(resolveInternalRoute('dainamo://ui/settings', 'ui').kind).toBe('not-found')

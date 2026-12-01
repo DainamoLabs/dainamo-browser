@@ -48,8 +48,12 @@ export class VisitTracker {
     private readonly limits: VisitLimits = VISIT_LIMITS,
   ) {}
 
-  /** A main-frame commit of `url`; `title` is the page's title if already known. */
-  commit(url: string, kind: CommitKind, title: string): void {
+  /**
+   * A main-frame commit of `url`; `title` is the page's title if already known. `typed`: the
+   * document was loaded from the address bar (counted for suggestions, also when the commit
+   * replaces the tab's last visit).
+   */
+  commit(url: string, kind: CommitKind, title: string, typed = false): void {
     const key = historyUrlOf(url)
     if (key === null || key.length > MAX_HISTORY_URL_LENGTH) {
       this.recordedUrl = null
@@ -73,12 +77,12 @@ export class VisitTracker {
     if (replace) {
       this.lastVisit = this.lastVisit.then((id) =>
         id === null
-          ? this.recorder.recordVisit(key, title)
-          : this.recorder.replaceVisit(id, key, title),
+          ? this.recorder.recordVisit(key, title, typed)
+          : this.recorder.replaceVisit(id, key, title, typed),
       )
     } else {
       this.added.push(now)
-      this.lastVisit = this.lastVisit.then(() => this.recorder.recordVisit(key, title))
+      this.lastVisit = this.lastVisit.then(() => this.recorder.recordVisit(key, title, typed))
     }
   }
 

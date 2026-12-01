@@ -10,6 +10,7 @@ export const buildPaths = {
   preload: {
     chrome: join(outDir, 'preload', 'chrome.cjs'),
     internal: join(outDir, 'preload', 'internal.cjs'),
+    suggestions: join(outDir, 'preload', 'suggestions.cjs'),
   },
   rendererDir: join(outDir, 'renderer'),
 } as const

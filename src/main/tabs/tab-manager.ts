@@ -70,6 +70,8 @@ export interface TabManagerOptions {
    * attach here. The function it returns, if any, runs when the tab closes.
    */
   readonly onTabContents?: (contents: WebContents) => (() => void) | undefined
+  /** A tab's view was attached to the window (on top): views meant to float re-raise here. */
+  readonly onViewAttached?: () => void
   readonly coalesceMs?: number
 }
 
@@ -491,8 +493,22 @@ export class TabManager {
       return
     }
     if (!isOpenableUrl(target.url)) throw new NavigationRefused('this address cannot be opened')
-    tab.load(target.url)
+    tab.load(target.url, true)
     if (id === this.activeId) tab.focus()
+  }
+
+  /**
+   * Opens `url` in the tab as if typed: an address-bar suggestion the user picked. Throws
+   * NavigationRefused for URLs a tab must not load. False if the tab is not in this window.
+   */
+  openTyped(id: TabId, url: string): boolean {
+    if (!this.tabs.has(id)) return false
+    const tab = this.loadedTab(id)
+    if (tab === undefined) return false
+    if (!isOpenableUrl(url)) throw new NavigationRefused('this address cannot be opened')
+    tab.load(url, true)
+    if (id === this.activeId) tab.focus()
+    return true
   }
 
   move(id: TabId, toIndex: number): void {
@@ -675,6 +691,7 @@ export class TabManager {
       this.detach()
       if (wanted !== null) {
         this.options.window.contentView.addChildView(wanted.view)
+        this.options.onViewAttached?.()
         this.attachedId = wanted.id
       }
     }

@@ -5,9 +5,11 @@ import { createSurfaceResolver, type IpcSenderInfo } from './surface-resolver'
 const UI = 1
 const TAB = 2
 const UNKNOWN = 3
+const OVERLAY = 4
 const roles = new Map<number, ContentsRole>([
   [UI, 'browser-ui'],
   [TAB, 'tab'],
+  [OVERLAY, 'suggestions'],
 ])
 
 const resolve = createSurfaceResolver({
@@ -26,6 +28,15 @@ describe('surface resolver', () => {
     expect(resolve(event(UI, 'dainamo://ui/'))).toEqual({ kind: 'chrome' })
     expect(resolve(event(UI, 'https://evil.example/'))).toBeNull()
     expect(resolve(event(UI, 'dainamo://settings/'))).toBeNull()
+  })
+
+  it('recognizes the suggestion overlay only by its role, on the browser UI origin', () => {
+    expect(resolve(event(OVERLAY, 'dainamo://ui/suggestions'))).toEqual({ kind: 'suggestions' })
+    expect(resolve(event(OVERLAY, 'https://evil.example/'))).toBeNull()
+    expect(resolve(event(OVERLAY, 'dainamo://ui/suggestions', false))).toBeNull()
+    // The same document in a tab or an unregistered webContents is not the overlay.
+    expect(resolve(event(TAB, 'dainamo://ui/suggestions'))).toBeNull()
+    expect(resolve(event(UNKNOWN, 'dainamo://ui/suggestions'))).toBeNull()
   })
 
   it('recognizes internal pages only in registered tabs', () => {

@@ -46,6 +46,7 @@ test.describe('browser UI renderer', () => {
         'platform',
         'search',
         'sidebar',
+        'suggestions',
         'tabs',
         'versions',
         'window',

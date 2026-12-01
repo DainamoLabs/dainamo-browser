@@ -5,6 +5,7 @@ import historyBookmarks from './003_history_bookmarks.sql?raw'
 import shortcuts from './004_shortcuts.sql?raw'
 import sessionDownloads from './005_session_downloads.sql?raw'
 import sitePermissions from './006_site_permissions.sql?raw'
+import historySuggestions from './007_history_suggestions.sql?raw'
 
 /**
  * Every schema migration, in order. Append only: a released migration is never edited,
@@ -18,4 +19,5 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 4, name: 'shortcuts', sql: shortcuts },
   { version: 5, name: 'session_downloads', sql: sessionDownloads },
   { version: 6, name: 'site_permissions', sql: sitePermissions },
+  { version: 7, name: 'history_suggestions', sql: historySuggestions },
 ]
