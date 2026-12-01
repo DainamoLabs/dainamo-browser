@@ -50,6 +50,17 @@ export interface TreeFolder {
   readonly hasSubfolders: boolean
 }
 
+/**
+ * A node appended by `appendNodes` (imports in batches, D-070): its parent is an existing
+ * folder (`id`) or a folder earlier in the same batch (`index`). Titles and URLs are already
+ * validated; `url` null is a folder.
+ */
+export interface AppendedNode {
+  readonly parent: { readonly id: number } | { readonly index: number }
+  readonly url: string | null
+  readonly title: string
+}
+
 /** A node with its subtree, in position order (export). */
 export type BookmarkTree =
   | (BookmarkNode & { readonly kind: 'url' })
@@ -140,6 +151,12 @@ export interface BookmarkRepository {
     title: string,
     tree: readonly BookmarkTreeInput[],
   ): Promise<{ folder: BookmarkNode; bookmarks: number; folders: number }>
+  /**
+   * Appends `nodes` at the end of their folders, in one transaction, and resolves to their
+   * ids in order. Throws BookmarkTreeError ('not-found', 'not-a-folder', 'too-deep' or
+   * 'too-many') and adds nothing if one does not fit. Imports call it once per batch.
+   */
+  appendNodes(nodes: readonly AppendedNode[]): Promise<number[]>
   /** `id` and its subtree, or null if it does not exist. */
   subtree(id: number): Promise<BookmarkTree | null>
   /** How many bookmarks and folders there are (roots not counted). */
@@ -538,6 +555,39 @@ export function createBookmarkRepository(
           }
           insertAll(folder.id, tree)
           return { folder, bookmarks, folders }
+        }),
+      ),
+
+    appendNodes: (list) =>
+      settled(() =>
+        transaction(db, () => {
+          if (total() + list.length > MAX_BOOKMARK_NODES) throw new BookmarkTreeError('too-many')
+          // Each folder's depth and next free position, looked up once per batch.
+          const folders = new Map<number, { depth: number; next: number }>()
+          const placeIn = (parentId: number) => {
+            let folder = folders.get(parentId)
+            if (folder === undefined) {
+              folderOf(parentId)
+              folder = { depth: depthOf(parentId), next: childCount(parentId) }
+              folders.set(parentId, folder)
+            }
+            if (folder.depth + 1 > MAX_BOOKMARK_DEPTH) throw new BookmarkTreeError('too-deep')
+            folder.next += 1
+            return { depth: folder.depth + 1, position: folder.next - 1 }
+          }
+          const time = now()
+          const ids: number[] = []
+          for (const node of list) {
+            const parentId = 'id' in node.parent ? node.parent.id : ids[node.parent.index]
+            if (parentId === undefined) throw new BookmarkTreeError('not-found')
+            const { depth, position } = placeIn(parentId)
+            const row = insert.get(parentId, node.url, node.title, position, time, time) as
+              { id: number } | undefined
+            if (row === undefined) throw new Error('bookmark insert returned no row')
+            ids.push(row.id)
+            if (node.url === null) folders.set(row.id, { depth, next: 0 })
+          }
+          return ids
         }),
       ),
 

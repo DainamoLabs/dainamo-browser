@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { MAX_BOOKMARK_TITLE_LENGTH } from '@shared/bookmarks'
-import type { BookmarkNode, ChromeProfileInfo } from '@shared/ipc/contract'
+import type { BookmarkNode } from '@shared/ipc/contract'
 import { Button } from '../../ui/components/Button'
 import { cx } from '../../ui/cx'
 import { plural } from './bookmark-moves'
@@ -278,75 +278,6 @@ export function MoveDialog({
           confirmLabel="Move"
           confirmTestId="move-confirm"
           disabled={target === node.parentId}
-          onCancel={onCancel}
-        />
-      </form>
-    </DialogFrame>
-  )
-}
-
-/** Chooses a Google Chrome profile to import bookmarks from (read only, on request). */
-export function ChromeImportDialog({
-  profiles,
-  onCancel,
-  onImport,
-}: {
-  readonly profiles: readonly ChromeProfileInfo[]
-  readonly onCancel: () => void
-  readonly onImport: (profile: string) => Promise<void>
-}) {
-  const [profile, setProfile] = useState(profiles[0]?.id ?? '')
-  const selectId = useId()
-  const { busy, error, submit } = useSubmit(() => onImport(profile), 'Import failed.')
-  return (
-    <DialogFrame
-      testId="chrome-import-dialog"
-      title="Import from Google Chrome"
-      busy={busy}
-      onCancel={onCancel}
-    >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (profile !== '') submit()
-        }}
-      >
-        {profiles.length === 0 ? (
-          <p data-testid="chrome-import-none" className="mt-1.5 text-[13px] text-text-muted">
-            No Google Chrome profiles with bookmarks were found on this computer.
-          </p>
-        ) : (
-          <>
-            <p className="mt-1.5 text-[13px] text-text-muted">
-              Copies the profile’s bookmarks into a new folder on the bookmarks bar. Chrome’s files
-              are only read.
-            </p>
-            <label htmlFor={selectId} className="mt-4 block text-[12px] text-text-muted">
-              Profile
-            </label>
-            <select
-              id={selectId}
-              data-testid="chrome-import-profile"
-              value={profile}
-              className={cx(fieldClass, 'mt-1.5')}
-              onChange={(event) => {
-                setProfile(event.target.value)
-              }}
-            >
-              {profiles.map((candidate) => (
-                <option key={candidate.id} value={candidate.id}>
-                  {candidate.name}
-                </option>
-              ))}
-            </select>
-          </>
-        )}
-        <ErrorLine error={error} />
-        <DialogButtons
-          busy={busy}
-          confirmLabel="Import"
-          confirmTestId="chrome-import-confirm"
-          disabled={profile === ''}
           onCancel={onCancel}
         />
       </form>

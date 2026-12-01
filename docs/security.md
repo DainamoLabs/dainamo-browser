@@ -42,9 +42,8 @@ is a foundational constraint. These invariants apply to every change.
     `bookmarks:remove`: that page and the browser UI's bookmark editor.
     `bookmarks:bookmark-tab` (the star): the browser UI only; it takes a tab id and the URL
     the UI shows, and main bookmarks that tab's committed page only if it is that URL.
-  - Bookmark folders, import and export (D5): `bookmarks:list-folder`, `get-contents`,
-    `create-folder`, `add`, `import-html`, `export-html`, `list-chrome-profiles` and
-    `import-chrome` are `dainamo://bookmarks` only. `get-folders` and `move` also serve the
+  - Bookmark folders and export (D5): `bookmarks:list-folder`, `get-contents`,
+    `create-folder`, `add` and `export-html` are `dainamo://bookmarks` only. `get-folders` and `move` also serve the
     star's folder picker in the browser UI (a move from there is the only thing that sets
     the default folder). The bar's channels (`get-bar`, `open`, `show-folder-menu`,
     `show-bar-overflow`, `show-context-menu`) are the browser UI only. Every id is checked
@@ -59,6 +58,11 @@ is a foundational constraint. These invariants apply to every change.
     (browser UI only) answers from main's own pointer reading and window order.
   - `pages:open-url`: `dainamo://history` and `dainamo://bookmarks` only, and only http(s)
     URLs, re-checked in main.
+  - Importing (D8): `import:list-browsers`, `import:start`, `import:state`,
+    `import:cancel` and the `import:progress` and `import:finished` events are
+    `dainamo://settings` only. `import:start` takes a source
+    from a fixed list, an opaque profile id (at most 64 characters, re-resolved by main;
+    never a path) and two booleans.
   - Web content has no bridge at all, and other internal pages get `[forbidden]`. Unit tests
     and an e2e test cover both; a mutation test (granting `history:*` to settings) made both
     fail.
@@ -606,31 +610,69 @@ It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websock
   shows the tab's own document, where no page script runs. Attachment PDFs download as
   before.
 
-### Bookmark import and other browsers' profiles (D5)
+### Importing from files and other browsers (D5, D8)
 
-Import files and other browsers' profiles are untrusted input parsed in the main process
-(D-056, D-057).
+Import files and other browsers' profiles and databases are untrusted input. They are read
+and parsed in a separate process; main validates what comes back (D-056, D-057, D-069 to
+D-074).
 
-- **Paths never come from pages.** Import and export files are chosen in native dialogs
-  that main opens for the page's window (behind the dialog guard). Chrome profiles are
-  named, not located: the page sends a profile folder name (`Default`, `Profile N`,
-  `Guest Profile`) that main checks against a fresh listing of Chrome's user data folder.
-- **Explicit and read-only.** Another browser's profile is read only when the user asks,
-  opened read-only, never written, never watched.
-- **Bounded parsing, no DOM, no new dependency.** Files over 10 MB (and anything but a
-  regular file: FIFOs and devices are refused before opening) are refused before
-  parsing. The Netscape HTML tokenizer is meant to be linear (hostile 20 MB inputs of
-  several shapes parse in under 5 s in unit tests). It keeps at most 25,000 items, depth 18
-  below the import folder, 1 MB per tag and 256 open lists. Chrome's JSON is walked with
-  the same item and depth bounds.
-- **Web URLs only, checked twice.** Parsers keep only `bookmarkUrlOf` URLs (http(s),
-  credentials dropped); `javascript:`, `data:`, `file:`, `place:` and the rest are dropped,
-  as are `ICON` data URLs. The bookmark service refuses an imported tree with any other
-  URL. Both checks were mutation-tested.
+- **Parsing runs in the import process** (D-071), an Electron `utilityProcess` started per
+  import and killed when it ends, is cancelled or the app quits. Its bundle may load only
+  `node:fs`, `node:fs/promises`, `node:path` and `node:sqlite` (checked after every build:
+  no Electron, network or child-process modules); it gets a minimal environment (no
+  `NODE_OPTIONS`, no `ELECTRON_*`) and no stdio. **It is not an OS sandbox:** Electron
+  runs Node-enabled utility processes with the user's file access, and Node's permission
+  model is not honoured there (checked in Electron 45). The separation contains parser
+  crashes, memory blow-ups and stalls; main never trusts what the process says.
+- **Main re-checks every message** with zod (bounded sizes, a fixed set of message types,
+  at most 1,000 nodes or 500 visits each), then the tree rules (ids in order, parents that
+  exist, depth, URLs equal to their normalised form, item and visit caps, only the parts
+  it asked for) and the order (each part's chunks, then exactly one end or failure, nothing
+  after it). A violation, an exit or 120 s of silence kills the process and fails the
+  part. The bookmark and history services check URLs once more before storing.
+- **Paths never come from pages.** HTML files are chosen in a native dialog that main
+  opens for the page's window (behind the dialog guard). Browsers and profiles are named,
+  not located: the page sends a source from a fixed list and an opaque profile id from
+  main's own listing, which main resolves again against a fresh listing of the browser's
+  folder (Chrome's `Default`/`Profile N`, Firefox's `profiles.ini` sections, Safari's one
+  folder). Importing exists only in Settings, which private windows never serve (D-050).
+- **Explicit and read-only.** Other browsers' data is looked up only when Settings →
+  Import opens and read only when the user imports; never written, never watched.
+  Databases are **copied** (with their `-wal` or `-journal` file, copied first so a
+  browser writing meanwhile cannot leave a log that is older than the database; a copy
+  that does not open is made once more) into a private folder
+  (`<userData>/import/dainamo-import-*`, mode 0700), opened read-only (a copy with a
+  journal is opened writable so SQLite can roll it back, then `query_only`), and the copies are
+  deleted when the job ends; leftovers from a crash are deleted at the next start. The
+  copies hold the other browser's history while they exist.
+- **Bounded input, no DOM, no new dependency.** Files over 100 MB and databases over 1 GB
+  (anything but a regular file: FIFOs and devices are refused before opening) are
+  refused. The Netscape HTML tokenizer is linear (hostile 20 MB inputs of several shapes
+  parse in under 5 s in unit tests), with depth 18 below the import folder, 1 MB per tag
+  and 256 open lists. Safari's binary plist parser is our own: offsets and lengths are
+  checked against the file, each object decoded once, cycles and nesting beyond 64
+  refused, dictionaries without a prototype; it is fuzzed in unit tests. **Every walk is
+  bounded:** each entry a parser looks at, skipped ones included, counts against 4× the
+  item limit, and Safari's walk visits each folder dictionary once, so shared objects
+  cannot multiply the work (a crafted 200 KB plist that took 29 s now ends in
+  milliseconds). Chrome's JSON is a plain tree (`JSON.parse` shares nothing) and the HTML
+  tokenizer is linear, so both walks are linear in the file size. One import adds at
+  most 100,000 bookmarks and the newest 250,000 visits of the last 90 days.
+- **Web URLs only, checked twice.** Parsers keep only `bookmarkUrlOf` URLs for bookmarks
+  and `historyUrlOf` URLs for visits (http(s), credentials dropped; fragments dropped from
+  history); `javascript:`, `data:`, `file:`, `place:` and the rest are dropped, as are
+  `ICON` data URLs. Titles are cleaned (D-058) in the process and bounded by the protocol.
+- **Safari and Full Disk Access:** without it macOS refuses the read (EPERM); Dainamo says
+  how to grant it and never asks for it itself. The import process does not `disclaim`
+  responsibility, so a grant to Dainamo covers it.
+- **Test override:** e2e tests point main's `HOME` at fixture profiles through Playwright's
+  access to the main process. No page can change main's environment.
+- `--dainamo-check-import-process` together with `DAINAMO_SMOKE_IMPORT_CHECK=1` (set only
+  by the packaged smoke test; the switch alone does nothing, so a link or shortcut cannot
+  trigger it) runs one import of a one-bookmark file the app writes into its own job
+  folder; it reads nothing else and saves nothing.
 - **Export** escapes every title and URL and writes atomically (a temporary file in the
   target folder, then a rename).
-- Firefox and Safari are not read; Safari's bookmarks need Full Disk Access, which the app
-  does not ask for.
 
 ### Untrusted strings
 

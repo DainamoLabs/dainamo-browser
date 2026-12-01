@@ -134,7 +134,13 @@ function schemaVersion(profile: string): number {
 async function run(
   name: string,
   executable: string,
-  options: { args?: string[]; env?: NodeJS.ProcessEnv; afterStart?: (l: Launch) => string[] },
+  options: {
+    args?: string[]
+    env?: NodeJS.ProcessEnv
+    afterStart?: (l: Launch) => string[]
+    /** A log entry the app must write before it is quit. */
+    waitForLog?: { scope: string; message: string }
+  },
 ): Promise<string[]> {
   const profile = await mkdtemp(join(tmpdir(), 'dainamo-smoke-'))
   const failures: string[] = []
@@ -148,6 +154,10 @@ async function run(
       launched,
       hasLog(profile, 'window', 'browser UI loaded'),
     )
+    if (options.waitForLog !== undefined) {
+      const { scope, message } = options.waitForLog
+      await waitFor(`"${message}"`, launched, hasLog(profile, scope, message))
+    }
     const expected = await latestSchemaVersion()
     const version = schemaVersion(profile)
     if (version !== expected) failures.push(`profile schema is v${version}, expected v${expected}`)
@@ -238,6 +248,17 @@ if (app === undefined || !existsSync(app.executable)) {
 console.log(`Smoke-testing ${app.executable}`)
 
 const failures = await run('starts, stays up and quits cleanly', app.executable, {})
+
+// The import process (D-071) is a separate bundle started by path: it must load from the
+// packaged app and answer main (the switch with the environment variable runs it once on a
+// file of its own; the switch alone does nothing).
+failures.push(
+  ...(await run('starts the import process from the packaged app', app.executable, {
+    args: ['--dainamo-check-import-process'],
+    env: { DAINAMO_SMOKE_IMPORT_CHECK: '1' },
+    waitForLog: { scope: 'import', message: 'import process check passed' },
+  })),
+)
 
 // A file NODE_OPTIONS would load into the main process if the fuse allowed it.
 const probeDir = await mkdtemp(join(tmpdir(), 'dainamo-smoke-probe-'))

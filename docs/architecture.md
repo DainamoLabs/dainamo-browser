@@ -50,6 +50,11 @@ the implementation diverges. Individual decisions and their rationale live in
   downloads. They are served from the privileged `dainamo://` scheme and load **inside tab
   views** like any other page. Back/forward therefore works across internal and external
   pages (see [decisions.md](decisions.md#d-002)).
+- **Import process** (D8, D-071): an Electron `utilityProcess` that main starts for one
+  import of bookmarks or history from another browser or a file, and kills when the import
+  ends, is cancelled or the app quits. It reads and parses the untrusted files; main
+  validates what it sends and saves it. It has no window, no session and no network
+  modules, but it is not OS-sandboxed (see [security.md](security.md)).
 
 ### Why internal pages run in tab views and not in the browser UI
 
@@ -349,16 +354,38 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
     context-menu key the item menu). The tab stop is kept by item id. The
     `focus-bookmarks-bar` command (Cmd+Option+Shift+B / Alt+Shift+B) focuses the window's
     UI and sends it `browser:focus-bookmarks-bar` only if the bar is shown and has items.
-- **Import and export (D5, D-056, D-057)** (`src/main/bookmarks/`):
-  - `bookmark-transfer.ts` asks for paths with native dialogs (`windows/file-dialogs.ts`)
-    and reads regular files only, bounded (10 MB, 25,000 items; D-056). Parsing and
-    inserting run on the main process; the limits bound the stall.
-  - It parses Netscape HTML (`netscape-html.ts`, a bounded tokenizer) or Chrome's
-    `Bookmarks` JSON (`chrome-bookmarks.ts`, listed profiles only) into an
-    `ImportTreeBuilder` tree (web URLs only, item and depth limits), and stores it as a new
-    folder on the bar.
-  - Export writes Netscape HTML atomically (a temporary file, then a rename).
-  - `bookmarks/setup.ts` wires the handlers and the bar's updates.
+- **Export (D5, D-056)** (`src/main/bookmarks/bookmark-transfer.ts`): Netscape HTML,
+  written atomically (a temporary file, then a rename) where a native save dialog says.
+  `bookmarks/setup.ts` wires the handlers and the bar's updates. Importing moved to
+  Settings (D8, below); the page's "Import…" opens `dainamo://settings/import`.
+- **Importing from other browsers and files (D8, D-069 to D-074)** (`src/main/import/`):
+  - `browser-sources.ts` finds Chrome, Firefox (`profiles.ini`) and Safari data under the
+    home folder (read on each use) and resolves a page's opaque profile id to files again.
+  - `browser-import.ts` runs one import at a time: it starts the import process with a job
+    (`protocol.ts`), assembles the bookmarks it sends (`TreeAssembler`, every rule checked
+    again), drops duplicates (`duplicates.ts`) and saves them with
+    `BookmarkService.importTreeInBatches` (1,000 nodes per transaction through
+    `BookmarkRepository.appendNodes`), saves visits with `HistoryService.importVisits`
+    (500 per transaction, same URL and time skipped), yields between batches, reports
+    progress (`import:progress`) and stops after the current batch on cancel or quit. It
+    checks the order of the process's messages per part (chunks, then one end, nothing
+    after) and reports a bookmark save refused midway (folder deleted or moved, bookmarks
+    full) as `stopped` with what was saved. `state()` answers a settings page reloaded or
+    opened meanwhile (`import:state`); `handlers/import.ts` then sends that page the
+    progress and `import:finished` too.
+  - `import-process.ts` wraps the Electron `utilityProcess` (validated messages, flow
+    control, an idle timeout); `setup.ts` forks it with a minimal environment and makes the
+    job's private folder under `<userData>/import`.
+  - The process (`worker/`, one bundle: `out/main/chunks/import-worker-<hash>.js`) reads
+    and parses: Netscape HTML (`bookmarks/netscape-html.ts`), Chrome JSON
+    (`bookmarks/chrome-bookmarks.ts`), Safari's binary plist (`worker/bplist.ts`,
+    `safari-bookmarks.ts`), and copies of SQLite databases opened read-only
+    (`source-files.ts`, `browser-databases.ts`: Firefox bookmarks and history, Chrome and
+    Safari history, times converted in `time.ts`; side files copied before the database,
+    one retry for a torn copy). Trees go through `ImportTreeBuilder` (web URLs only, item
+    and depth limits, every entry looked at counted; Safari folders walked once).
+  - Settings → Import (`renderer/internal/settings/ImportSection.tsx`) only names a source,
+    a profile id and what to import; the summary text is `import-text.ts`.
 - **Opening links from internal pages:** history and bookmark rows are buttons, not
   `href`s. They call `pages:open-url` (http(s) only) for the current tab, a background tab
   (middle or Cmd/Ctrl+click) or a foreground tab (with Shift). New tabs open next to the
@@ -1201,7 +1228,9 @@ becomes instructions. Sensitive actions need explicit user approval (see
 - **Contents:** `app.asar` holds `out/**` without source maps and `package.json`: every
   library, `zod` included, is bundled by Vite and listed in `devDependencies`, so no
   `node_modules` ship (D-036; `scripts/verify-build.ts` checks the main bundle imports only
-  `electron` and `node:` modules). The
+  `electron` and Node built-ins, and that the import process's bundle,
+  `out/main/chunks/import-worker-<hash>.js`, is the only chunk and loads only Node's file,
+  path and SQLite modules; D-071). The
   main process, preloads and renderer files all load from inside the archive:
   `buildPaths` resolves from `import.meta.dirname`, and the `dainamo://` handler reads
   renderer files with `fs.readFile`, which Electron serves from asar. Migrations are
@@ -1221,7 +1250,11 @@ becomes instructions. Sensitive actions need explicit user approval (see
 - **Packaged-only behavior:** refuses to start with a sandbox-disabling switch
   (`src/main/security/sandbox-guard.ts`, the first thing `index.ts` runs; D-036), no
   Develop menu, `ELECTRON_RENDERER_URL` ignored. The browser UI logs `browser UI loaded`
-  once its document has loaded (read by the packaged smoke test).
+  once its document has loaded (read by the packaged smoke test). With
+  `--dainamo-check-import-process` and `DAINAMO_SMOKE_IMPORT_CHECK=1` (both required), the
+  app runs one tiny import in the import process at
+  startup and logs `import process check passed` (the smoke test's proof that the
+  process's bundle loads from `app.asar`).
 
 ## Design system
 

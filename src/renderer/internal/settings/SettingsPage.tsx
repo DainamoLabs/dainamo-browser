@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import {
   Download,
   Gauge,
+  Import,
   Info,
   LayoutGrid,
   Palette,
@@ -17,6 +18,7 @@ import { AboutSection } from './AboutSection'
 import { AiSection } from './AiSection'
 import { AppearanceSection } from './AppearanceSection'
 import { DownloadsSection } from './DownloadsSection'
+import { ImportSection } from './ImportSection'
 import { NewTabSection } from './NewTabSection'
 import { PerformanceSection } from './PerformanceSection'
 import { PrivacySection } from './PrivacySection'
@@ -35,6 +37,7 @@ const ICONS: Readonly<Record<SettingsSectionId, LucideIcon>> = {
   startup: Power,
   newtab: LayoutGrid,
   downloads: Download,
+  import: Import,
   privacy: Shield,
   appearance: Palette,
   performance: Gauge,
@@ -133,6 +136,8 @@ function SectionContent({
       return <AiSection />
     case 'about':
       return <AboutSection />
+    case 'import':
+      return <ImportSection />
     case 'search':
     case 'startup':
     case 'newtab':

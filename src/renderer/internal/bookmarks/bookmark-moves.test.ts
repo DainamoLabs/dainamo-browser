@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dropPlaceOf, dropSlotFor, importMessage, plural } from './bookmark-moves'
+import { dropPlaceOf, dropSlotFor, plural } from './bookmark-moves'
 
 describe('dropPlaceOf', () => {
   it('splits bookmark rows in half and folder rows in quarters', () => {
@@ -31,27 +31,9 @@ describe('dropSlotFor', () => {
   })
 })
 
-describe('importMessage', () => {
-  it('summarises imports and explains failures', () => {
-    expect(
-      importMessage({
-        outcome: 'imported',
-        folderId: 3,
-        title: 'Imported (2026-11-30)',
-        bookmarks: 1,
-        folders: 2,
-        skipped: 3,
-        truncated: true,
-      }),
-    ).toEqual({
-      tone: 'success',
-      text: 'Imported 1 bookmark and 2 folders into “Imported (2026-11-30)” on the bookmarks bar. Left out 3 items that were not web pages. The file had more than can be imported; the rest was left out.',
-    })
-    expect(importMessage({ outcome: 'cancelled' }).tone).toBe('neutral')
-    expect(importMessage({ outcome: 'too-large' })).toEqual({
-      tone: 'error',
-      text: 'That file is too large to import (10 MB at most).',
-    })
+describe('plural', () => {
+  it('counts with grouping and the right ending', () => {
+    expect(plural(1, 'bookmark')).toBe('1 bookmark')
     expect(plural(1200, 'bookmark')).toBe('1,200 bookmarks')
   })
 })

@@ -20,7 +20,6 @@ import type {
   BookmarkFolderListing,
   BookmarkNode,
   BookmarkSubfolderPage,
-  ChromeProfileInfo,
 } from '@shared/ipc/contract'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import { Button } from '../../ui/components/Button'
@@ -32,14 +31,8 @@ import { PageIcon } from '../components/PageIcon'
 import { PageLayout } from '../layout/PageLayout'
 import { dispositionOf, openLink } from '../open-link'
 import { useVisibilityRefresh } from '../use-visibility-refresh'
-import { dropPlaceOf, dropSlotFor, importMessage, type DropPlace } from './bookmark-moves'
-import {
-  ChromeImportDialog,
-  DeleteFolderDialog,
-  fieldClass,
-  FolderNameDialog,
-  MoveDialog,
-} from './BookmarkDialogs'
+import { dropPlaceOf, dropSlotFor, type DropPlace } from './bookmark-moves'
+import { DeleteFolderDialog, fieldClass, FolderNameDialog, MoveDialog } from './BookmarkDialogs'
 import { ROOTS, visibleRows, type Branch } from './folder-tree'
 import { FolderTree } from './FolderTree'
 
@@ -47,6 +40,9 @@ import { FolderTree } from './FolderTree'
 export function isBookmarkableInput(url: string): boolean {
   return /^https?:\/\//i.test(url) && isOpenableUrl(url)
 }
+
+/** Settings → Import, where bookmark files and other browsers are imported from. */
+const IMPORT_SETTINGS_URL = 'dainamo://settings/import'
 
 /**
  * The row being dragged (a bookmark or folder id), remembered by this page when the drag
@@ -71,7 +67,6 @@ type Dialog =
       readonly contents: { readonly bookmarks: number; readonly folders: number }
     }
   | { readonly kind: 'move'; readonly node: BookmarkNode; readonly outline: Outline }
-  | { readonly kind: 'chrome'; readonly profiles: readonly ChromeProfileInfo[] }
 
 interface Notice {
   readonly tone: 'success' | 'error' | 'neutral'
@@ -411,58 +406,27 @@ export function BookmarksPage() {
       })
   }
 
-  const runTransfer = (action: 'import' | 'export' | 'chrome') => {
+  const exportBookmarks = () => {
     if (bridge === undefined) return
-    const api = bridge.bookmarks
     setBusy(true)
     setNotice(null)
-    const done = () => {
-      setBusy(false)
-    }
-    if (action === 'export') {
-      api
-        .exportHtml()
-        .then((outcome) => {
-          if (outcome.outcome === 'exported') {
-            setNotice({
-              tone: 'success',
-              text: `Exported ${outcome.bookmarks.toLocaleString('en-US')} bookmarks.`,
-            })
-          }
-        })
-        .catch((error: unknown) => {
-          report('export')(error)
-          setNotice({ tone: 'error', text: 'Bookmarks could not be exported.' })
-        })
-        .finally(done)
-      return
-    }
-    if (action === 'chrome') {
-      api
-        .listChromeProfiles()
-        .then((profiles) => {
-          setDialog({ kind: 'chrome', profiles })
-        })
-        .catch((error: unknown) => {
-          report('list Chrome profiles')(error)
-          setNotice({ tone: 'error', text: 'Google Chrome’s profiles could not be read.' })
-        })
-        .finally(done)
-      return
-    }
-    api
-      .importHtml()
+    bridge.bookmarks
+      .exportHtml()
       .then((outcome) => {
-        const message = importMessage(outcome)
-        if (message.text !== '') setNotice(message)
-        if (outcome.outcome === 'imported') select(outcome.folderId)
-        else reload()
+        if (outcome.outcome === 'exported') {
+          setNotice({
+            tone: 'success',
+            text: `Exported ${outcome.bookmarks.toLocaleString('en-US')} bookmarks.`,
+          })
+        }
       })
       .catch((error: unknown) => {
-        report('import')(error)
-        setNotice({ tone: 'error', text: 'Bookmarks could not be imported.' })
+        report('export')(error)
+        setNotice({ tone: 'error', text: 'Bookmarks could not be exported.' })
       })
-      .finally(done)
+      .finally(() => {
+        setBusy(false)
+      })
   }
 
   const current = listing.status === 'ready' ? listing.listing : null
@@ -477,28 +441,14 @@ export function BookmarksPage() {
             data-testid="bookmarks-import"
             disabled={busy}
             onClick={() => {
-              runTransfer('import')
+              // Importing (files and other browsers) lives in Settings (D8).
+              window.location.assign(IMPORT_SETTINGS_URL)
             }}
           >
             <Upload size={14} strokeWidth={1.75} aria-hidden="true" />
             Import…
           </Button>
-          <Button
-            data-testid="bookmarks-import-chrome"
-            disabled={busy}
-            onClick={() => {
-              runTransfer('chrome')
-            }}
-          >
-            Import from Chrome…
-          </Button>
-          <Button
-            data-testid="bookmarks-export"
-            disabled={busy}
-            onClick={() => {
-              runTransfer('export')
-            }}
-          >
+          <Button data-testid="bookmarks-export" disabled={busy} onClick={exportBookmarks}>
             <Download size={14} strokeWidth={1.75} aria-hidden="true" />
             Export…
           </Button>
@@ -682,21 +632,6 @@ function PageDialog({
           onMove={async (target) => {
             await api.move(dialog.node.id, target, MAX_BOOKMARK_NODES)
             onDone()
-          }}
-        />
-      )
-    case 'chrome':
-      return (
-        <ChromeImportDialog
-          profiles={dialog.profiles}
-          onCancel={onClose}
-          onImport={async (profile) => {
-            const outcome = await api.importChrome(profile)
-            const message = importMessage(outcome)
-            onDone({
-              ...(message.text !== '' && { notice: message }),
-              ...(outcome.outcome === 'imported' && { select: outcome.folderId }),
-            })
           }}
         />
       )

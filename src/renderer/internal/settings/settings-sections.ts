@@ -7,6 +7,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'startup', label: 'On startup' },
   { id: 'newtab', label: 'New tab' },
   { id: 'downloads', label: 'Downloads' },
+  { id: 'import', label: 'Import' },
   { id: 'privacy', label: 'Privacy' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'performance', label: 'Performance' },

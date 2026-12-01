@@ -94,10 +94,7 @@ const bookmarks = {
   subfolderCount: vi.fn(() => Promise.resolve(501)),
 }
 const transfer = {
-  importHtml: vi.fn(() => Promise.resolve({ outcome: 'cancelled' as const })),
   exportHtml: vi.fn(() => Promise.resolve({ outcome: 'exported' as const, bookmarks: 2 })),
-  listChromeProfiles: vi.fn(() => Promise.resolve([{ id: 'Default', name: 'Person 1' }])),
-  importChrome: vi.fn(() => Promise.resolve({ outcome: 'not-found' as const })),
 }
 const barState = { visible: true, rootId: 1, items: [], total: 0 }
 const bookmarkBar = {
@@ -250,25 +247,12 @@ describe('bookmark IPC handlers', () => {
     expect(bookmarks.move).toHaveBeenLastCalledWith(7, 9, 0, { remember: true })
   })
 
-  it('runs import and export for the page that asked, by its webContents', async () => {
-    await expect(ipc.call('bookmarks:import-html', SENDERS.bookmarks)).resolves.toEqual({
-      ok: true,
-      value: { outcome: 'cancelled' },
-    })
-    expect(transfer.importHtml).toHaveBeenCalledWith(SENDERS.bookmarks)
+  it('runs export for the page that asked, by its webContents', async () => {
     await expect(ipc.call('bookmarks:export-html', SENDERS.bookmarks)).resolves.toEqual({
       ok: true,
       value: { outcome: 'exported', bookmarks: 2 },
     })
     expect(transfer.exportHtml).toHaveBeenCalledWith(SENDERS.bookmarks)
-    await expect(ipc.call('bookmarks:list-chrome-profiles', SENDERS.bookmarks)).resolves.toEqual({
-      ok: true,
-      value: [{ id: 'Default', name: 'Person 1' }],
-    })
-    await expect(
-      ipc.call('bookmarks:import-chrome', SENDERS.bookmarks, { profile: 'Default' }),
-    ).resolves.toEqual({ ok: true, value: { outcome: 'not-found' } })
-    expect(transfer.importChrome).toHaveBeenCalledWith('Default')
   })
 
   it('serves the bar and opens its items through main', async () => {
@@ -461,11 +445,7 @@ describe('bookmark IPC handlers', () => {
     ['bookmarks:add', { parentId: 9, url: `https://a.example/${'x'.repeat(8192)}`, title: '' }],
     ['bookmarks:move', { id: 7, parentId: 9 }],
     ['bookmarks:move', { id: 7, parentId: 9, index: 0, extra: true }],
-    ['bookmarks:import-html', { path: '/etc/passwd' }],
     ['bookmarks:export-html', { path: '/tmp/x.html' }],
-    ['bookmarks:import-chrome', { profile: '' }],
-    ['bookmarks:import-chrome', { profile: 'x'.repeat(65) }],
-    ['bookmarks:import-chrome', {}],
     ['bookmarks:get-bar', { all: true }],
     ['bookmarks:open', { id: 7 }],
     ['bookmarks:open', { id: 7, disposition: 'window' }],
@@ -526,10 +506,7 @@ describe('bookmark IPC handlers', () => {
       ['bookmarks:create-folder', { parentId: 9, title: 'x' }],
       ['bookmarks:add', { parentId: 9, url: 'https://a.example/', title: '' }],
       ['bookmarks:move', { id: 7, parentId: 9, index: 0 }],
-      ['bookmarks:import-html'],
       ['bookmarks:export-html'],
-      ['bookmarks:list-chrome-profiles'],
-      ['bookmarks:import-chrome', { profile: 'Default' }],
       ['bookmarks:drop', { source: { kind: 'bookmark', id: 7 }, parentId: 9, slot: 0 }],
       ['bookmarks:list-subfolders', { parentId: 9 }],
     ]
@@ -553,16 +530,13 @@ describe('bookmark IPC handlers', () => {
         await expect(ipc.call(channel, sender, payload), channel).resolves.toMatchObject(forbidden)
       }
     }
-    // The browser UI cannot list, import or export; the bookmarks page cannot use the bar.
+    // The browser UI cannot list or export; the bookmarks page cannot use the bar.
     for (const channel of [
       'bookmarks:list',
       'bookmarks:list-folder',
       'bookmarks:create-folder',
       'bookmarks:add',
-      'bookmarks:import-html',
       'bookmarks:export-html',
-      'bookmarks:list-chrome-profiles',
-      'bookmarks:import-chrome',
       'bookmarks:list-subfolders',
     ]) {
       const payload = pageChannels.find(([name]) => name === channel)?.[1]

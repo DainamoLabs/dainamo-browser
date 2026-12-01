@@ -1,14 +1,16 @@
-import { MAX_BOOKMARK_TITLE_LENGTH, type BookmarkRoot } from '@shared/bookmarks'
+import { MAX_BOOKMARK_NODES, MAX_BOOKMARK_TITLE_LENGTH, type BookmarkRoot } from '@shared/bookmarks'
 import { bookmarkUrlOf } from '@shared/url/web-page-url'
 import { cleanText, prefix } from '../context-menu/menu-text'
 import type { Logger } from '../logging'
 import {
   BookmarkTreeError,
+  type AppendedNode,
   type Bookmark,
   type BookmarkChanges,
   type BookmarkNode,
   type BookmarkRepository,
   type BookmarkTree,
+  type BookmarkTreeErrorCode,
   type BookmarkTreeInput,
   type TreeFolder,
 } from '../storage/bookmark-repository'
@@ -103,6 +105,27 @@ export interface BookmarkService {
     title: string,
     tree: readonly BookmarkTreeInput[],
   ): Promise<{ folder: BookmarkNode; bookmarks: number; folders: number }>
+  /**
+   * Adds an imported tree as a new folder at the end of the bookmarks bar, `batchSize` nodes
+   * per transaction, awaiting `options.pause()` between batches so the main process stays
+   * responsive (D-070). URLs are checked first, as in `importTree`; BookmarkTreeError
+   * 'too-many' is thrown before anything is added if the tree cannot fit. When
+   * `options.stopped()` turns true (the user cancelled), it stops after the current batch:
+   * what was added stays, and `complete` is false. A batch the tree refuses once saving has
+   * begun (the user deleted or moved the import folder meanwhile, or bookmarks filled up)
+   * also stops it: what was added stays, `complete` is false and `refused` names why.
+   */
+  importTreeInBatches(
+    title: string,
+    tree: readonly BookmarkTreeInput[],
+    options: ImportBatchOptions,
+  ): Promise<{
+    folder: BookmarkNode
+    bookmarks: number
+    folders: number
+    complete: boolean
+    refused: BookmarkTreeErrorCode | null
+  }>
   /** Both roots with their subtrees (export). */
   exportTree(): Promise<{ bar: BookmarkTree; other: BookmarkTree }>
   /** How many bookmarks and folders there are (roots not counted). */
@@ -119,6 +142,15 @@ export interface BookmarkService {
   onUrlReleased(listener: (urls: readonly string[]) => void): () => void
 }
 
+/** How `importTreeInBatches` paces itself. */
+export interface ImportBatchOptions {
+  readonly batchSize: number
+  /** Awaited between batches (a macrotask, so input and IPC run in between). */
+  readonly pause: () => Promise<void>
+  /** True once the import should stop. */
+  readonly stopped: () => boolean
+}
+
 /**
  * Cleans a title for storage (D-058): control (C0 and C1), bidi, zero-width and BOM
  * characters removed, whitespace runs collapsed to one space, trimmed, and at most
@@ -128,6 +160,25 @@ export function cleanBookmarkTitle(title: string): string {
   // Cleaning only drops characters, so looking at a bounded prefix is enough.
   const cleaned = cleanText(prefix(title, MAX_BOOKMARK_TITLE_LENGTH * 4))
   return prefix(cleaned, MAX_BOOKMARK_TITLE_LENGTH).trimEnd()
+}
+
+/**
+ * An imported tree with every title cleaned. Defence in depth: the parsers drop non-web URLs
+ * and clean titles, and nothing else may get stored, so one URL that is not a normalised web
+ * URL refuses the whole import (InvalidBookmarkUrlError).
+ */
+function checkedImport(items: readonly BookmarkTreeInput[]): BookmarkTreeInput[] {
+  return items.map((item) => {
+    if (item.kind === 'folder') {
+      return {
+        kind: 'folder',
+        title: cleanBookmarkTitle(item.title),
+        children: checkedImport(item.children),
+      }
+    }
+    if (bookmarkUrlOf(item.url) !== item.url) throw new InvalidBookmarkUrlError()
+    return { kind: 'url', title: cleanBookmarkTitle(item.title), url: item.url }
+  })
 }
 
 /** A folder name that is empty once cleaned. */
@@ -320,19 +371,7 @@ export async function createBookmarkService(
     async importTree(title, tree) {
       // Defence in depth: the parsers drop non-web URLs and clean titles, and nothing else
       // may get stored. Trees come from `ImportTreeBuilder`, whose depth is bounded (D-056).
-      const checked = (items: readonly BookmarkTreeInput[]): BookmarkTreeInput[] =>
-        items.map((item) => {
-          if (item.kind === 'folder') {
-            return {
-              kind: 'folder',
-              title: cleanBookmarkTitle(item.title),
-              children: checked(item.children),
-            }
-          }
-          if (bookmarkUrlOf(item.url) !== item.url) throw new InvalidBookmarkUrlError()
-          return { kind: 'url', title: cleanBookmarkTitle(item.title), url: item.url }
-        })
-      const clean = checked(tree)
+      const clean = checkedImport(tree)
       const result = await repository.insertTree(repository.roots.bar, folderName(title), clean)
       const add = (items: readonly BookmarkTreeInput[]) => {
         for (const item of items) {
@@ -343,6 +382,81 @@ export async function createBookmarkService(
       add(clean)
       changed()
       return result
+    },
+
+    async importTreeInBatches(title, tree, options) {
+      // Parents before children, each with the index of its parent in this list (-1: the
+      // new folder). Titles and URLs are checked batch by batch (as `importTree` checks
+      // them), so no single step walks the whole tree on the main thread.
+      const flat: { readonly node: BookmarkTreeInput; readonly parent: number }[] = []
+      const stack = [...tree].reverse().map((node) => ({ node, parent: -1 }))
+      for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+        flat.push(next)
+        if (next.node.kind === 'folder') {
+          const index = flat.length - 1
+          for (let child = next.node.children.length - 1; child >= 0; child -= 1) {
+            const node = next.node.children[child]
+            if (node !== undefined) stack.push({ node, parent: index })
+          }
+        }
+      }
+      if ((await repository.count()) + flat.length + 1 > MAX_BOOKMARK_NODES) {
+        throw new BookmarkTreeError('too-many')
+      }
+      const folder = await repository.addFolder({
+        parentId: repository.roots.bar,
+        title: folderName(title),
+      })
+      const ids: number[] = []
+      let bookmarks = 0
+      let folders = 1
+      let refused: BookmarkTreeErrorCode | null = null
+      // A refusal mid-way (the folder deleted or moved meanwhile) ends the import, keeping
+      // what was added; anything else is a bug or a storage failure and is thrown.
+      const appendBatch = (nodes: AppendedNode[]) =>
+        repository.appendNodes(nodes).catch((error: unknown) => {
+          if (error instanceof BookmarkTreeError) return error
+          throw error
+        })
+      const size = Math.max(1, options.batchSize)
+      try {
+        for (let start = 0; start < flat.length; start += size) {
+          if (start > 0) {
+            await options.pause()
+            if (options.stopped()) break
+          }
+          const batch = flat.slice(start, start + size)
+          const added = await appendBatch(
+            batch.map(({ node, parent }) => {
+              let ref: AppendedNode['parent'] = { id: folder.id }
+              if (parent >= start) ref = { index: parent - start }
+              else if (parent >= 0) ref = { id: ids[parent] ?? -1 }
+              if (node.kind === 'url' && bookmarkUrlOf(node.url) !== node.url) {
+                throw new InvalidBookmarkUrlError()
+              }
+              return {
+                parent: ref,
+                url: node.kind === 'url' ? node.url : null,
+                title: cleanBookmarkTitle(node.title),
+              }
+            }),
+          )
+          if (added instanceof BookmarkTreeError) {
+            refused = added.code
+            break
+          }
+          ids.push(...added)
+          for (const { node } of batch) {
+            if (node.kind === 'url') {
+              count(node.url, 1)
+              bookmarks += 1
+            } else folders += 1
+          }
+        }
+      } finally {
+        changed()
+      }
+      return { folder, bookmarks, folders, complete: ids.length === flat.length, refused }
     },
 
     async exportTree() {

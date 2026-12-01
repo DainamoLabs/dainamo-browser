@@ -1,10 +1,13 @@
 import { contextBridge } from 'electron'
 import type { InternalBridge } from '@shared/bridge/internal-bridge'
 import type { HistoryClearRange } from '@shared/history'
+import type { ImportSource } from '@shared/import'
 import type {
   ClearBrowsingDataRequest,
   DownloadEvent,
   HistoryCursor,
+  ImportFinished,
+  ImportProgress,
   NewTabPreferenceKey,
   OpenDisposition,
   PageSettableSettingKey,
@@ -82,10 +85,7 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
           ...(parentId !== undefined && { parentId }),
           ...(after !== undefined && { after }),
         }),
-      importHtml: () => invoke('bookmarks:import-html'),
       exportHtml: () => invoke('bookmarks:export-html'),
-      listChromeProfiles: () => invoke('bookmarks:list-chrome-profiles'),
-      importChrome: (profile: string) => invoke('bookmarks:import-chrome', { profile }),
     }),
     pages: Object.freeze({
       openUrl: (url: string, disposition: OpenDisposition) =>
@@ -134,6 +134,27 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         subscribe('settings:changed', listener),
       getDefaultBrowser: () => invoke('default-browser:get-status'),
       makeDefaultBrowser: () => invoke('default-browser:make-default'),
+    }),
+    import: Object.freeze({
+      listBrowsers: () => invoke('import:list-browsers'),
+      start: (request: {
+        readonly source: ImportSource
+        readonly profile?: string
+        readonly bookmarks: boolean
+        readonly history: boolean
+      }) =>
+        invoke('import:start', {
+          source: request.source,
+          bookmarks: request.bookmarks,
+          history: request.history,
+          ...(request.profile !== undefined && { profile: request.profile }),
+        }),
+      cancel: () => invoke('import:cancel'),
+      state: () => invoke('import:state'),
+      onProgress: (listener: (progress: ImportProgress) => void) =>
+        subscribe('import:progress', listener),
+      onFinished: (listener: (finished: ImportFinished) => void) =>
+        subscribe('import:finished', listener),
     }),
     permissions: Object.freeze({
       list: () => invoke('permissions:list'),

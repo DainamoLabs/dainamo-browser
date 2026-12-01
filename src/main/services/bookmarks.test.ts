@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { MAX_BOOKMARK_NODES } from '@shared/bookmarks'
 import { createBookmarkRepository } from '../storage/bookmark-repository'
 import { openTestDatabase, testLogger } from '../storage/testing'
 import {
@@ -199,6 +200,117 @@ describe('bookmark service', () => {
         ]),
       ).rejects.toBeInstanceOf(InvalidBookmarkUrlError)
     }
+    await expect(service.count()).resolves.toBe(0)
+  })
+
+  it('imports a tree in batches, parents across batch boundaries included (D-070)', async () => {
+    const { service, repository } = await setup()
+    const listener = vi.fn()
+    service.onChange(listener)
+    const pause = vi.fn(() => Promise.resolve())
+    const result = await service.importTreeInBatches(
+      'Imported from Firefox (2026-12-01)',
+      [
+        {
+          kind: 'folder',
+          title: 'Outer‮',
+          children: [
+            { kind: 'url', title: 'A', url: 'https://a.example/' },
+            {
+              kind: 'folder',
+              title: 'Inner',
+              children: [
+                { kind: 'url', title: 'B', url: 'https://b.example/' },
+                { kind: 'url', title: 'C', url: 'https://c.example/' },
+              ],
+            },
+          ],
+        },
+        { kind: 'url', title: 'D', url: 'https://d.example/' },
+      ],
+      { batchSize: 2, pause, stopped: () => false },
+    )
+    expect(result).toMatchObject({ bookmarks: 4, folders: 3, complete: true })
+    // Six nodes in batches of two: a pause before each later batch.
+    expect(pause).toHaveBeenCalledTimes(2)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(service.isBookmarked('https://c.example/')).toBe(true)
+    const tree = await repository.subtree(result.folder.id)
+    const titles = (node: typeof tree): unknown =>
+      node === null
+        ? null
+        : node.kind === 'folder'
+          ? [node.title, node.children.map((child) => titles(child))]
+          : node.title
+    expect(titles(tree)).toEqual([
+      'Imported from Firefox (2026-12-01)',
+      [['Outer', ['A', ['Inner', ['B', 'C']]]], 'D'],
+    ])
+  })
+
+  it('stops between batches when asked and keeps what it saved', async () => {
+    const { service } = await setup()
+    let batches = 0
+    const result = await service.importTreeInBatches(
+      'Imported',
+      Array.from({ length: 10 }, (_, index) => ({
+        kind: 'url' as const,
+        title: String(index),
+        url: `https://e${String(index)}.example/`,
+      })),
+      {
+        batchSize: 3,
+        pause: () => {
+          batches += 1
+          return Promise.resolve()
+        },
+        stopped: () => batches >= 2,
+      },
+    )
+    expect(result).toMatchObject({ bookmarks: 6, folders: 1, complete: false })
+    await expect(service.count()).resolves.toBe(7)
+  })
+
+  it('stops a batched import whose folder was deleted meanwhile, reporting what it added', async () => {
+    const { service, repository } = await setup()
+    let folderId = -1
+    const result = await service.importTreeInBatches(
+      'Imported',
+      Array.from({ length: 10 }, (_, index) => ({
+        kind: 'url' as const,
+        title: String(index),
+        url: `https://e${String(index)}.example/`,
+      })),
+      {
+        batchSize: 4,
+        pause: async () => {
+          const [folder] = (await repository.children(repository.roots.bar)).slice(-1)
+          folderId = folder?.id ?? -1
+          await service.remove(folderId)
+        },
+        stopped: () => false,
+      },
+    )
+    expect(result).toMatchObject({ bookmarks: 4, complete: false, refused: 'not-found' })
+    expect(result.folder.id).toBe(folderId)
+    await expect(service.count()).resolves.toBe(0)
+    expect(service.isBookmarked('https://e0.example/')).toBe(false)
+  })
+
+  it('refuses a batched import that would pass the bookmark limit, adding nothing', async () => {
+    const { service } = await setup()
+    const tree = Array.from({ length: MAX_BOOKMARK_NODES }, (_, index) => ({
+      kind: 'url' as const,
+      title: '',
+      url: `https://e${String(index)}.example/`,
+    }))
+    await expect(
+      service.importTreeInBatches('Imported', tree, {
+        batchSize: 1000,
+        pause: () => Promise.resolve(),
+        stopped: () => false,
+      }),
+    ).rejects.toMatchObject({ code: 'too-many' })
     await expect(service.count()).resolves.toBe(0)
   })
 

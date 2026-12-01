@@ -1,7 +1,6 @@
 import { constants } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { MAX_IMPORT_BYTES } from '@shared/bookmarks'
 import type { Logger } from '../logging'
 import { ImportTreeBuilder, type ImportLimits, type ParsedBookmarks } from './import-tree'
 
@@ -38,10 +37,15 @@ export function chromeUserDataDir(
   }
 }
 
-/** A Chrome profile with a bookmarks file. `id` is its folder name ("Default", "Profile 1"). */
+/**
+ * A Chrome profile with a bookmarks or a history file. `id` is its folder name ("Default",
+ * "Profile 1").
+ */
 export interface ChromeProfile {
   readonly id: string
   readonly name: string
+  readonly bookmarks: boolean
+  readonly history: boolean
 }
 
 /** Profile folder names Chrome creates; nothing else (no path separators, no `..`). */
@@ -122,7 +126,10 @@ function profileNames(
   return names
 }
 
-/** Chrome profiles in `userDataDir` that have a bookmarks file. Empty if Chrome is absent. */
+/**
+ * Chrome profiles in `userDataDir` that have a bookmarks or history file. Empty if Chrome is
+ * absent.
+ */
 export async function listChromeProfiles(
   userDataDir: string,
   log: Pick<Logger, 'warn'>,
@@ -141,14 +148,18 @@ export async function listChromeProfiles(
     },
   )
   const profiles: ChromeProfile[] = []
+  const isFile = async (path: string) =>
+    (
+      await stat(path).catch((error: unknown) => {
+        if (isMissing(error)) return null
+        throw error
+      })
+    )?.isFile() === true
   for (const id of entries.filter(isChromeProfileId).sort(byProfileOrder)) {
     if (profiles.length >= MAX_PROFILES) break
-    const info = await stat(join(userDataDir, id, 'Bookmarks')).catch((error: unknown) => {
-      if (isMissing(error)) return null
-      throw error
-    })
-    if (info?.isFile() !== true) continue
-    profiles.push({ id, name: names.get(id) ?? id })
+    const bookmarks = await isFile(join(userDataDir, id, 'Bookmarks'))
+    const history = await isFile(join(userDataDir, id, 'History'))
+    if (bookmarks || history) profiles.push({ id, name: names.get(id) ?? id, bookmarks, history })
   }
   return profiles
 }
@@ -158,12 +169,6 @@ function byProfileOrder(a: string, b: string): number {
   const rank = (id: string) =>
     id === 'Default' ? -1 : Number.parseInt(id.replace(/\D/g, '') || '0', 10)
   return rank(a) - rank(b)
-}
-
-/** Reads profile `id`'s bookmarks file; null if it is missing or larger than the limit. */
-export function readChromeBookmarks(userDataDir: string, id: string): Promise<Buffer | null> {
-  if (!isChromeProfileId(id)) return Promise.resolve(null)
-  return readBoundedFile(join(userDataDir, id, 'Bookmarks'), MAX_IMPORT_BYTES)
 }
 
 /** Chrome's root folders, in its order, with the names Dainamo gives them. */

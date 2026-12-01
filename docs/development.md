@@ -143,12 +143,16 @@ EnableNodeCliInspectArguments fuse disables. After `npm run dist:dir` (or `dist`
   (not the integrity hash embedded in the exe). It unpacks every `.deb` with `ar` and `tar`
   and fails if a desktop entry or install script passes a sandbox-disabling switch, and it
   fails on any AppImage (D-036).
-- `scripts/smoke-packaged.ts` launches the host's packaged app three times with a
+- `scripts/smoke-packaged.ts` launches the host's packaged app four times with a
   throwaway profile and `--use-mock-keychain` (so a rebuilt, differently signed app never
   waits on a keychain prompt for its cookie key). First: it must log "browser UI loaded",
   migrate the database to the latest schema, stay up for 5 s, quit with exit code 0 on
-  SIGTERM and log no warnings or errors. Second: with `ELECTRON_RUN_AS_NODE`,
-  `NODE_OPTIONS`, `--inspect` and a dev-server URL set, which the app must ignore. Third:
+  SIGTERM and log no warnings or errors. Second: the same with
+  `--dainamo-check-import-process` and `DAINAMO_SMOKE_IMPORT_CHECK=1` (the switch alone
+  does nothing), which must also log "import process check passed"
+  (the import process's bundle loads from `app.asar` and answers; D-071). Third: with
+  `ELECTRON_RUN_AS_NODE`,
+  `NODE_OPTIONS`, `--inspect` and a dev-server URL set, which the app must ignore. Fourth:
   with `--no-sandbox`, which it must refuse (on macOS an error dialog appears briefly; the
   test kills the app once the refusal is logged). POSIX only; verified on macOS.
 
@@ -160,10 +164,14 @@ Run both with `npm run test:packaged`.
 electron-builder through jiti; D-035). `npm run dist*` runs `npm run build` first, so the
 package always contains a fresh `out/`.
 
-- **Contents:** `app.asar` holds `out/**` (no source maps) and `package.json`, 11 files.
+- **Contents:** `app.asar` holds `out/**` (no source maps) and `package.json` (18 files at
+  D8).
   Every library, `zod` included, is bundled into `out/` by Vite and listed in
   `devDependencies`, so no `node_modules` ship (D-036); `scripts/verify-build.ts` fails if
-  the main bundle imports anything but `electron` and `node:` modules. `asarUnpack` is set
+  the main bundle imports anything but `electron` and Node built-ins, or if the import
+  process's bundle (`out/main/chunks/import-worker-<hash>.js`, the only chunk allowed next
+  to `out/main/index.js`) loads anything but `node:fs`, `node:fs/promises`, `node:path`
+  and `node:sqlite` (D-071); the package check requires that bundle inside `app.asar`. `asarUnpack` is set
   up for `sqlite-vec`'s loadable library, which is not a dependency yet (Phase 5), so
   nothing is unpacked today.
 - **Fuses** are flipped in the `afterPack` hook from the table in

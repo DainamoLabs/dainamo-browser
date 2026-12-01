@@ -880,74 +880,6 @@ All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public 
 - Known gaps carried from milestones: real key presses (menu accelerators) not automated,
   camera/microphone prompts not exercised end to end, `sqlite-vec` not yet installed.
 
-### D9 — Bookmarks bar drag and drop and keyboard, bookmarks page tree
-
-- Bar drag and drop (D-075): items reorder by drag with D7's 2 px accent marker; dropped on
-  a folder's middle half, an item goes into it (no hover-open). The address bar's page
-  icon, a tab dragged out of the strip (the tab stays) and links from web pages or other
-  apps (http(s) only, the link's text as a plain-text title) become bookmarks where they
-  are dropped. Every drop is one intent, `bookmarks:drop {source, parentId, slot}`; main
-  converts the slot, checks parent, cycles and bounds, and refuses targets that are not on
-  the bar. Esc cancels. Private windows' drops create bookmarks, as in Chrome.
-- Bar keyboard (D-077): a toolbar with one tab stop; Left/Right/Home/End, Enter/Space
-  open, Down or Enter on a folder or "»" opens its menu, Shift+F10 or the context-menu key
-  opens the item menu. "Focus Bookmarks Bar": Cmd+Option+Shift+B on macOS, Alt+Shift+B
-  elsewhere. Focus rings use the theme's `--focus-ring`.
-- Bookmarks page (D-076): the folder tree loads subfolders when a folder is expanded
-  (`bookmarks:list-subfolders`, 500 per page, keyset-paged), is virtualized, follows the
-  ARIA tree pattern, and takes row drops through the same `bookmarks:drop` intent.
-
-**Status: done (2026-12-01), after a review.** Verified results on macOS arm64:
-
-- `npm run check` passes: 1,758 unit tests in 143 files. New tests cover `indexForSlot`,
-  bar hit testing (gaps, folder middles, a folder never into itself, no-op drops), the bar
-  and tree key handlers, dropped-link URL and title parsing (schemes, comments, length,
-  surrogates, markup and entities) and the page icon's escaped link, the per-drag record
-  (its own token, a stale drag forgotten, a forged prefix refused), tree rows (lazy
-  branches, "more" and loading rows, a damaged tree listed twice), the row window,
-  subfolder paging and its query plan (index only, no temporary B-tree), the window under
-  the pointer, the focus command's binding (including macOS's Option letter), and IPC
-  valid/invalid/forbidden for `bookmarks:drop`, `bookmarks:list-subfolders` (paging after a
-  folder's current position; restarted when it is gone, moved or not a folder) and
-  `tabs:drag-over-own-window`.
-- `npm run test:e2e` passes: 188 tests. New in `bookmark-drag-drop.spec.ts` (3):
-  reorder by mouse drag with the marker shown; a drop into a bar folder; the page icon
-  dropped between items; a tab dragged from the strip onto the bar bookmarking its page
-  and keeping the tab; Esc cancelling; link drops (bidi title cleaned; `javascript:`,
-  `file:` and `dainamo:` ignored by the UI and refused by main through IPC; a forged
-  per-drag type ignored while a page-icon drag whose source never ended is remembered);
-  main refusing a target below the bar; a link dropped on a private window's bar creating
-  a bookmark; the keyboard (the focus command doing nothing with an empty or hidden bar,
-  leaving the page's input focused and never focusing the browser UI; one tab stop,
-  arrows, Home/End, Down opening a folder's menu and not a bookmark's, Shift+F10 the item
-  menu; the tab stop and focus following their item when one is added before it, and the
-  neighbour taking the focus when it is deleted; Enter opening a bookmark); and a
-  100,000-node profile (5,000 folders, 95,000 bookmarks): the tree lazy (41 rows, then
-  542 with under 120 drawn), "Show 500 more", the tree keys, a row dragged onto a tree
-  folder, a folder dragged into its own subfolder refused, a collapsed ancestor staying
-  collapsed when the page refreshes, "Show more" after a folder was deleted and after one
-  was added elsewhere (nothing skipped or repeated), and a forged drop on the page moving
-  nothing. Updated: the browser UI's bridge keys.
-- Timings in that profile (built app, six runs): opening the page 89–150 ms, expanding a
-  folder with 1,199 subfolders 51–66 ms, showing 500 more 95–98 ms, selecting a folder
-  with 99 subfolders and 19 bookmarks 108–124 ms.
-- Mutation checks: removing the repository's cycle guard in `move` fails 1 unit test and
-  the e2e cycle step. Honouring a remembered drag without its per-drag type fails 2 unit
-  tests and both drag e2e tests (the stale page-icon drag, the forged page drop). Reading
-  the page's old `application/x-dainamo-bookmark` type again fails the forged-drop e2e
-  step. Every file was restored from a backup and compared with `cmp`.
-
-Limitations: **Windows and Linux were never run**. A link dragged from a real web page
-into the bar was not automated (Playwright cannot drag between two webContents): the drop
-events were dispatched on the bar with a real `DataTransfer`. Playwright's HTML drag sends
-no `dragover` between press and release, so the marker checks dispatch one with the drag's
-own types. The tab drop used D7's stubbed cursor point; overlapping windows were checked
-in unit tests only. The focus command was checked by counting main's focus calls, since
-the test window has no OS focus. Native menus opened from the keyboard were captured,
-never shown, so moving inside them by keyboard is unverified. A tab can be dropped only
-on its own window's bar; a bar item dragged into another window's bar arrives as a link
-copy, not a move. The "Move to…" dialog still loads every folder.
-
 ## Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere)
 
 | Action                              | Shortcut                                                                         |
@@ -1506,6 +1438,164 @@ physical keyboard or an IME. Electron cannot see `beforeunload` handlers or mous
 form changes (D-066). Native menus were captured, never seen on screen. The strip no
 longer slides tabs aside during a drag (a marker shows the drop), and no floating tab
 image follows the pointer outside the window.
+
+### D8 — Importing from other browsers
+
+- One flow in Settings → Import (D-074): the browsers found (Chrome, Firefox, Safari) plus
+  "Bookmarks HTML file", a profile picker, "Bookmarks" and "History from the last 90
+  days", progress, Cancel and a summary (imported, duplicates skipped, left out, cut short,
+  failures with what to do) linking to the new folder. The bookmarks page's "Import…"
+  opens it; D5's Chrome dialog and import channels are gone, export stays.
+- Parsing off the main process (D-071): an Electron utility process per import, one
+  self-contained bundle checked after every build and inside the package, a validated
+  protocol with flow control and an idle timeout, killed when done, on cancel and at quit.
+  Databases are copied (side files first: `-wal` or `-journal`; one retry for a torn
+  copy) to a private folder, opened read-only and deleted. Every parser walk is bounded
+  by the entries it looks at; main checks the process's message order per part.
+- Saving in batches (D-070): bookmarks 1,000 nodes and visits 500 per transaction, the
+  event loop free in between; duplicates skipped (a URL bookmarked anywhere; a visit with
+  the same URL and time); cancel keeps what was saved; a save refused midway (the import
+  folder deleted or moved, bookmarks full) reports what was saved as "stopped early". A
+  settings page reloaded or opened during an import shows it with progress and Cancel. Limits raised (D-069): 100 MB
+  files, 1 GB databases, 100,000 bookmarks, the newest 250,000 visits of 90 days.
+- Sources (D-072, D-073): Firefox bookmarks and history from `places.sqlite` via
+  `profiles.ini` (macOS, Windows, Linux with snap and Flatpak paths); Safari bookmarks
+  (our own bounded bplist parser; the Reading List becomes a folder) and `History.db`,
+  with Full Disk Access explained when macOS refuses; Chrome bookmarks and `History`.
+  History keeps visit times and typed visits, http(s) only, and feeds address-bar
+  suggestions.
+
+**Status: done (2026-12-01), rebased onto D9.** Verified results on macOS arm64 after the
+rebase:
+
+- `npm run check` passes: 1,866 unit tests in 156 files (1,810 in 153 before the rebase). New tests cover the bplist
+  parser (every value type, shared objects decoded once, cycles, depth, offsets and
+  lengths outside the file, truncation, and 25,000 mutated or random files that may raise
+  only its own error), Safari bookmarks (special folders, Reading List, proxies, names
+  like `constructor`, a small file describing a huge tree), Chrome/Firefox/Safari history
+  and Firefox bookmarks from fixture databases (time conversions, frames and failed loads
+  left out, typed visits, a self-containing folder, limits, a database of the wrong
+  browser), source files (EPERM/EACCES mapping, a FIFO refused, size limits, a copy with
+  WAL-only data deleted afterwards, the original untouched), the job runner (chunks,
+  limits, failures per task, one copy for bookmarks and history), the process wrapper
+  (invalid messages, crash, idle timeout), profile detection and `profiles.ini`, the
+  duplicate rule, `appendNodes`, batched tree import and history import (duplicates,
+  typed counts, titles, suggestions), the import service with the real job run in-process
+  (second import skips everything, HTML dialog, protocol violations, busy, cancel, crash),
+  the summary text, the build and package checks, and IPC valid/invalid/forbidden for the
+  new channels.
+- Main-thread pacing, measured (in-memory database, test file run alone): 100,000 visits
+  in 402 slices, longest 8.8 ms; 99,000 bookmarks and folders in 199 slices, longest
+  13.3 ms. In the parallel suite slices reached up to about 125 ms under CPU contention,
+  so the test asserts a median under 25 ms and no slice over 250 ms. Parsing, measured
+  outside the app: 100 MB of HTML in 0.5 s, 120 MB of Chrome JSON in 0.4 s, a 35 MB
+  Safari plist in 0.84 s.
+- `npm run test:e2e` passes: 192 tests (189 before the rebase). New: 4 in `import.spec.ts` (Firefox and
+  Chrome fixture profiles under a temporary `HOME`: bookmarks with separators and
+  `place:` left out, history on the history page at its own day and in address-bar
+  suggestions, a second import skipping everything; an HTML file and, on macOS, a Safari
+  fixture with its Reading List and history; an unreadable `History` and a damaged
+  `Bookmarks` reported without a crash; cancelling a 150,000-visit import keeping what was
+  saved, found again with Cancel after a page reload, with the import process gone
+  afterwards). Updated: `bookmark-folders.spec.ts`
+  (export, and "Import…" opening Settings → Import) and the internal bridge keys.
+- `npm run dist:dir && npm run test:packaged` passes: the package check finds the import
+  process's bundle in `app.asar`, and the smoke test's new run with
+  `--dainamo-check-import-process` (and `DAINAMO_SMOKE_IMPORT_CHECK=1`) sees it start and
+  answer from the packaged app.
+- Review fixes (independent review, scratchpad probes): the Safari walk counts every
+  entry and walks each folder dictionary once (the 200 KB plist that took 29 s ends in
+  milliseconds); a bookmark save refused midway is reported with what was saved; message
+  order enforced per part; side files copied before the database with one retry; the
+  packaged-check switch needs `DAINAMO_SMOKE_IMPORT_CHECK=1` too; `import:state` and
+  `import:finished` for a reloaded page; temp-folder removal tested on success, cancel and
+  crash. Each fix was mutation-checked (disabling it fails at least one test; the reload
+  e2e test fails without the state query) and the files restored and compared.
+- Mutation checks: disabling the bookmark duplicate rule fails 3 unit tests; disabling the
+  history duplicate check fails 2; disabling the file and database size checks (both
+  layers: before and after opening or copying) fails 2; letting the job runner pass the
+  visit cap fails 1, and dropping main's own visit cap fails 1. Each file was restored
+  from its backup and compared.
+
+Limitations: **Windows and Linux were never run**; their Chrome and Firefox paths
+(including snap and Flatpak) are documented, not verified. Every browser was checked with
+**fixture profiles** built by the tests, never a real Chrome, Firefox or Safari install or
+their newest schemas. Safari under real macOS privacy protection was not tried: the
+Full Disk Access message is driven by an EPERM mapping that is unit-tested only. The
+import process is not OS-sandboxed: Electron's utility processes run with the user's file
+access, and Node's permission model is not honoured there (D-071). Pacing was measured
+with an in-memory database, not the profile file on disk. Cancel keeps what was saved; there is
+no undo. Not imported: passwords, cookies, autofill, open tabs, favicons, Firefox tags and
+keywords, other Chromium browsers, and history older than 90 days. Migration 011 was not
+needed.
+
+### D9 — Bookmarks bar drag and drop and keyboard, bookmarks page tree
+
+- Bar drag and drop (D-075): items reorder by drag with D7's 2 px accent marker; dropped on
+  a folder's middle half, an item goes into it (no hover-open). The address bar's page
+  icon, a tab dragged out of the strip (the tab stays) and links from web pages or other
+  apps (http(s) only, the link's text as a plain-text title) become bookmarks where they
+  are dropped. Every drop is one intent, `bookmarks:drop {source, parentId, slot}`; main
+  converts the slot, checks parent, cycles and bounds, and refuses targets that are not on
+  the bar. Esc cancels. Private windows' drops create bookmarks, as in Chrome.
+- Bar keyboard (D-077): a toolbar with one tab stop; Left/Right/Home/End, Enter/Space
+  open, Down or Enter on a folder or "»" opens its menu, Shift+F10 or the context-menu key
+  opens the item menu. "Focus Bookmarks Bar": Cmd+Option+Shift+B on macOS, Alt+Shift+B
+  elsewhere. Focus rings use the theme's `--focus-ring`.
+- Bookmarks page (D-076): the folder tree loads subfolders when a folder is expanded
+  (`bookmarks:list-subfolders`, 500 per page, keyset-paged), is virtualized, follows the
+  ARIA tree pattern, and takes row drops through the same `bookmarks:drop` intent.
+
+**Status: done (2026-12-01), after a review.** Verified results on macOS arm64:
+
+- `npm run check` passes: 1,758 unit tests in 143 files. New tests cover `indexForSlot`,
+  bar hit testing (gaps, folder middles, a folder never into itself, no-op drops), the bar
+  and tree key handlers, dropped-link URL and title parsing (schemes, comments, length,
+  surrogates, markup and entities) and the page icon's escaped link, the per-drag record
+  (its own token, a stale drag forgotten, a forged prefix refused), tree rows (lazy
+  branches, "more" and loading rows, a damaged tree listed twice), the row window,
+  subfolder paging and its query plan (index only, no temporary B-tree), the window under
+  the pointer, the focus command's binding (including macOS's Option letter), and IPC
+  valid/invalid/forbidden for `bookmarks:drop`, `bookmarks:list-subfolders` (paging after a
+  folder's current position; restarted when it is gone, moved or not a folder) and
+  `tabs:drag-over-own-window`.
+- `npm run test:e2e` passes: 188 tests. New in `bookmark-drag-drop.spec.ts` (3):
+  reorder by mouse drag with the marker shown; a drop into a bar folder; the page icon
+  dropped between items; a tab dragged from the strip onto the bar bookmarking its page
+  and keeping the tab; Esc cancelling; link drops (bidi title cleaned; `javascript:`,
+  `file:` and `dainamo:` ignored by the UI and refused by main through IPC; a forged
+  per-drag type ignored while a page-icon drag whose source never ended is remembered);
+  main refusing a target below the bar; a link dropped on a private window's bar creating
+  a bookmark; the keyboard (the focus command doing nothing with an empty or hidden bar,
+  leaving the page's input focused and never focusing the browser UI; one tab stop,
+  arrows, Home/End, Down opening a folder's menu and not a bookmark's, Shift+F10 the item
+  menu; the tab stop and focus following their item when one is added before it, and the
+  neighbour taking the focus when it is deleted; Enter opening a bookmark); and a
+  100,000-node profile (5,000 folders, 95,000 bookmarks): the tree lazy (41 rows, then
+  542 with under 120 drawn), "Show 500 more", the tree keys, a row dragged onto a tree
+  folder, a folder dragged into its own subfolder refused, a collapsed ancestor staying
+  collapsed when the page refreshes, "Show more" after a folder was deleted and after one
+  was added elsewhere (nothing skipped or repeated), and a forged drop on the page moving
+  nothing. Updated: the browser UI's bridge keys.
+- Timings in that profile (built app, six runs): opening the page 89–150 ms, expanding a
+  folder with 1,199 subfolders 51–66 ms, showing 500 more 95–98 ms, selecting a folder
+  with 99 subfolders and 19 bookmarks 108–124 ms.
+- Mutation checks: removing the repository's cycle guard in `move` fails 1 unit test and
+  the e2e cycle step. Honouring a remembered drag without its per-drag type fails 2 unit
+  tests and both drag e2e tests (the stale page-icon drag, the forged page drop). Reading
+  the page's old `application/x-dainamo-bookmark` type again fails the forged-drop e2e
+  step. Every file was restored from a backup and compared with `cmp`.
+
+Limitations: **Windows and Linux were never run**. A link dragged from a real web page
+into the bar was not automated (Playwright cannot drag between two webContents): the drop
+events were dispatched on the bar with a real `DataTransfer`. Playwright's HTML drag sends
+no `dragover` between press and release, so the marker checks dispatch one with the drag's
+own types. The tab drop used D7's stubbed cursor point; overlapping windows were checked
+in unit tests only. The focus command was checked by counting main's focus calls, since
+the test window has no OS focus. Native menus opened from the keyboard were captured,
+never shown, so moving inside them by keyboard is unverified. A tab can be dropped only
+on its own window's bar; a bar item dragged into another window's bar arrives as a link
+copy, not a move. The "Move to…" dialog still loads every folder.
 
 ## Out of scope for Phase 1 (tracked)
 

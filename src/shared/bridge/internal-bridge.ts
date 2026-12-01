@@ -3,10 +3,8 @@ import type {
   Bookmark,
   BookmarkExportOutcome,
   BookmarkFolderListing,
-  BookmarkImportOutcome,
   BookmarkNode,
   BookmarkSubfolderPage,
-  ChromeProfileInfo,
   ClearBrowsingDataRequest,
   DefaultBrowserStatus,
   Download,
@@ -15,6 +13,11 @@ import type {
   DownloadEvent,
   HistoryCursor,
   HistoryPage,
+  ImportBrowserInfo,
+  ImportFinished,
+  ImportProgress,
+  ImportState,
+  ImportResult,
   NewTabPreferenceKey,
   NewTabPreferences,
   OpenDisposition,
@@ -25,6 +28,7 @@ import type {
   WallpaperOutcome,
 } from '../ipc/contract'
 import type { HistoryClearRange } from '../history'
+import type { ImportSource } from '../import'
 import type { SitePermission, SitePermissionEntry } from '../permissions'
 import type { SettingKey, Settings } from '../settings/schema'
 
@@ -80,12 +84,8 @@ export interface InternalBridge {
      * roots. `after`: the previous page's `next`.
      */
     listSubfolders(parentId?: number, after?: number): Promise<BookmarkSubfolderPage>
-    /** Main asks for the file in a native dialog. */
-    importHtml(): Promise<BookmarkImportOutcome>
     /** Main asks where to save in a native dialog. */
     exportHtml(): Promise<BookmarkExportOutcome>
-    listChromeProfiles(): Promise<ChromeProfileInfo[]>
-    importChrome(profile: string): Promise<BookmarkImportOutcome>
   }
   /** Opens a web link from this page (history and bookmark entries, shortcuts). */
   readonly pages: {
@@ -139,6 +139,26 @@ export interface InternalBridge {
     getDefaultBrowser(): Promise<DefaultBrowserStatus>
     /** Registers Dainamo for http and https links; rejected in development runs. */
     makeDefaultBrowser(): Promise<DefaultBrowserStatus>
+  }
+  /**
+   * dainamo://settings only: importing from other browsers (D8). Browsers and profiles are
+   * named by id from `listBrowsers`; a bookmark file is chosen in a dialog main opens.
+   */
+  readonly import: {
+    listBrowsers(): Promise<ImportBrowserInfo[]>
+    start(request: {
+      readonly source: ImportSource
+      readonly profile?: string
+      readonly bookmarks: boolean
+      readonly history: boolean
+    }): Promise<ImportResult>
+    cancel(): Promise<void>
+    /** The import running now; this page then also hears its progress and its end. */
+    state(): Promise<ImportState>
+    /** Progress of an import this page started or followed. Returns an unsubscribe function. */
+    onProgress(listener: (progress: ImportProgress) => void): () => void
+    /** The end of an import this page started or followed. Returns an unsubscribe function. */
+    onFinished(listener: (finished: ImportFinished) => void): () => void
   }
   /** dainamo://settings only: remembered answers to site permission prompts. */
   readonly permissions: {

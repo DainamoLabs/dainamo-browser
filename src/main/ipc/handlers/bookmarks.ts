@@ -222,11 +222,7 @@ export function registerBookmarkHandlers(router: IpcRouter, deps: BookmarkHandle
       return { folders: shown.map(treeFolder), total, next, restarted }
     }),
   )
-
-  router.handle('bookmarks:import-html', (_request, { senderId }) => transfer.importHtml(senderId))
   router.handle('bookmarks:export-html', (_request, { senderId }) => transfer.exportHtml(senderId))
-  router.handle('bookmarks:list-chrome-profiles', () => transfer.listChromeProfiles())
-  router.handle('bookmarks:import-chrome', ({ profile }) => transfer.importChrome(profile))
 
   router.handle('bookmarks:get-bar', () => bar.state())
   router.handle('bookmarks:open', ({ id, disposition }, { senderId }) =>

@@ -60,14 +60,18 @@ or smaller.
   desktop entry's MIME types are **unverified** (never run there), as are multiple
   windows, private windows and incoming links on Windows and Linux in general. The OS may
   still page a private window's memory to disk.
-- **Importing from other browsers.** Bookmark HTML import and export and Chrome bookmark
-  import exist (D5); Chrome import was checked against a fixture profile only, and its
-  Windows and Linux paths were never run. Missing: Firefox bookmarks (`places.sqlite`,
-  locked while Firefox runs), Safari bookmarks (`~/Library/Safari/Bookmarks.plist` needs
-  Full Disk Access and a binary plist parser), and history and password import from any
-  browser. Imports never detect duplicates. Imports parse and insert on the main process,
-  so files are limited to 10 MB and 25,000 items (D-056; a Firefox export with icons can
-  pass 10 MB); moving parsing to a utility process would allow larger files.
+- **Importing from other browsers.** Settings → Import brings in bookmarks and the last
+  90 days of history from Chrome, Firefox and Safari, and bookmarks from HTML files,
+  skipping duplicates, parsed in a separate process (D5, D8, D-069 to D-074). Gaps: every
+  browser source was checked against **fixture profiles only**, never a real Chrome,
+  Firefox or Safari install; Safari under real macOS privacy protection (Full Disk Access
+  missing, then granted) was never tried; **Windows and Linux paths (Firefox's snap and
+  Flatpak folders included) were never run**. Not imported: passwords, cookies, autofill,
+  open tabs, search engines, favicons, Firefox tags and keywords, history older than 90
+  days or beyond the newest 250,000 visits, other Chromium browsers (Edge, Brave, Arc) and
+  Safari profiles beyond the default files. The import process is not OS-sandboxed (D-071).
+  A cancelled import keeps what it saved; there is no undo. Bookmark exports still go to
+  HTML only.
 - **Tab conveniences.** Muting, pinned tabs (D5), tab groups, dragging tabs between
   windows and out to a new window, pin by drag, discarding under memory pressure and
   per-site mute (D7, D-064 to D-067) exist. Gaps: real mouse drags between windows were

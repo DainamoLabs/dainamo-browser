@@ -39,6 +39,15 @@ export interface HistoryRun {
 /** Longest stored title; longer ones are cut. */
 export const MAX_HISTORY_TITLE_LENGTH = 1024
 
+/** A visit imported from another browser (D-073). */
+export interface ImportedVisit {
+  /** A normalised page URL (`historyUrlOf`). */
+  readonly url: string
+  readonly title: string
+  readonly visitedAt: number
+  readonly typed: boolean
+}
+
 /** A page that may be suggested in the address bar, with what ranks it. */
 export interface HistorySuggestionCandidate {
   readonly url: string
@@ -116,6 +125,12 @@ export interface HistoryRepository {
   deleteBefore(to: number): Promise<string[]>
   /** Deletes all history. */
   clear(): Promise<void>
+  /**
+   * Adds imported visits in one transaction. A visit to the same URL at the same time
+   * (to the millisecond) as one already stored is a duplicate and is skipped. A page takes
+   * the title of its newest visit.
+   */
+  importVisits(visits: readonly ImportedVisit[]): Promise<{ added: number; duplicates: number }>
 }
 
 interface EntryRow {
@@ -216,6 +231,22 @@ export function createHistoryRepository(db: DatabaseSync): HistoryRepository {
   const deleteVisitsOfUrl = db.prepare('DELETE FROM history_visits WHERE url_id = ?')
   const deleteAllVisits = db.prepare('DELETE FROM history_visits')
   const deleteAllUrls = db.prepare('DELETE FROM history_urls')
+  const visitAt = db.prepare(
+    'SELECT 1 FROM history_visits WHERE url_id = ? AND visited_at = ? LIMIT 1',
+  )
+  const insertImportedUrl = db.prepare(
+    `INSERT INTO history_urls (url, title, visit_count, last_visit_at, typed_count, match_key)
+     VALUES (?, '', 0, 0, 0, ?) RETURNING id`,
+  )
+  // Column references on the right are the row's values before this update.
+  const countImportedVisit = db.prepare(
+    `UPDATE history_urls SET
+       title = CASE WHEN ?1 != '' AND (title = '' OR ?2 >= last_visit_at) THEN ?1 ELSE title END,
+       visit_count = visit_count + 1,
+       typed_count = typed_count + ?3,
+       last_visit_at = max(last_visit_at, ?2)
+     WHERE id = ?4`,
+  )
 
   /** Removes pages left without visits and refreshes the others' aggregates. */
   const settle = (urlIds: Iterable<number>): string[] => {
@@ -396,5 +427,31 @@ export function createHistoryRepository(db: DatabaseSync): HistoryRepository {
           deleteAllUrls.run()
         })
       }),
+
+    importVisits: (visits) =>
+      settled(() =>
+        transaction(db, () => {
+          let added = 0
+          let duplicates = 0
+          for (const { url, title, visitedAt, typed } of visits) {
+            const existing = urlIdOf.get(url) as { id: number } | undefined
+            if (existing !== undefined && visitAt.get(existing.id, visitedAt) !== undefined) {
+              duplicates += 1
+              continue
+            }
+            const urlId =
+              existing?.id ?? (insertImportedUrl.get(url, urlMatchKey(url)) as { id: number }).id
+            insertVisit.get(urlId, visitedAt, typed ? 1 : 0)
+            countImportedVisit.run(
+              title.slice(0, MAX_HISTORY_TITLE_LENGTH),
+              visitedAt,
+              typed ? 1 : 0,
+              urlId,
+            )
+            added += 1
+          }
+          return { added, duplicates }
+        }),
+      ),
   }
 }

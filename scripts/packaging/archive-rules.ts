@@ -18,6 +18,14 @@ export const REQUIRED_FILES = [
   'out/renderer/internal/index.html',
 ]
 
+/** Files matched by pattern (hashed names): the import process's bundle (D-071). */
+export const REQUIRED_PATTERNS: readonly { readonly name: string; readonly pattern: RegExp }[] = [
+  {
+    name: 'the import process (out/main/chunks/import-worker-*.js)',
+    pattern: /^out\/main\/chunks\/import-worker-[0-9a-f]+\.js$/,
+  },
+]
+
 /** Unpacked next to the archive on purpose (asarUnpack in electron-builder.config.ts). */
 export const MAY_BE_UNPACKED = /^node_modules\/sqlite-vec[^/]*\//
 
@@ -43,6 +51,10 @@ export function checkArchive(
   const paths = new Set(files.map((file) => file.path))
   for (const required of REQUIRED_FILES) {
     if (!paths.has(required)) failures.push(`app.asar lacks ${required}`)
+  }
+  for (const { name, pattern } of REQUIRED_PATTERNS) {
+    if (!files.some((entry) => pattern.test(entry.path) && !entry.unpacked))
+      failures.push(`app.asar lacks ${name}`)
   }
   if (manifest.main !== './out/main/index.js' && manifest.main !== 'out/main/index.js')
     failures.push(`package.json main is ${String(manifest.main)}`)

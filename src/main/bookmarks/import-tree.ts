@@ -32,6 +32,8 @@ export class ImportTreeBuilder {
   private folders = 0
   private skipped = 0
   private truncated = false
+  /** Items looked at, kept or not: bounds the walk of a file that repeats itself (D-071). */
+  private looked = 0
 
   constructor(private readonly limits: ImportLimits) {}
 
@@ -39,8 +41,37 @@ export class ImportTreeBuilder {
     return this.bookmarks + this.folders >= this.limits.maxItems
   }
 
+  /**
+   * Nothing more can be added: the item limit is reached, or the parser looked at four
+   * times as many items as it may keep (a plist that refers to one folder from many places
+   * would otherwise be walked again and again). Parsers stop walking once this is true.
+   */
+  get done(): boolean {
+    return this.full || this.looked > this.limits.maxItems * 4
+  }
+
+  private look(): boolean {
+    this.looked += 1
+    if (this.done) {
+      this.truncated = true
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Counts an entry the parser looked at without adding it (a non-dictionary, a proxy, an
+   * unknown kind, a folder seen before). False once the walk must stop: every entry visited
+   * counts against the budget, so a file whose entries are mostly skipped still ends
+   * quickly (D-071).
+   */
+  visit(): boolean {
+    return this.look()
+  }
+
   /** Adds a bookmark to `into`; false if it was dropped. */
   addUrl(into: BookmarkTreeInput[] | null, rawUrl: string, rawTitle: string): boolean {
+    if (!this.look()) return false
     if (into === null) {
       this.truncated = true
       return false
@@ -68,6 +99,7 @@ export class ImportTreeBuilder {
     rawTitle: string,
     depth: number,
   ): BookmarkTreeInput[] | null {
+    if (!this.look()) return null
     if (into === null || depth > this.limits.maxDepth || this.full) {
       this.truncated = true
       return null

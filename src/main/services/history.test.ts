@@ -240,3 +240,70 @@ describe('history service', () => {
     expect(removals).toHaveLength(2)
   })
 })
+
+describe('history import (D-073)', () => {
+  it('adds visits at their own times, skips repeats and feeds the address bar', async () => {
+    const { history, setNow } = await setup()
+    // A visit Dainamo already has.
+    setNow(1_500 * HOUR)
+    await history.recordVisit('https://github.com/a', 'Old title')
+    setNow(2_000 * HOUR)
+    const visits = [
+      { url: 'https://github.com/a', title: 'New title', visitedAt: 1_600 * HOUR, typed: true },
+      { url: 'https://github.com/a', title: 'Older', visitedAt: 1_400 * HOUR, typed: false },
+      { url: 'https://github.com/a', title: 'Dup', visitedAt: 1_500 * HOUR, typed: false },
+      { url: 'https://b.example/', title: '', visitedAt: 1_700 * HOUR, typed: false },
+      // Not normalised, not a web page, from the future, not a whole millisecond.
+      { url: 'https://user:pw@c.example/', title: '', visitedAt: HOUR, typed: false },
+      { url: 'file:///etc/hosts', title: '', visitedAt: HOUR, typed: false },
+      { url: 'https://d.example/', title: '', visitedAt: 3_000 * HOUR, typed: false },
+      { url: 'https://e.example/', title: '', visitedAt: 1.5, typed: false },
+    ]
+    await expect(history.importVisits(visits)).resolves.toEqual({
+      added: 3,
+      duplicates: 1,
+      invalid: 4,
+    })
+    // Importing again adds nothing.
+    await expect(history.importVisits(visits.slice(0, 4))).resolves.toEqual({
+      added: 0,
+      duplicates: 4,
+      invalid: 0,
+    })
+    const entries = await history.query({ limit: 10 })
+    expect(entries.map((entry) => [entry.url, entry.visitedAt, entry.title])).toEqual([
+      ['https://b.example/', 1_700 * HOUR, ''],
+      ['https://github.com/a', 1_600 * HOUR, 'New title'],
+      ['https://github.com/a', 1_500 * HOUR, 'New title'],
+      ['https://github.com/a', 1_400 * HOUR, 'New title'],
+    ])
+    await expect(
+      history.suggestionCandidates({ prefixes: ['git'], term: null, limit: 5 }),
+    ).resolves.toEqual([
+      {
+        url: 'https://github.com/a',
+        title: 'New title',
+        visitCount: 3,
+        typedCount: 1,
+        lastVisitAt: 1_600 * HOUR,
+      },
+    ])
+  })
+
+  it('keeps the newest title when older visits arrive later', async () => {
+    const { history, setNow } = await setup()
+    setNow(2_000 * HOUR)
+    await history.importVisits([
+      { url: 'https://a.example/', title: 'Newest', visitedAt: 1_900 * HOUR, typed: false },
+    ])
+    await history.importVisits([
+      { url: 'https://a.example/', title: 'Older', visitedAt: 1_800 * HOUR, typed: false },
+    ])
+    const [candidate] = await history.suggestionCandidates({
+      prefixes: ['a.example'],
+      term: null,
+      limit: 5,
+    })
+    expect(candidate).toMatchObject({ title: 'Newest', visitCount: 2, lastVisitAt: 1_900 * HOUR })
+  })
+})

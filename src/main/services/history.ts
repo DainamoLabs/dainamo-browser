@@ -10,6 +10,7 @@ import { pageKey, type FaviconStore } from '../storage/favicon-store'
 import type { HistoryRemoval } from '../tabs/session-entries'
 import type {
   HistoryEntry,
+  ImportedVisit,
   HistoryQuery,
   HistoryRepository,
   HistoryRun,
@@ -59,7 +60,18 @@ export interface HistoryService extends VisitRecorder {
    * lists and closed tabs forget them too (D-029). Not called for retention expiry.
    */
   onRemoved(listener: (removed: HistoryRemoval) => void): () => void
+  /**
+   * Adds visits imported from another browser in one transaction (one batch, D-073). Each
+   * URL is checked again (`historyUrlOf`, bounded); visits with another URL, or a time that
+   * is not a whole number of milliseconds between 1970 and a day from now, are counted as
+   * invalid. Same URL and same time as a stored visit: a duplicate, skipped.
+   */
+  importVisits(
+    visits: readonly ImportedVisit[],
+  ): Promise<{ added: number; duplicates: number; invalid: number }>
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000
 
 export interface HistoryServiceOptions {
   readonly repository: HistoryRepository
@@ -184,6 +196,21 @@ export function createHistoryService(options: HistoryServiceOptions): HistorySer
       const removed = await repository.deleteBefore(now() - HISTORY_RETENTION_MS)
       await forgetIcons(removed)
       return removed.length
+    },
+
+    async importVisits(visits) {
+      const latest = now() + DAY_MS
+      const valid: ImportedVisit[] = []
+      for (const visit of visits) {
+        const key = recordable(visit.url)
+        const time = visit.visitedAt
+        if (key !== visit.url || !Number.isSafeInteger(time) || time < 0 || time > latest) {
+          continue
+        }
+        valid.push(visit)
+      }
+      const result = await repository.importVisits(valid)
+      return { ...result, invalid: visits.length - valid.length }
     },
 
     onRemoved(listener) {

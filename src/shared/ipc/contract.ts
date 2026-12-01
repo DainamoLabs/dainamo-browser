@@ -11,6 +11,7 @@ import {
 } from '../bookmarks'
 import { FIND_DIRECTIONS, FIND_STATUSES, MAX_FIND_QUERY_LENGTH } from '../find'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
+import { IMPORT_BROWSERS, IMPORT_FAILURES, IMPORT_SOURCES } from '../import'
 import {
   MAX_AUTH_PASSWORD_LENGTH,
   MAX_AUTH_REALM_LENGTH,
@@ -350,23 +351,100 @@ export const bookmarkBarStateSchema = z.object({
   total: z.number().int().min(0),
 })
 
-/** The result of an import: what was added (into a new folder on the bar), or why not. */
-export const bookmarkImportOutcomeSchema = z.discriminatedUnion('outcome', [
+/** A browser Settings → Import can read from, with its profiles (D-072). */
+export const importBrowserSchema = z.object({
+  browser: z.enum(IMPORT_BROWSERS),
+  /** `needs-access`: macOS keeps Dainamo out of its data until Full Disk Access is given. */
+  status: z.enum(['ready', 'needs-access']),
+  profiles: z
+    .array(
+      z.object({
+        id: z.string().max(64),
+        name: z.string().max(200),
+        bookmarks: z.boolean(),
+        history: z.boolean(),
+      }),
+    )
+    .max(50),
+})
+
+const importCount = z.number().int().min(0)
+const importFailureSchema = z.enum(IMPORT_FAILURES)
+
+/** What one import did with the bookmarks it read (D-070). */
+export const bookmarkImportPartSchema = z.discriminatedUnion('status', [
   z.object({
-    outcome: z.literal('imported'),
-    folderId: rowId,
-    title: z.string(),
-    bookmarks: z.number().int().min(0),
-    folders: z.number().int().min(0),
+    status: z.literal('imported'),
+    /** Bookmarks and folders added. */
+    added: importCount,
+    folders: importCount,
+    /** Bookmarks skipped because Dainamo already had their URL. */
+    duplicates: importCount,
     /** Non-web bookmarks left out (javascript:, file:, …). */
-    skipped: z.number().int().min(0),
-    /** Items past the limits were left out. */
+    invalid: importCount,
+    /** More than the limits allow: the rest was left out. */
+    truncated: z.boolean(),
+    /** The new folder on the bookmarks bar; null when nothing was new. */
+    folder: z.object({ id: rowId, title: z.string() }).nullable(),
+    /**
+     * Saving stopped early, keeping what was added: the import folder was deleted or moved
+     * meanwhile (`folder-changed`), or bookmarks filled up (`full`). Null when it ran through.
+     */
+    stopped: z.enum(['folder-changed', 'full']).nullable(),
+  }),
+  z.object({ status: z.literal('failed'), reason: importFailureSchema }),
+])
+
+/** What one import did with the history it read (D-073). */
+export const historyImportPartSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('imported'),
+    added: importCount,
+    duplicates: importCount,
+    invalid: importCount,
     truncated: z.boolean(),
   }),
+  z.object({ status: z.literal('failed'), reason: importFailureSchema }),
+])
+
+export const importResultSchema = z.discriminatedUnion('outcome', [
   z.object({
-    outcome: z.enum(['cancelled', 'too-large', 'invalid', 'empty', 'too-many', 'not-found']),
+    outcome: z.literal('finished'),
+    /** The user cancelled: what was saved before stays and is counted (D-070). */
+    cancelled: z.boolean(),
+    bookmarks: bookmarkImportPartSchema.nullable(),
+    history: historyImportPartSchema.nullable(),
+  }),
+  z.object({
+    /**
+     * dismissed: the file dialog was closed; busy: another import is running; not-found:
+     * the browser or profile is not there (any more).
+     */
+    outcome: z.enum(['dismissed', 'busy', 'not-found']),
   }),
 ])
+
+export const importProgressSchema = z.object({
+  phase: z.enum(['reading', 'saving']),
+  bookmarks: importCount,
+  visits: importCount,
+})
+
+/** The import running now, for a settings page opened or reloaded meanwhile (D-074). */
+export const importStateSchema = z.discriminatedUnion('running', [
+  z.object({ running: z.literal(false) }),
+  z.object({
+    running: z.literal(true),
+    source: z.enum(IMPORT_SOURCES),
+    progress: importProgressSchema.nullable(),
+  }),
+])
+
+/** An import ended (sent to every settings page that started or followed it). */
+export const importFinishedSchema = z.object({
+  source: z.enum(IMPORT_SOURCES),
+  result: importResultSchema,
+})
 
 const folderIndex = z.number().int().min(0).max(MAX_BOOKMARK_NODES)
 const menuAnchor = z.strictObject({
@@ -956,15 +1034,6 @@ export const invokeContract = {
     response: bookmarkSubfolderPageSchema,
     access: { internal: ['bookmarks'] },
   },
-  /**
-   * Imports a Netscape bookmark HTML file the user picks in a native dialog opened by main
-   * (the page never names a path) into a new folder on the bookmarks bar (D-056).
-   */
-  'bookmarks:import-html': {
-    request: noRequest,
-    response: bookmarkImportOutcomeSchema,
-    access: { internal: ['bookmarks'] },
-  },
   /** Saves every bookmark as a Netscape bookmark HTML file where the user picks (D-056). */
   'bookmarks:export-html': {
     request: noRequest,
@@ -972,18 +1041,6 @@ export const invokeContract = {
       outcome: z.enum(['exported', 'cancelled']),
       bookmarks: z.number().int().min(0),
     }),
-    access: { internal: ['bookmarks'] },
-  },
-  /** Google Chrome profiles on this machine that have bookmarks (read only on request). */
-  'bookmarks:list-chrome-profiles': {
-    request: noRequest,
-    response: z.array(z.object({ id: z.string(), name: z.string() })).max(50),
-    access: { internal: ['bookmarks'] },
-  },
-  /** Imports a Chrome profile's bookmarks (`profile` from the list) into a new bar folder. */
-  'bookmarks:import-chrome': {
-    request: z.strictObject({ profile: z.string().min(1).max(64) }),
-    response: bookmarkImportOutcomeSchema,
     access: { internal: ['bookmarks'] },
   },
   /** The bookmarks bar's state for this window's browser UI. */
@@ -1144,6 +1201,49 @@ export const invokeContract = {
   },
   'settings:clear-browsing-data': {
     request: clearBrowsingDataSchema,
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
+  /** Browsers on this computer with bookmarks or history to import (read on request). */
+  'import:list-browsers': {
+    request: noRequest,
+    response: z.array(importBrowserSchema).max(IMPORT_BROWSERS.length),
+    access: { internal: ['settings'] },
+  },
+  /**
+   * Imports bookmarks and/or history from a listed browser profile (by id, never a path) or,
+   * for `html`, from a bookmark file the user picks in a native dialog opened by main.
+   * Resolves when the import is over; progress arrives as `import:progress` (D-069 to D-074).
+   */
+  'import:start': {
+    request: z
+      .strictObject({
+        source: z.enum(IMPORT_SOURCES),
+        profile: z.string().min(1).max(64).optional(),
+        bookmarks: z.boolean(),
+        history: z.boolean(),
+      })
+      .refine((request) => request.bookmarks || request.history, 'nothing to import')
+      .refine(
+        (request) => (request.source === 'html') === (request.profile === undefined),
+        'a browser needs a profile; a file has none',
+      )
+      .refine((request) => request.source !== 'html' || !request.history, 'files hold no history'),
+    response: importResultSchema,
+    access: { internal: ['settings'] },
+  },
+  /**
+   * The running import, if any. The asking page then also receives its `import:progress`
+   * and `import:finished` (a page reloaded or opened during an import can cancel it).
+   */
+  'import:state': {
+    request: noRequest,
+    response: importStateSchema,
+    access: { internal: ['settings'] },
+  },
+  /** Stops the running import (what was saved stays). */
+  'import:cancel': {
+    request: noRequest,
     response: noResponse,
     access: { internal: ['settings'] },
   },
@@ -1357,6 +1457,16 @@ export const eventContract = {
     }),
     access: { chrome: true },
   },
+  /** How far the running import is (sent to the pages that started or followed it). */
+  'import:progress': {
+    payload: importProgressSchema,
+    access: { internal: ['settings'] },
+  },
+  /** The import ended, with its result (sent to the pages that started or followed it). */
+  'import:finished': {
+    payload: importFinishedSchema,
+    access: { internal: ['settings'] },
+  },
   /** Settings changed (from any page or window): open settings pages stay in sync. */
   'settings:changed': {
     payload: settingsSchema,
@@ -1454,9 +1564,14 @@ export type BookmarkTreeFolder = z.output<typeof bookmarkTreeFolderSchema>
 export type BookmarkSubfolderPage = z.output<typeof bookmarkSubfolderPageSchema>
 export type BookmarkDropSource = z.output<typeof bookmarkDropSourceSchema>
 export type BookmarkBarState = z.output<typeof bookmarkBarStateSchema>
-export type BookmarkImportOutcome = z.output<typeof bookmarkImportOutcomeSchema>
 export type BookmarkExportOutcome = InvokeResponse<'bookmarks:export-html'>
-export type ChromeProfileInfo = InvokeResponse<'bookmarks:list-chrome-profiles'>[number]
+export type ImportBrowserInfo = z.output<typeof importBrowserSchema>
+export type ImportResult = z.output<typeof importResultSchema>
+export type BookmarkImportPart = z.output<typeof bookmarkImportPartSchema>
+export type HistoryImportPart = z.output<typeof historyImportPartSchema>
+export type ImportProgress = z.output<typeof importProgressSchema>
+export type ImportState = z.output<typeof importStateSchema>
+export type ImportFinished = z.output<typeof importFinishedSchema>
 export type BookmarkEditRequest = EventPayload<'bookmarks:edit-request'>
 export type OpenDisposition = z.output<typeof openDispositionSchema>
 export type Shortcut = z.output<typeof shortcutSchema>

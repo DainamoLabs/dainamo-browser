@@ -11,7 +11,6 @@ import {
   listChromeProfiles,
   parseChromeBookmarks,
   readBoundedFile,
-  readChromeBookmarks,
 } from './chrome-bookmarks'
 
 const LIMITS = { maxItems: 50_000, maxDepth: 18 }
@@ -114,7 +113,9 @@ describe('Chrome profiles on disk', () => {
       await mkdir(join(dir, profile))
       await writeFile(join(dir, profile, 'Bookmarks'), bookmarks)
     }
-    // No bookmarks file, and folders that are not profiles.
+    // History only; no files at all; folders that are not profiles.
+    await mkdir(join(dir, 'Profile 4'))
+    await writeFile(join(dir, 'Profile 4', 'History'), '')
     await mkdir(join(dir, 'Profile 3'))
     await mkdir(join(dir, 'Crashpad'))
     await writeFile(
@@ -132,12 +133,13 @@ describe('Chrome profiles on disk', () => {
     return dir
   }
 
-  it('lists profiles with a bookmarks file, named from Local State', async () => {
+  it('lists profiles with a bookmarks or history file, named from Local State', async () => {
     const userData = await makeChrome()
     expect(await listChromeProfiles(userData, testLogger())).toEqual([
-      { id: 'Default', name: 'Work' },
-      { id: 'Profile 2', name: 'Home' },
-      { id: 'Profile 10', name: 'Profile 10' },
+      { id: 'Default', name: 'Work', bookmarks: true, history: false },
+      { id: 'Profile 2', name: 'Home', bookmarks: true, history: false },
+      { id: 'Profile 4', name: 'Profile 4', bookmarks: false, history: true },
+      { id: 'Profile 10', name: 'Profile 10', bookmarks: true, history: false },
     ])
     expect(await listChromeProfiles(join(userData, 'missing'), testLogger())).toEqual([])
   })
@@ -149,16 +151,14 @@ describe('Chrome profiles on disk', () => {
     expect((await listChromeProfiles(userData, log)).map((profile) => profile.name)).toEqual([
       'Default',
       'Profile 2',
+      'Profile 4',
       'Profile 10',
     ])
     expect(log.warn).toHaveBeenCalled()
   })
 
-  it('reads only profile folders, within the size limit', async () => {
+  it('reads files within the size limit', async () => {
     const userData = await makeChrome()
-    expect(await readChromeBookmarks(userData, 'Default')).not.toBeNull()
-    expect(await readChromeBookmarks(userData, '../Default')).toBeNull()
-    expect(await readChromeBookmarks(userData, 'Profile 3')).toBeNull()
     await writeFile(join(userData, 'big'), Buffer.alloc(2048))
     expect(await readBoundedFile(join(userData, 'big'), 1024)).toBeNull()
     expect(await readBoundedFile(join(userData, 'big'), 4096)).toHaveLength(2048)

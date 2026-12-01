@@ -37,16 +37,6 @@ export const MAX_MENU_ITEMS = 500
 /** How deep native folder menus nest before "Show all in Bookmarks". */
 export const MAX_MENU_DEPTH = 8
 
-/**
- * An import file (Netscape HTML or Chrome's Bookmarks JSON) larger than this is refused.
- * Imports parse and insert on the main process, so these two bound how long it stalls
- * (D-056: about 0.3 s measured at these limits on an M-series Mac).
- */
-export const MAX_IMPORT_BYTES = 10 * 1024 * 1024
-
-/** Most bookmarks and folders one import adds. */
-export const MAX_IMPORT_ITEMS = 25_000
-
 export type BookmarkKind = 'folder' | 'url'
 
 /** The part of a folder `folderOutline` needs. */

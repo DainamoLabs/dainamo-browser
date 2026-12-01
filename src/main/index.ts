@@ -21,6 +21,8 @@ import { parsePlatform } from '@shared/platform'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
 import { setupBookmarkFeatures } from './bookmarks/setup'
+import { importCheckRequested } from './import/self-check'
+import { setupBrowserImport } from './import/setup'
 import {
   createBrowserCommands,
   type WindowContent,
@@ -374,6 +376,18 @@ function start(): void {
         log: createLogger('bookmarks'),
       })
       onShutdown('bookmarks', bookmarkFeatures.dispose)
+      // Settings → Import (D8): registered after storage, so it stops before storage closes.
+      const browserImport = setupBrowserImport({
+        router,
+        bookmarks: storage.bookmarks,
+        history,
+        windowUiOf,
+        contentsOf: (contentsId) => webContents.fromId(contentsId),
+        tempRoot: join(app.getPath('userData'), 'import'),
+        selfCheck: importCheckRequested((name) => app.commandLine.hasSwitch(name), process.env),
+        log: createLogger('import'),
+      })
+      onShutdown('import', browserImport.dispose)
       registerPageHandlers(
         router,
         (contentsId, url, disposition) =>

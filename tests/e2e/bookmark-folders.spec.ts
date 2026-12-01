@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -340,43 +340,13 @@ test('the bookmarks bar: toggle, page bounds, opening items, folder and item men
   await expect.poll(viewTop).toBe(hiddenTop)
 })
 
-const NETSCAPE = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
-<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
-<TITLE>Bookmarks</TITLE>
-<DL><p>
-  <DT><H3>Reading &amp; more</H3>
-  <DL><p>
-    <DT><A HREF="https://read.example/" ICON="data:image/png;base64,AAAA">Read &lt;this&gt;</A>
-    <DT><A HREF="javascript:alert(document.cookie)">Bookmarklet</A>
-  </DL><p>
-  <DT><A HREF="https://top.example/">Top</A>
-  <DT><A HREF="file:///etc/passwd">Local file</A>
-</DL><p>
-`
-
-const today = () => {
-  const now = new Date()
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
-
-test('import and export bookmark files, and import from Google Chrome', async () => {
+test('export bookmarks to a file; Import… opens Settings → Import', async () => {
   const page = await openBookmarksPage()
-  const source = join(scratch, 'import.html')
-  await writeFile(source, NETSCAPE)
-  await app.evaluate(({ dialog }, path) => {
-    dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [path] })
-  }, source)
-
-  await page.getByTestId('bookmarks-import').click()
-  const notice = page.getByTestId('bookmarks-notice')
-  await expect(notice).toHaveText(
-    `Imported 2 bookmarks and 1 folder into “Imported (${today()})” on the bookmarks bar. Left out 2 items that were not web pages.`,
-  )
-  await expect(page.getByTestId('bookmark-folder-title')).toHaveText(`Imported (${today()})`)
-  await expect.poll(() => titles(page)).toEqual(['Reading & more', 'Top'])
-  await page.getByTestId('bookmark-entry').first().getByTestId('bookmark-entry-link').click()
-  await expect.poll(() => titles(page)).toEqual(['Read <this>'])
+  const bookmarks = api(page)
+  const { bar } = await bookmarks.roots()
+  const folder = await bookmarks.folder(bar, 'Reading & more')
+  await bookmarks.add(folder, 'https://read.example/', 'Read <this>')
+  await bookmarks.add(bar, 'https://top.example/', 'Top')
 
   // Export: the file main writes where the (stubbed) save dialog says.
   const target = join(scratch, 'export.html')
@@ -384,88 +354,19 @@ test('import and export bookmark files, and import from Google Chrome', async ()
     dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath: path })
   }, target)
   await page.getByTestId('bookmarks-export').click()
-  await expect(notice).toHaveText('Exported 2 bookmarks.')
+  await expect(page.getByTestId('bookmarks-notice')).toHaveText('Exported 2 bookmarks.')
   const exported = await readFile(target, 'utf8')
   expect(exported).toContain('<H3')
   expect(exported).toContain('Reading &amp; more')
+  expect(exported).toContain('Read &lt;this&gt;')
   expect(exported).toContain('HREF="https://read.example/"')
   expect(exported).not.toMatch(/javascript:|file:|ICON=/i)
 
-  // The exported file imports back to the same structure.
-  await app.evaluate(({ dialog }, path) => {
-    dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [path] })
-  }, target)
+  // Importing lives in Settings (D-074), for files and other browsers alike.
   await page.getByTestId('bookmarks-import').click()
-  // Both roots come back as folders (Other bookmarks is exported even when empty, as Chrome
-  // does), holding the earlier import as it was.
-  await expect(notice).toContainText('Imported 2 bookmarks and 4 folders')
-  await expect.poll(() => titles(page)).toEqual(['Bookmarks bar', 'Other bookmarks'])
-  await page.getByTestId('bookmark-entry').first().getByTestId('bookmark-entry-link').click()
-  await expect.poll(() => titles(page)).toEqual([`Imported (${today()})`])
-  await page.getByTestId('bookmark-entry').first().getByTestId('bookmark-entry-link').click()
-  await expect.poll(() => titles(page)).toEqual(['Reading & more', 'Top'])
-
-  // Cancelling the dialog changes nothing.
-  await app.evaluate(({ dialog }) => {
-    dialog.showOpenDialog = () => Promise.resolve({ canceled: true, filePaths: [] })
-  })
-  const count = await api(page).count()
-  await page.getByTestId('bookmarks-import').click()
-  await expect(page.getByTestId('bookmarks-import')).toBeEnabled()
-  expect(await api(page).count()).toBe(count)
-
-  // Chrome: a profile under a temporary home folder (main reads HOME on each use).
-  const home = join(scratch, 'home')
-  const chrome =
-    process.platform === 'darwin'
-      ? join(home, 'Library', 'Application Support', 'Google', 'Chrome')
-      : process.platform === 'win32'
-        ? join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data')
-        : join(home, '.config', 'google-chrome')
-  await mkdir(join(chrome, 'Default'), { recursive: true })
-  await writeFile(
-    join(chrome, 'Local State'),
-    JSON.stringify({ profile: { info_cache: { Default: { name: 'Work person' } } } }),
-  )
-  await writeFile(
-    join(chrome, 'Default', 'Bookmarks'),
-    JSON.stringify({
-      roots: {
-        bookmark_bar: {
-          type: 'folder',
-          name: 'Bookmarks bar',
-          children: [
-            { type: 'url', name: 'From Chrome', url: 'https://chrome.example/' },
-            { type: 'url', name: 'Script', url: 'javascript:void(0)' },
-          ],
-        },
-        other: { type: 'folder', name: 'Other bookmarks', children: [] },
-      },
-    }),
-  )
-  await app.evaluate((_electron, dir) => {
-    process.env.HOME = dir
-    process.env.USERPROFILE = dir
-    process.env.LOCALAPPDATA = `${dir}\\AppData\\Local`
-    delete process.env.XDG_CONFIG_HOME
-  }, home)
-  await page.getByTestId('bookmarks-import-chrome').click()
-  const chromeDialog = page.getByTestId('chrome-import-dialog')
-  await expect(chromeDialog.getByTestId('chrome-import-profile')).toHaveText('Work person')
-  await chromeDialog.getByTestId('chrome-import-confirm').click()
-  await expect(notice).toHaveText(
-    `Imported 1 bookmark and 1 folder into “Imported from Chrome (${today()})” on the bookmarks bar. Left out 1 item that was not a web page.`,
-  )
-  await expect(page.getByTestId('bookmark-folder-title')).toHaveText(
-    `Imported from Chrome (${today()})`,
-  )
-  await expect.poll(() => titles(page)).toEqual(['Bookmarks bar'])
-
-  // Only listed profiles, by name: never a path.
-  const outcome = await page.evaluate(() =>
-    (window as unknown as { dainamo: InternalBridge }).dainamo.bookmarks.importChrome('../Default'),
-  )
-  expect(outcome).toEqual({ outcome: 'not-found' })
+  await expect(page).toHaveURL('dainamo://settings/import')
+  await expect(page.getByTestId('import-card')).toBeVisible()
+  await expect(page.getByTestId('import-source-html')).toBeVisible()
 })
 
 test('a big folder is listed a page at a time, with "Show more"', async () => {

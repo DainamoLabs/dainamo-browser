@@ -404,4 +404,63 @@ describe('bookmark repository', () => {
     expect(await bookmarks.subtree(other)).toMatchObject({ kind: 'folder', children: [] })
     expect(await bookmarks.subtree(999)).toBeNull()
   })
+
+  it('appends nodes under existing folders and folders of the same batch (D-070)', async () => {
+    const { bookmarks, bar } = setup()
+    await bookmarks.add({ url: 'https://first.example/', title: 'First', parentId: bar })
+    const ids = await bookmarks.appendNodes([
+      { parent: { id: bar }, url: null, title: 'F' },
+      { parent: { index: 0 }, url: 'https://a.example/', title: 'A' },
+      { parent: { index: 0 }, url: null, title: 'G' },
+      { parent: { index: 2 }, url: 'https://b.example/', title: 'B' },
+      { parent: { id: bar }, url: 'https://c.example/', title: 'C' },
+    ])
+    expect(ids).toHaveLength(5)
+    expect(await titles(bookmarks, bar)).toEqual(['First', 'F', 'C'])
+    expect(await positions(bookmarks, bar)).toEqual([0, 1, 2])
+    const [f, , g] = ids
+    expect(await titles(bookmarks, f ?? -1)).toEqual(['A', 'G'])
+    // A later batch appends after what is there.
+    await bookmarks.appendNodes([
+      { parent: { id: g ?? -1 }, url: 'https://d.example/', title: 'D' },
+    ])
+    expect(await titles(bookmarks, g ?? -1)).toEqual(['B', 'D'])
+    expect(await positions(bookmarks, g ?? -1)).toEqual([0, 1])
+  })
+
+  it('refuses a batch with a bad parent, too deep or too large, adding none of it', async () => {
+    const { bookmarks, bar } = setup()
+    const bookmark = await bookmarks.add({ url: 'https://a.example/', title: 'A', parentId: bar })
+    const refused = [
+      [[{ parent: { id: 999 }, url: null, title: 'X' }], 'not-found'],
+      [[{ parent: { id: bookmark.id }, url: null, title: 'X' }], 'not-a-folder'],
+      [
+        [
+          { parent: { id: bar }, url: null, title: 'X' },
+          { parent: { index: 5 }, url: null, title: 'Y' },
+        ],
+        'not-found',
+      ],
+      [
+        Array.from({ length: MAX_BOOKMARK_DEPTH + 1 }, (_, index) => ({
+          parent: index === 0 ? { id: bar } : { index: index - 1 },
+          url: null,
+          title: String(index),
+        })),
+        'too-deep',
+      ],
+      [
+        Array.from({ length: MAX_BOOKMARK_NODES }, () => ({
+          parent: { id: bar },
+          url: 'https://b.example/',
+          title: '',
+        })),
+        'too-many',
+      ],
+    ] as const
+    for (const [nodes, code] of refused) {
+      await expect(bookmarks.appendNodes(nodes), code).rejects.toEqual(refusal(code))
+    }
+    await expect(bookmarks.count()).resolves.toBe(1)
+  })
 })

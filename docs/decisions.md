@@ -2041,6 +2041,231 @@ answer would change nothing.
 preferences; passing `-ApplePersistenceIgnoreState YES` only in the e2e launcher, which
 would hide the problem in tests and leave it in the product.
 
+### D-069 — Import limits: 100 MB files, 1 GB databases, 100,000 bookmarks, the newest 250,000 visits (2026-12-01)
+
+**Context:** D-056 kept imports small (10 MB, 25,000 items) because they were parsed and
+saved on the main process in one go. D8 moves parsing into a utility process (D-071) and
+saves in small batches (D-070), so the limits now protect memory and the profile, not the
+main thread.
+
+**Decision** (`src/shared/import.ts`; supersedes D-056's limits):
+
+- **Files** (Netscape HTML, Chrome's `Bookmarks` JSON, Safari's `Bookmarks.plist`): at most
+  100 MB, regular files only. Measured on an Apple-silicon Mac (Node, outside the app):
+  100 MB of HTML parses in about 0.5 s, 120 MB of Chrome JSON in 0.4 s, a 35 MB Safari
+  plist in 0.84 s. A Firefox HTML export with icons now fits.
+- **Databases** (`places.sqlite`, Chrome's `History`, Safari's `History.db`, with their
+  `-wal`): at most 1 GB together, because each is copied before it is read (D-071).
+- **Bookmarks:** at most 100,000 bookmarks and folders per import, and never more than the
+  profile has room for (100,000 nodes in all, D-053). A larger file is cut and the result
+  says so. Every entry a parser looks at counts, skipped ones included (non-dictionaries,
+  proxies, unknown kinds, separators, non-web URLs), and the walk stops after 4× the
+  limit; Safari's walk also visits each folder dictionary once (a plist may list one
+  folder many times through shared objects). A file of millions of skipped entries, or a
+  plist whose shared objects describe a huge tree, therefore ends quickly: the review's
+  200 KB plist (one folder listed 100,001 times, sharing 20,000 skipped children) took
+  29 s before this rule and now ends in milliseconds (unit-tested). Chrome's JSON is a
+  plain tree after `JSON.parse` and the HTML tokenizer is linear, so their walks are
+  linear in the file size.
+  Depth: 18 levels below the import folder, as before.
+- **History:** the visits of the last 90 days (Dainamo keeps 90 days, D-022; older ones
+  would be expired at once), newest first, at most 250,000. The result says when visits
+  were left out because of the cap.
+- Titles stay at 1,024 characters (D-058); history URLs at D2's history URL limit.
+
+**Rejected:** no limit (a hostile or corrupt file could still exhaust the parser process's
+memory); keeping D-056's limits (they refused real Firefox exports with icons).
+
+### D-070 — Duplicates on import, saving in batches, and what cancelling keeps (2026-12-01)
+
+**Decision:**
+
+- **Bookmark duplicates** (`src/main/import/duplicates.ts`): an imported bookmark whose
+  URL (normalised by `bookmarkUrlOf`, fragment kept) is already bookmarked **anywhere** in
+  Dainamo is skipped, as Chrome's importer does. Repeats inside one import are kept (the
+  other browser had them in several folders on purpose). A folder left empty only because
+  of skipped duplicates is dropped; a folder that was empty in the source is kept when the
+  import adds at least one bookmark. If no new bookmark remains, no "Imported from …"
+  folder is created, so empty folders alone are not imported. Importing the same browser
+  twice therefore adds nothing the second time, and the result says "No new bookmarks".
+- **History duplicates:** a visit whose URL and time (in ms) match a stored visit is
+  skipped (`HistoryRepository.importVisits`), so re-importing adds nothing.
+- **Batches:** the import process sends bookmarks in messages of 1,000 nodes and visits in
+  messages of 500. Main saves each batch in its own transaction and yields to the event
+  loop (`setImmediate`) between batches; each message from the process also arrives in a
+  new task, so input and IPC keep running. Bookmarks are first assembled and de-duplicated
+  in memory, then inserted with `BookmarkRepository.appendNodes` (parents referred to by
+  id or by position in the batch). Measured on an Apple-silicon Mac (in-memory test
+  database, the test file run alone): 100,000 visits in 402 slices, median 4 ms, longest
+  8.8 ms; 99,000 bookmarks and folders in 199 slices, median 5 ms, longest 13.3 ms. In the
+  full parallel unit suite the longest slices reached 60–125 ms (other workers on the CPU,
+  garbage collection), so the test asserts a median under 25 ms and no slice over 250 ms.
+- **Cancel** stops after the batch being saved: what was saved stays (bookmarks in their
+  "Imported from …" folder, visits in history), and the result reports it. There is no
+  undo: the folder can be deleted, history entries removed as usual.
+- **Stopped early:** if the user deletes or moves the "Imported from …" folder (or one of
+  its new subfolders) while batches are saved, or bookmarks fill up meanwhile, the next
+  batch is refused. The import does not fail: the bookmarks part reports what was saved
+  and `stopped: 'folder-changed' | 'full'`, the page says the import stopped early and
+  that the saved bookmarks stay, and history goes on. "Too many" is a failure only when
+  it is known before anything is added. An error in Dainamo itself (the start call
+  rejects) is shown as "The import stopped because of an error. Anything it saved before
+  stays", never as "could not be started".
+- **One import at a time.** A second request while one runs answers "busy". Quitting
+  cancels the running import and waits for its current batch (`onShutdown('import')`,
+  before storage closes).
+- **Main checks everything again:** node ids in order, parents that exist, depth, URLs
+  equal to their `bookmarkUrlOf` form, no more nodes and no more visits than the job
+  allows, no part the job did not ask for, and the order of each part (chunks, then
+  exactly one `*-end` or `task-failed`, nothing after it). A violation kills the process
+  and fails the parts not finished yet; a finished part keeps its result. A process that dies midway fails the part; visits saved before stay (logged).
+
+**Rejected:** merging into the user's own folders by title (surprising moves, ambiguous
+matches); one transaction per import (blocks main for seconds at 100,000 rows); rolling
+back on cancel (the user sees progress being saved and can delete the folder).
+
+### D-071 — Import files are read and parsed in an Electron utility process (2026-12-01)
+
+**Context:** imports read untrusted files (D-056) and other browsers' databases. Parsing
+on the main process limited file sizes and risked stalls; a crash in a parser would take
+the browser down.
+
+**Decision:**
+
+- **One utility process per import** (`utilityProcess.fork`, service name "Dainamo
+  Import"), started when the user imports and killed when the import ends, is cancelled,
+  or the app quits. `src/main/import/worker/` holds its code: the Netscape, Chrome JSON
+  and Safari plist parsers, and `node:sqlite` reads of copied databases.
+- **Build:** electron-vite builds `worker/import-worker.ts`, imported by main with
+  `?modulePath`, as one self-contained file, `out/main/chunks/import-worker-<hash>.js`,
+  inside `app.asar`. `scripts/verify-build.ts` fails if main does not refer to exactly one
+  such bundle, if the bundle imports anything but `node:fs`, `node:fs/promises`,
+  `node:path` and `node:sqlite` (no Electron, network or child-process modules), or if any
+  other chunk appears next to main's bundle. The package check requires the bundle inside
+  the archive. The `--dainamo-check-import-process` switch, together with the environment
+  variable `DAINAMO_SMOKE_IMPORT_CHECK=1` (the switch alone does nothing, so ordinary
+  arguments from a link or shortcut cannot trigger it), makes the app run one tiny
+  import of its own at startup (a one-bookmark file in its job folder, nothing saved) and
+  log the outcome; the packaged smoke test uses it to prove the bundle loads and answers
+  from the packaged app.
+- **Protocol** (`src/main/import/protocol.ts`): main sends one job (task kinds, formats,
+  the paths main resolved, limits, the private temp folder); the process answers with
+  bounded messages (`bookmarks`, `bookmarks-end`, `history`, `history-end`,
+  `task-failed`, `done`), each zod-validated by main, and sends the next only after main's
+  `next`. An invalid message, an exit or 120 s of silence ends the import (the process is
+  killed). The process exits on any message it does not expect.
+- **Hardening, honestly scoped:** the process gets a minimal environment (no
+  `NODE_OPTIONS`, no `ELECTRON_*`), no stdio, and no network-capable modules in its bundle
+  (build-checked). It is **not an OS sandbox**: Electron's Node-enabled utility processes
+  run with the user's file access, and Node's permission model (`--permission`) is not
+  honoured in Electron 45's utility processes (checked: `process.permission` is undefined
+  and reads outside the allowed folders succeed). The separation protects the main process
+  from parser crashes, memory blow-ups and stalls; it does not stop a parser bug from
+  reading files the user can read. No `disclaim` on macOS: the process reads Safari's data
+  under Dainamo's Full Disk Access.
+- **Copies, not originals:** databases are copied (with their `-wal`, which holds a
+  running browser's newest writes, or Chrome's `-journal`) into
+  `<userData>/import/dainamo-import-XXXXXX` (mode 0700), opened read-only and deleted
+  when the job ends. The side file is copied **before** the database: a WAL copied first
+  holds only frames the later database copy may already contain (replaying them is
+  harmless), and a journal copied first can only roll the copy back to an earlier
+  consistent state. A copy with a journal is opened writable so SQLite can roll it back,
+  then set `query_only`. A copy that still does not open as a database (torn by a write
+  in between) is made once more before the file counts as unreadable. Job folders left by a crash are
+  removed at the next start. The originals are only ever read.
+
+**Rejected:** a `worker_thread` (shares main's process: a crash or out-of-memory still takes
+the browser down); a hidden sandboxed renderer (no `node:sqlite`, and a whole renderer for
+parsing); opening the other browser's database in place (locked while it runs, and the
+`-wal` data would be missed or the file touched). This reverses D-056's "parsing stays on
+the main process".
+
+### D-072 — Firefox and Safari: where their data is and how it is read (2026-12-01)
+
+**Decision** (`src/main/import/browser-sources.ts`, `worker/browser-databases.ts`,
+`worker/safari-bookmarks.ts`, `worker/bplist.ts`):
+
+- **Detection only on request:** Settings → Import looks for browsers when it opens (and
+  on "Look again"); nothing is read at startup. Pages name a browser and an opaque profile
+  id from that list (`Default`, `0:Profile1`, `default`); main resolves it again from a
+  fresh listing and never accepts a path.
+- **Firefox:** profiles from `profiles.ini` (`[ProfileN]` with `Path` and `IsRelative`;
+  the `[Install…]` default listed first) under `~/Library/Application Support/Firefox`
+  (macOS), `%APPDATA%\Mozilla\Firefox` (Windows), and on Linux `~/.mozilla/firefox`,
+  `$XDG_CONFIG_HOME/mozilla/firefox`, the snap (`~/snap/firefox/common/.mozilla/firefox`)
+  and Flatpak (`~/.var/app/org.mozilla.firefox/.mozilla/firefox`) folders. A profile is
+  listed when it has `places.sqlite`. Bookmarks come from `moz_bookmarks` joined with
+  `moz_places`: the toolbar, menu, "Other Bookmarks" and mobile roots become folders;
+  separators and `place:` queries are left out silently; other non-web URLs are counted as
+  left out; a damaged tree is walked once per folder. Only the macOS paths were tried,
+  with fixture profiles; the Windows and Linux paths are documented, never run.
+- **Safari (macOS only):** `~/Library/Safari/Bookmarks.plist` and `History.db`. The plist
+  is binary and is read with **our own bplist00 parser** (no new dependency): bounded
+  object count, offsets and lengths checked against the file, each object decoded once
+  (shared references cannot blow up), cycles and nesting deeper than 64 refused,
+  dictionaries with a null prototype. It is unit-tested on hand-built files and fuzzed
+  with 25,000 mutated and random inputs, which may only raise its own error. The Favorites
+  bar and the Bookmarks menu become folders; **the Reading List is imported as a "Reading
+  List" folder** of ordinary bookmarks (Dainamo has no reading list, and dropping it
+  silently would lose data). Proxies (History, Bonjour) are skipped.
+- **Full Disk Access:** macOS refuses Safari's folder without it (EPERM). Detection shows
+  Safari as "Needs Full Disk Access" with the steps (System Settings → Privacy & Security →
+  Full Disk Access, turn on Dainamo Browser, reopen Dainamo); an import that hits EPERM
+  explains the same, once, and nothing crashes. Dainamo never asks for the permission
+  itself. Real Safari data under real macOS privacy protection was **not** tested (the e2e
+  test uses a fixture folder Dainamo can read; the EPERM mapping is unit-tested).
+- **Chrome** keeps D-057's listing, now also for profiles that have only `History`.
+
+**Rejected:** an npm plist parser (a dependency for a few hundred lines); asking for Full
+Disk Access at startup; importing Safari's Reading List preview text or Firefox tags.
+
+### D-073 — History import: times, typed visits, and what counts as a visit (2026-12-01)
+
+**Decision:**
+
+- **Times** are converted exactly: Chrome stores microseconds since 1601 (read as
+  `bigint`, since they exceed 2^53), Firefox microseconds since 1970, Safari seconds
+  (float) since 2001; Dainamo stores milliseconds since 1970. Visits keep their own time.
+- **Kept:** top-level visits to http(s) pages (`historyUrlOf`: no credentials, no fragment,
+  D2's URL length limit), with cleaned titles. **Left out:** Chrome's subframe transitions
+  and hidden URLs; Firefox's embed, download and framed-link visits and hidden places;
+  Safari's failed loads and redirect sources. Non-web URLs are counted as left out.
+- **Typed visits** feed D2's `typed_count`: Chrome's `TYPED` transition and Firefox's typed
+  visit type. Safari does not record this. Imported pages appear in address-bar
+  suggestions like visited ones (same `urls` rows and `match_key`).
+- A page's title is its newest visit's title (an older imported visit never replaces a
+  newer title). Favicons are not imported (they load on the next visit).
+- **Private windows cannot import:** Settings is not served in a private session (D-050),
+  and the import channels are allowed for `dainamo://settings` only.
+
+### D-074 — One "Import browser data" flow in Settings (2026-12-01)
+
+**Decision:**
+
+- Settings → Import (`dainamo://settings/import`) lists the browsers found (Chrome,
+  Firefox, Safari) plus "Bookmarks HTML file", a profile picker when a browser has several,
+  "Bookmarks" and "History from the last 90 days" checkboxes, progress while it runs
+  ("Saving… 1,200 bookmarks, 40,000 visits saved"), Cancel, and a summary (imported,
+  skipped duplicates, left out, cut short, failures with what to do) with a link to the new
+  folder. The bookmarks page's "Import…" opens this section; D5's Chrome dialog and the
+  `bookmarks:import-html`, `list-chrome-profiles` and `import-chrome` channels are gone.
+  Export stays on the bookmarks page.
+- Channels `import:list-browsers`, `import:start`, `import:state`, `import:cancel` and
+  the `import:progress` and `import:finished` events are for `dainamo://settings` only.
+  A settings page reloaded or opened while an import runs asks `import:state` on load:
+  it shows the running import with its progress and Cancel, then hears the result through
+  `import:finished` (main sends progress and the result to the page that started the
+  import and to every settings page that asked meanwhile). `import:start` takes a
+  source, an opaque profile id (none for an HTML file, whose path comes from a native
+  dialog main opens) and what to import.
+- **Tests point main at fixture profiles through `HOME`:** main computes browser locations
+  from `os.homedir()` on each use, and e2e tests set the main process's `HOME` through
+  Playwright's `app.evaluate` (as D5's Chrome test did). No page can change main's
+  environment, so the product has no test-only code path for it.
+
+**Rejected:** separate per-browser buttons on the bookmarks page (two places for one job);
+remembering past imports ("last imported on …").
+
 ### D-075 — Drag and drop on the bookmarks bar: one main-side drop intent (2026-12-01)
 
 **Decision:** Every drop onto the bookmarks bar, and every row drag on the bookmarks page,
