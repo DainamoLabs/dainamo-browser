@@ -147,11 +147,14 @@ export function createFaviconStore(db: DatabaseSync, now: () => number = Date.no
   }
 
   return {
-    iconByUrl: (iconUrl) => Promise.resolve(toStored(byUrl.get(iconKey(iconUrl)))),
+    // Reads after the profile closed at quit (internal pages may still ask for icons while the
+    // app shuts down) find no icon instead of failing on finalized statements.
+    iconByUrl: (iconUrl) =>
+      Promise.resolve(db.isOpen ? toStored(byUrl.get(iconKey(iconUrl))) : null),
 
     iconForPage(pageUrl) {
       const key = pageKey(pageUrl)
-      return Promise.resolve(key === null ? null : toStored(forPage.get(key)))
+      return Promise.resolve(key === null || !db.isOpen ? null : toStored(forPage.get(key)))
     },
 
     saveIcon(iconUrl, image) {

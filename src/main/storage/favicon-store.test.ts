@@ -162,4 +162,15 @@ describe('favicon store', () => {
     await expect(store.forgetAllPages()).resolves.toBe(1)
     expect(db.prepare('SELECT COUNT(*) AS n FROM favicon_images').get()).toEqual({ n: 0 })
   })
+
+  it('finds no icon once the profile has closed at quit', async () => {
+    const db = openTestDatabase()
+    const store = createFaviconStore(db)
+    const image = { mimeType: 'image/png', data: new Uint8Array([1, 2, 3]) }
+    await store.saveIcon('https://example.com/favicon.ico', image)
+    await store.linkPage('https://example.com/', 'https://example.com/favicon.ico')
+    db.close()
+    await expect(store.iconForPage('https://example.com/')).resolves.toBeNull()
+    await expect(store.iconByUrl('https://example.com/favicon.ico')).resolves.toBeNull()
+  })
 })
