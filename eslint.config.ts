@@ -48,6 +48,8 @@ export default defineConfig(
       'coverage/**',
       'node_modules/**',
       'test-results/**',
+      // Local Claude Code state, incl. agent worktrees (whole repo copies with builds).
+      '.claude/**',
     ],
   },
   js.configs.recommended,
