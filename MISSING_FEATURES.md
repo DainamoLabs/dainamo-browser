@@ -59,6 +59,17 @@ or smaller.
 - **Tab conveniences.** No tab muting (`setAudioMuted`), no pinned tabs, no tab groups, and
   no tab discarding under memory pressure.
 - **Light theme.** It shows in Settings with a "WIP" label.
+- **Local network access.** macOS (15+) asks the user to "allow Electron/Dainamo Browser
+  to find devices on local network" when a web page reaches the local network, e.g.
+  WebRTC, a page loading from `192.168.x.x` or `router.local`, or a script probing the
+  LAN. Seen during development on 2026-11-30, raised by web content: Dainamo's own code
+  does no local discovery. Two gaps:
+  - The packaged app's `Info.plist` has no `NSLocalNetworkUsageDescription` (add it in
+    `extendInfo`, `electron-builder.config.ts`), so the prompt can't say why.
+  - There is no policy for public websites reaching private-network addresses. Chrome's
+    Private Network Access work makes sites ask first. Decide whether pages may reach
+    local addresses at all, ask per site (like other permissions, D-032), or allow only
+    when the user navigates there directly.
 
 ## Bigger gaps
 
