@@ -583,6 +583,9 @@ identify themselves as Electron.
   it was while its title strip is on any display, otherwise moved onto the display it
   overlaps most or the nearest) and applies the state before showing the window.
   New windows cascade 24 px from the most recently focused one (`cascadeBounds`).
+  macOS's own window restoration is off (`ApplePersistenceIgnoreState`, registered for the
+  process at startup, D-068), so after a crash AppKit never blocks startup with its
+  "reopen windows?" alert.
 - **Restore:** at startup each saved window opens with `TabManager.restoreSession()`; the
   active tab loads immediately and the others stay unloaded (see "Unloaded tabs"). The
   restored load does not record a history visit, unless another navigation replaces it

@@ -2020,3 +2020,23 @@ muted sites and unmutes them.
 
 **Rejected:** storing it as a site permission (D-032); muting by host or registrable
 domain (an origin is what the rest of the browser keys on).
+
+### D-068 — macOS's own window restoration is off (2026-12-01)
+
+**Decision:** At startup, before the app is ready, main registers the macOS user default
+`ApplePersistenceIgnoreState = YES` for its own process (`systemPreferences.registerDefaults`,
+`src/main/app/window-restoration.ts`). AppKit then ignores its saved window state at launch.
+Dainamo's session restore (D-063) remains the only thing that reopens windows.
+
+**Why:** AppKit saves state for every Electron window but cannot recreate one (the log
+says `Unable to find className=(null)`). After the app crashes, AppKit shows a modal "quit
+unexpectedly while reopening windows" alert at the next launch. The alert runs inside
+`finishLaunching`, so Electron is not `ready` and no window opens until someone answers it.
+This caused the flaky e2e launches in `windows.spec.ts`: a main-process crash on quit
+earlier in the run (in `window-placement.spec.ts`) made a later launch wait on this alert
+until it timed out. Real users would get the same startup-blocking question, and their
+answer would change nothing.
+
+**Rejected:** writing the default with `setUserDefault`, which would persist in the user's
+preferences; passing `-ApplePersistenceIgnoreState YES` only in the e2e launcher, which
+would hide the problem in tests and leave it in the product.

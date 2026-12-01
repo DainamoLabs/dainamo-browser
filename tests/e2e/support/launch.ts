@@ -44,8 +44,12 @@ export async function launchApp(options: LaunchOptions = {}): Promise<LaunchedAp
     app,
     userDataDir,
     async close() {
-      await app.close()
-      if (ownsProfile) await rm(userDataDir, { recursive: true, force: true })
+      try {
+        await app.close()
+      } finally {
+        // Also after a failed close, so failing tests don't leave profiles in the temp dir.
+        if (ownsProfile) await rm(userDataDir, { recursive: true, force: true })
+      }
     },
   }
 }

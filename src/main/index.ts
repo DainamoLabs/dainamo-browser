@@ -8,6 +8,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
   webContents,
   type Event as ElectronEvent,
 } from 'electron'
@@ -30,6 +31,7 @@ import { installApplicationMenu } from './commands/menu'
 import { installShutdownSequence, onShutdown } from './app/lifecycle'
 import { installTheme } from './app/theme'
 import { buildPaths, devServerOrigin, separateDevelopmentProfile } from './app/paths'
+import { disableSystemWindowRestoration } from './app/window-restoration'
 import { setupBrowsingSession } from './app/browsing-session-setup'
 import { createDefaultBrowser, WINDOWS_DEFAULT_APPS_URL } from './app/default-browser'
 import { createIncomingUrlQueue, urlsFromArgv } from './app/incoming-urls'
@@ -110,6 +112,9 @@ if (!enforceSandbox(log)) {
   app.enableSandbox()
   // Development runs never share a profile with an installed build (D-034).
   separateDevelopmentProfile()
+  // Only the session restores windows; macOS's own restoration is off, so a crash is never
+  // followed by a prompt that blocks startup (D-068).
+  disableSystemWindowRestoration(process.platform, systemPreferences)
   // Windows ties notifications and taskbar grouping to the id the installer registers.
   if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId(APP_ID)
 
