@@ -388,6 +388,8 @@ function start(): void {
         history,
         windowUiOf,
         contentsOf: (contentsId) => webContents.fromId(contentsId),
+        registerContents: registry.register,
+        sandboxPreload: buildPaths.preload.importSandbox,
         tempRoot: join(app.getPath('userData'), 'import'),
         selfCheck: importCheckRequested((name) => app.commandLine.hasSwitch(name), process.env),
         log: createLogger('import'),

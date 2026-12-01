@@ -14,15 +14,16 @@ export const REQUIRED_FILES = [
   'out/main/index.js',
   'out/preload/chrome.cjs',
   'out/preload/internal.cjs',
+  'out/preload/import-sandbox.cjs',
   'out/renderer/chrome/index.html',
   'out/renderer/internal/index.html',
 ]
 
-/** Files matched by pattern (hashed names): the import process's bundle (D-071). */
+/** Files matched by pattern (hashed names): the import sandbox's script (D-087). */
 export const REQUIRED_PATTERNS: readonly { readonly name: string; readonly pattern: RegExp }[] = [
   {
-    name: 'the import process (out/main/chunks/import-worker-*.js)',
-    pattern: /^out\/main\/chunks\/import-worker-[0-9a-f]+\.js$/,
+    name: 'the import sandbox (out/main/chunks/import-sandbox-*.js)',
+    pattern: /^out\/main\/chunks\/import-sandbox-[0-9a-f]+\.js$/,
   },
 ]
 

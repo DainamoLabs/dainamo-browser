@@ -50,11 +50,13 @@ the implementation diverges. Individual decisions and their rationale live in
   downloads. They are served from the privileged `dainamo://` scheme and load **inside tab
   views** like any other page. Back/forward therefore works across internal and external
   pages (see [decisions.md](decisions.md#d-002)).
-- **Import process** (D8, D-071): an Electron `utilityProcess` that main starts for one
-  import of bookmarks or history from another browser or a file, and kills when the import
-  ends, is cancelled or the app quits. It reads and parses the untrusted files; main
-  validates what it sends and saves it. It has no window, no session and no network
-  modules, but it is not OS-sandboxed (see [security.md](security.md)).
+- **Import sandbox** (D8, D-071, D-087 to D-089): a hidden, OS-sandboxed renderer (a
+  `WebContentsView` in no window, on its own in-memory partition with every request but
+  its page cancelled) that main opens for one import of bookmarks or history from another
+  browser or a file, and closes when the import ends, is cancelled or the app quits. Main
+  reads the files and streams their bytes over a `MessagePort`; the sandbox parses them
+  (SQLite as WebAssembly) and sends results back, which main validates and saves. It has
+  no Node, no IPC surface and no network (see [security.md](security.md)).
 
 ### Why internal pages run in tab views and not in the browser UI
 
@@ -382,29 +384,39 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
 - **Importing from other browsers and files (D8, D-069 to D-074)** (`src/main/import/`):
   - `browser-sources.ts` finds Chrome, Firefox (`profiles.ini`) and Safari data under the
     home folder (read on each use) and resolves a page's opaque profile id to files again.
-  - `browser-import.ts` runs one import at a time: it starts the import process with a job
+  - `browser-import.ts` runs one import at a time: it starts the import sandbox with a job
     (`protocol.ts`), assembles the bookmarks it sends (`TreeAssembler`, every rule checked
     again), drops duplicates (`duplicates.ts`) and saves them with
     `BookmarkService.importTreeInBatches` (1,000 nodes per transaction through
     `BookmarkRepository.appendNodes`), saves visits with `HistoryService.importVisits`
     (500 per transaction, same URL and time skipped), yields between batches, reports
     progress (`import:progress`) and stops after the current batch on cancel or quit. It
-    checks the order of the process's messages per part (chunks, then one end, nothing
+    checks the order of the sandbox's messages per part (chunks, then one end, nothing
     after) and reports a bookmark save refused midway (folder deleted or moved, bookmarks
     full) as `stopped` with what was saved. `state()` answers a settings page reloaded or
     opened meanwhile (`import:state`); `handlers/import.ts` then sends that page the
     progress and `import:finished` too.
-  - `import-process.ts` wraps the Electron `utilityProcess` (validated messages, flow
-    control, an idle timeout); `setup.ts` forks it with a minimal environment and makes the
-    job's private folder under `<userData>/import`.
-  - The process (`worker/`, one bundle: `out/main/chunks/import-worker-<hash>.js`) reads
-    and parses: Netscape HTML (`bookmarks/netscape-html.ts`), Chrome JSON
-    (`bookmarks/chrome-bookmarks.ts`), Safari's binary plist (`worker/bplist.ts`,
-    `safari-bookmarks.ts`), and copies of SQLite databases opened read-only
-    (`source-files.ts`, `browser-databases.ts`: Firefox bookmarks and history, Chrome and
-    Safari history, times converted in `time.ts`; side files copied before the database,
-    one retry for a torn copy). Trees go through `ImportTreeBuilder` (web URLs only, item
-    and depth limits, every entry looked at counted; Safari folders walked once).
+  - `import-process.ts` is main's side of the protocol (`protocol.ts`): it sends the job
+    without paths, answers the sandbox's `read` requests by streaming the source
+    (`source-files.ts`: regular files within the limit, read in 8 MB chunks paced by
+    acknowledgements and checked for growth; databases copied with their `-wal`/`-journal`,
+    side files first), validates every message, paces results and enforces an idle
+    timeout. `sandbox-view.ts` opens the hidden `WebContentsView`, sets up its partition
+    once (request blocking, `dainamo://import-sandbox/` page and script, dead proxy,
+    permissions denied) and hands the page a `MessageChannelMain` port through the
+    one-purpose preload `preload/import-sandbox.ts`. `setup.ts` wires these, makes the
+    job's private folder under `<userData>/import`, and runs the self-check
+    (`self-check.ts`) when asked.
+  - The sandbox (`sandbox/`, one bundle: `out/main/chunks/import-sandbox-<hash>.js`, an
+    ES module with no imports) runs `port-session.ts` (its side of the protocol: one job,
+    reads, chunks into per-part sinks, pacing) and `run-job.ts`, which parses: Netscape
+    HTML (`bookmarks/netscape-html.ts`), Chrome JSON (`bookmarks/chrome-bookmarks-json.ts`),
+    Safari's binary plist (`sandbox/bplist.ts`, `safari-bookmarks.ts`), and SQLite
+    databases through SQLite's WebAssembly build (`sqlite.ts`: in-memory files, WAL replay
+    and journal rollback in memory, read-only; `browser-databases.ts`: Firefox bookmarks
+    and history, Chrome and Safari history, times converted in `time.ts`; one more read
+    for a torn copy). Trees go through `ImportTreeBuilder` (web URLs only, item and depth
+    limits, every entry looked at counted; Safari folders walked once).
   - Settings → Import (`renderer/internal/settings/ImportSection.tsx`) only names a source,
     a profile id and what to import; the summary text is `import-text.ts`.
 - **Opening links from internal pages:** history and bookmark rows are buttons, not
@@ -1263,9 +1275,9 @@ becomes instructions. Sensitive actions need explicit user approval (see
 - **Contents:** `app.asar` holds `out/**` without source maps and `package.json`: every
   library, `zod` included, is bundled by Vite and listed in `devDependencies`, so no
   `node_modules` ship (D-036; `scripts/verify-build.ts` checks the main bundle imports only
-  `electron` and Node built-ins, and that the import process's bundle,
-  `out/main/chunks/import-worker-<hash>.js`, is the only chunk and loads only Node's file,
-  path and SQLite modules; D-071). The
+  `electron` and Node built-ins, and that the import sandbox's bundle,
+  `out/main/chunks/import-sandbox-<hash>.js`, is the only chunk and imports nothing and
+  uses no Node names; D-087). The
   main process, preloads and renderer files all load from inside the archive:
   `buildPaths` resolves from `import.meta.dirname`, and the `dainamo://` handler reads
   renderer files with `fs.readFile`, which Electron serves from asar. Migrations are
@@ -1287,9 +1299,11 @@ becomes instructions. Sensitive actions need explicit user approval (see
   Develop menu, `ELECTRON_RENDERER_URL` ignored. The browser UI logs `browser UI loaded`
   once its document has loaded (read by the packaged smoke test). With
   `--dainamo-check-import-process` and `DAINAMO_SMOKE_IMPORT_CHECK=1` (both required), the
-  app runs one tiny import in the import process at
-  startup and logs `import process check passed` (the smoke test's proof that the
-  process's bundle loads from `app.asar`).
+  app runs one tiny import through the import sandbox at startup (a bookmark file and a
+  Firefox database whose visit is only in its write-ahead log) and logs `import process
+check passed`, then probes the sandbox's isolation and logs `import sandbox isolation
+check passed` (the smoke test's proof that the sandbox's page, script and SQLite load
+  from `app.asar`, parse, and reach nothing; D-089).
 
 ## Design system
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ImportFailure, ImportSource } from '@shared/import'
 import {
   FULL_DISK_ACCESS_HELP,
   IMPORT_ERROR_SUMMARY,
@@ -91,7 +92,7 @@ describe('import summary (D8)', () => {
       'Chrome’s history could not be read. If Chrome is open, quit it and try again.',
     ])
     expect(failed('too-large')).toEqual([
-      'Chrome’s history is too large to import (1024 MB at most).',
+      'Chrome’s history is too large to import (512 MB at most).',
     ])
     expect(failed('invalid')[0]).toMatch(/could not be understood/)
     expect(
@@ -102,6 +103,36 @@ describe('import summary (D8)', () => {
         history: null,
       }).lines,
     ).toEqual(['That file is too large to import (100 MB at most).'])
+  })
+
+  it('names the limit of the file a part comes from, and running out of memory apart', () => {
+    const failed = (source: ImportSource, part: 'bookmarks' | 'history', reason: ImportFailure) =>
+      importSummary(source, {
+        outcome: 'finished',
+        cancelled: false,
+        bookmarks: part === 'bookmarks' ? { status: 'failed', reason } : null,
+        history: part === 'history' ? { status: 'failed', reason } : null,
+      }).lines
+    // Firefox's bookmarks are in places.sqlite: the database limit.
+    expect(failed('firefox', 'bookmarks', 'too-large')).toEqual([
+      'Firefox’s bookmarks are too large to import (512 MB at most).',
+    ])
+    expect(failed('chrome', 'bookmarks', 'too-large')).toEqual([
+      'Chrome’s bookmarks are too large to import (100 MB at most).',
+    ])
+    expect(failed('safari', 'bookmarks', 'too-large')).toEqual([
+      'Safari’s bookmarks are too large to import (100 MB at most).',
+    ])
+    expect(failed('safari', 'history', 'too-large')).toEqual([
+      'Safari’s history is too large to import (512 MB at most).',
+    ])
+    // Within the limit, but the sandbox could not hold it: no limit is quoted.
+    expect(failed('firefox', 'history', 'no-memory')).toEqual([
+      'Firefox’s history is too large to import: there was not enough memory to read it.',
+    ])
+    expect(failed('firefox', 'bookmarks', 'no-memory')).toEqual([
+      'Firefox’s bookmarks are too large to import: there was not enough memory to read them.',
+    ])
   })
 
   it('says when saving stopped early, with what was saved', () => {

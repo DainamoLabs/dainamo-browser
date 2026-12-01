@@ -11,9 +11,11 @@ import {
   UnexpectedSchemaError,
 } from './browser-databases'
 import { writeChromeHistory, writeFirefoxPlaces, writeSafariHistory } from './fixtures-testing'
+import type { SqlDatabase } from './sqlite'
+import { openDiskDatabase } from './sqlite-testing'
 
 let dir: string
-const open: DatabaseSync[] = []
+const open: SqlDatabase[] = []
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'dainamo-databases-'))
 })
@@ -22,8 +24,9 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-const read = (path: string) => {
-  const db = new DatabaseSync(path, { readOnly: true })
+/** The database at `path`, opened as the import sandbox opens it (D-088). */
+const read = async (path: string) => {
+  const db = await openDiskDatabase(path)
   open.push(db)
   return db
 }
@@ -41,47 +44,46 @@ const visits = [
 ]
 
 describe('history from other browsers (D-073)', () => {
-  it('reads Chrome visits newest first, in range, without frames, with typed visits', () => {
+  it('reads Chrome visits newest first, in range, without frames, with typed visits', async () => {
     const path = join(dir, 'History')
     writeChromeHistory(path, visits)
-    expect([...chromeVisits(read(path), range)]).toEqual([
+    expect([...chromeVisits(await read(path), range)]).toEqual([
       { url: 'https://new.example/', title: 'New', visitedAt: NOW - 1000, typed: true },
       { url: 'https://new.example/', title: 'New', visitedAt: NOW - DAY, typed: false },
     ])
-    expect([...chromeVisits(read(path), { ...range, limit: 1 })]).toHaveLength(1)
+    expect([...chromeVisits(await read(path), { ...range, limit: 1 })]).toHaveLength(1)
   })
 
-  it('reads Firefox visits the same way', () => {
+  it('reads Firefox visits the same way', async () => {
     const path = join(dir, 'places.sqlite')
     writeFirefoxPlaces(path, { visits })
-    expect([...firefoxVisits(read(path), range)]).toEqual([
+    expect([...firefoxVisits(await read(path), range)]).toEqual([
       { url: 'https://new.example/', title: 'New', visitedAt: NOW - 1000, typed: true },
       { url: 'https://new.example/', title: 'New', visitedAt: NOW - DAY, typed: false },
     ])
   })
 
-  it('reads Safari visits (failed loads left out)', () => {
+  it('reads Safari visits (failed loads left out)', async () => {
     const path = join(dir, 'History.db')
     writeSafariHistory(path, visits)
-    expect([...safariVisits(read(path), range)]).toEqual([
+    expect([...safariVisits(await read(path), range)]).toEqual([
       { url: 'https://new.example/', title: 'New', visitedAt: NOW - 1000, typed: false },
       { url: 'https://new.example/', title: 'New', visitedAt: NOW - DAY, typed: false },
     ])
   })
 
-  it('refuses a database of another browser', () => {
+  it('refuses a database of another browser', async () => {
     const path = join(dir, 'History')
     writeChromeHistory(path, [])
-    expect(() => [...firefoxVisits(read(path), range)]).toThrow(UnexpectedSchemaError)
-    expect(() => [...safariVisits(read(path), range)]).toThrow(UnexpectedSchemaError)
-    expect(() => firefoxBookmarks(read(path), { maxItems: 10, maxDepth: 5 })).toThrow(
-      UnexpectedSchemaError,
-    )
+    const db = await read(path)
+    expect(() => [...firefoxVisits(db, range)]).toThrow(UnexpectedSchemaError)
+    expect(() => [...safariVisits(db, range)]).toThrow(UnexpectedSchemaError)
+    expect(() => firefoxBookmarks(db, { maxItems: 10, maxDepth: 5 })).toThrow(UnexpectedSchemaError)
   })
 })
 
 describe('Firefox bookmarks (D-072)', () => {
-  it('turns the roots into folders and leaves out separators and place: queries', () => {
+  it('turns the roots into folders and leaves out separators and place: queries', async () => {
     const path = join(dir, 'places.sqlite')
     writeFirefoxPlaces(path, {
       toolbar: [
@@ -98,7 +100,7 @@ describe('Firefox bookmarks (D-072)', () => {
       ],
       menu: [{ title: 'C', url: 'http://c.example/' }],
     })
-    const parsed = firefoxBookmarks(read(path), { maxItems: 100, maxDepth: 18 })
+    const parsed = firefoxBookmarks(await read(path), { maxItems: 100, maxDepth: 18 })
     expect(parsed.tree).toEqual([
       {
         kind: 'folder',
@@ -122,7 +124,7 @@ describe('Firefox bookmarks (D-072)', () => {
     expect(parsed).toMatchObject({ bookmarks: 3, folders: 3, skipped: 1, truncated: false })
   })
 
-  it('walks a damaged tree whose folder contains itself only once', () => {
+  it('walks a damaged tree whose folder contains itself only once', async () => {
     const path = join(dir, 'places.sqlite')
     writeFirefoxPlaces(path, { toolbar: [{ title: 'Loop', children: [] }] })
     const db = new DatabaseSync(path)
@@ -130,12 +132,12 @@ describe('Firefox bookmarks (D-072)', () => {
       "UPDATE moz_bookmarks SET parent = id WHERE title = 'Loop'; INSERT INTO moz_bookmarks (type, parent, position, title) SELECT 2, id, 0, 'Inner' FROM moz_bookmarks WHERE title = 'Loop'",
     )
     db.close()
-    const parsed = firefoxBookmarks(read(path), { maxItems: 100, maxDepth: 18 })
+    const parsed = firefoxBookmarks(await read(path), { maxItems: 100, maxDepth: 18 })
     // Loop left the toolbar (its parent is itself), so the toolbar is empty.
     expect(parsed.tree).toEqual([])
   })
 
-  it('keeps within the item limit', () => {
+  it('keeps within the item limit', async () => {
     const path = join(dir, 'places.sqlite')
     writeFirefoxPlaces(path, {
       toolbar: Array.from({ length: 50 }, (_, index) => ({
@@ -143,7 +145,7 @@ describe('Firefox bookmarks (D-072)', () => {
         url: `https://e${String(index)}.example/`,
       })),
     })
-    const parsed = firefoxBookmarks(read(path), { maxItems: 10, maxDepth: 18 })
+    const parsed = firefoxBookmarks(await read(path), { maxItems: 10, maxDepth: 18 })
     expect(parsed.bookmarks + parsed.folders).toBe(10)
     expect(parsed.truncated).toBe(true)
   })

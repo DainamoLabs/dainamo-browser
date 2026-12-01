@@ -16,6 +16,7 @@ import { listAsar, readAsarFile } from './packaging/asar.ts'
 import { forbiddenArtifact, isLaunchFile, sandboxFindings } from './packaging/linux-artifacts.ts'
 import { fuseMismatches } from './packaging/fuses.ts'
 import { findPackagedApps, type PackagedApp } from './packaging/packaged-apps.ts'
+import { NOTICES_FILE } from './third-party-notices.ts'
 
 const root = join(import.meta.dirname, '..')
 const dist = join(root, 'dist')
@@ -159,6 +160,20 @@ async function checkLinuxArtifacts(): Promise<string[]> {
   return failures
 }
 
+/** The third-party notices ship next to app.asar, as in the repository (D-088). */
+async function checkNotices(app: PackagedApp): Promise<string[]> {
+  const shipped = await readFile(join(app.resources, NOTICES_FILE), 'utf8').catch(
+    (error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    },
+  )
+  if (shipped === null) return [`${NOTICES_FILE} is missing from the app's resources`]
+  if (shipped !== (await readFile(join(root, NOTICES_FILE), 'utf8')))
+    return [`${NOTICES_FILE} in the app differs from the repository's`]
+  return []
+}
+
 const packedManifest = async (archive: string) =>
   JSON.parse((await readAsarFile(archive, 'package.json')).toString('utf8')) as PackageManifest
 
@@ -183,6 +198,7 @@ for (const app of apps) {
       .filter((path) => !MAY_BE_UNPACKED.test(path))
       .map((path) => `app.asar.unpacked must not contain ${path}`),
     ...(app.platform === 'darwin' ? await checkMac(app) : []),
+    ...(await checkNotices(app)),
   ]
   const where = relative(root, app.fuseTarget)
   if (failures.length > 0) {

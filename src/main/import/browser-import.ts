@@ -76,7 +76,7 @@ export interface BrowserImport {
   dispose(): Promise<void>
 }
 
-/** The import process sent something that breaks the protocol's tree rules. */
+/** The import sandbox sent something that breaks the protocol's tree rules. */
 class ProtocolViolation extends Error {
   constructor(what: string) {
     super(`import process protocol violation: ${what}`)
@@ -136,7 +136,7 @@ const setImmediatePause = () =>
     setImmediate(resolve)
   })
 
-/** How long the import process may stay silent (copying or parsing a large file). */
+/** How long the import sandbox may stay silent (main copying, or it parsing, a large file). */
 export const IMPORT_IDLE_TIMEOUT_MS = 120_000
 
 export function createBrowserImport(deps: BrowserImportDeps): BrowserImport {
@@ -217,7 +217,7 @@ export function createBrowserImport(deps: BrowserImportDeps): BrowserImport {
     }
   }
 
-  /** Runs the import process for `job` and saves what it sends. */
+  /** Runs the import sandbox for `job` and saves what it sends. */
   const read = async (
     request: ImportRequest,
     state: RunState,

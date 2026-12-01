@@ -138,8 +138,8 @@ async function run(
     args?: string[]
     env?: NodeJS.ProcessEnv
     afterStart?: (l: Launch) => string[]
-    /** A log entry the app must write before it is quit. */
-    waitForLog?: { scope: string; message: string }
+    /** Log entries the app must write before it is quit. */
+    waitForLogs?: readonly { scope: string; message: string }[]
   },
 ): Promise<string[]> {
   const profile = await mkdtemp(join(tmpdir(), 'dainamo-smoke-'))
@@ -154,8 +154,7 @@ async function run(
       launched,
       hasLog(profile, 'window', 'browser UI loaded'),
     )
-    if (options.waitForLog !== undefined) {
-      const { scope, message } = options.waitForLog
+    for (const { scope, message } of options.waitForLogs ?? []) {
       await waitFor(`"${message}"`, launched, hasLog(profile, scope, message))
     }
     const expected = await latestSchemaVersion()
@@ -249,15 +248,25 @@ console.log(`Smoke-testing ${app.executable}`)
 
 const failures = await run('starts, stays up and quits cleanly', app.executable, {})
 
-// The import process (D-071) is a separate bundle started by path: it must load from the
-// packaged app and answer main (the switch with the environment variable runs it once on a
-// file of its own; the switch alone does nothing).
+// The import sandbox (D-071, D-087) is a hidden renderer running a separate bundle main
+// serves from the archive: it must load from the packaged app, parse a bookmark file and an
+// SQLite database with a write-ahead log, and answer main; and from inside it, fetch, XHR,
+// WebSocket, images, module imports, beacons and file:// reads must all fail, with no Node
+// API in sight (the switch with the environment variable runs both checks on files of the
+// app's own; the switch alone does nothing).
 failures.push(
-  ...(await run('starts the import process from the packaged app', app.executable, {
-    args: ['--dainamo-check-import-process'],
-    env: { DAINAMO_SMOKE_IMPORT_CHECK: '1' },
-    waitForLog: { scope: 'import', message: 'import process check passed' },
-  })),
+  ...(await run(
+    'imports through the OS-sandboxed import renderer of the packaged app',
+    app.executable,
+    {
+      args: ['--dainamo-check-import-process'],
+      env: { DAINAMO_SMOKE_IMPORT_CHECK: '1' },
+      waitForLogs: [
+        { scope: 'import', message: 'import process check passed' },
+        { scope: 'import', message: 'import sandbox isolation check passed' },
+      ],
+    },
+  )),
 )
 
 // A file NODE_OPTIONS would load into the main process if the fuse allowed it.

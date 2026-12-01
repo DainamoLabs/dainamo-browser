@@ -95,6 +95,14 @@ function guardNavigation(
   { roleOf, log, onExternalNavigation }: HardeningOptions,
 ): void {
   const role = roleOf(contents.id)
+  // The import sandbox (D-087) never navigates either: it parses and is closed. Its page
+  // runs code that may be steered by a hostile file, and its self-check tries this on
+  // purpose, so the refusal is logged at info level.
+  if (role === 'import-sandbox') {
+    details.preventDefault()
+    log.info('blocked an import sandbox navigation', { scheme: details.url.split(':')[0] })
+    return
+  }
   if (role === 'browser-ui' || role === 'suggestions') {
     details.preventDefault()
     log.warn('blocked browser UI navigation', { url: urlForLogFrom(contents, details.url), role })

@@ -39,9 +39,17 @@ describe('the tabs’ sessions are configured in one place', () => {
       const uses = count(text, /\bfromPartition\(/g)
       const allowed =
         count(text, /setupBrowsingSession\(\s*session\.fromPartition\(partition\)/g) +
-        count(text, /sessionOf: \(partition\) => session\.fromPartition\(partition\)/g)
+        count(text, /sessionOf: \(partition\) => session\.fromPartition\(partition\)/g) +
+        // The import sandbox's own in-memory partition, never a tab's (D-087).
+        count(text, /session\.fromPartition\(IMPORT_SANDBOX_PARTITION\)/g)
       expect({ name, uses }).toEqual({ name, uses: allowed })
     }
+  })
+
+  it('keeps the import sandbox’s partition apart from the tabs’ (D-087)', () => {
+    const view = files.find(({ name }) => name === 'import/sandbox-view.ts')
+    // In memory (no `persist:` prefix), and not a private window's partition name.
+    expect(view?.text).toMatch(/IMPORT_SANDBOX_PARTITION = 'dainamo-import-sandbox'\n/)
   })
 
   it('installs session handlers only from the modules setupBrowsingSession uses', () => {
@@ -53,6 +61,8 @@ describe('the tabs’ sessions are configured in one place', () => {
       'security/spellcheck.ts',
       // Denies everything to the browser UI's default session.
       'security/permissions.ts',
+      // Locks down the import sandbox's own partition, which no tab uses (D-087).
+      'import/sandbox-view.ts',
     ])
     const sessionApi =
       /\.(setPermissionRequestHandler|setPermissionCheckHandler|setDevicePermissionHandler|setUserAgent|setSpellCheckerLanguages|setSpellCheckerEnabled|setDisplayMediaRequestHandler|setCertificateVerifyProc|setProxy)\(|\.on\('will-download'|\bwebRequest\.on[A-Z]|\bprotocol\.handle\(/g

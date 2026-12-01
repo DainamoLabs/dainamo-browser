@@ -3,14 +3,19 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
 import { join } from 'node:path'
+import ts from 'typescript'
+import { bundledPackages, NOTICES_FILE, renderNotices } from './third-party-notices.ts'
+import { BUNDLED_PACKAGES_FILE } from './vite/bundled-packages.ts'
 
 const out = join(import.meta.dirname, '..', 'out')
 const failures: string[] = []
 
 // 1. Sandboxed preloads must be single, self-contained CommonJS files.
 const preloadDir = join(out, 'preload')
-const preloads = (await readdir(preloadDir)).filter((f) => !f.endsWith('.map'))
-for (const expected of ['chrome.cjs', 'internal.cjs', 'suggestions.cjs']) {
+const preloads = (await readdir(preloadDir)).filter(
+  (f) => !f.endsWith('.map') && f !== BUNDLED_PACKAGES_FILE,
+)
+for (const expected of ['chrome.cjs', 'internal.cjs', 'suggestions.cjs', 'import-sandbox.cjs']) {
   if (!preloads.includes(expected)) failures.push(`missing preload ${expected}`)
 }
 for (const file of preloads) {
@@ -73,33 +78,80 @@ if (external.length > 0) {
   )
 }
 
-// 5. The import process (D-071) is one self-contained bundle that main starts by path. It
-//    may load only Node's file, path and SQLite modules (no Electron, no network, no child
-//    processes), and no shared chunk may sit next to it.
-const workerRefs = [...mainCode.matchAll(/["']\.\/chunks\/(import-worker-[0-9a-f]+\.js)["']/g)]
+// 5. The import sandbox (D-087) runs one self-contained script that main serves to a hidden,
+//    sandboxed renderer. It must import nothing at all (no Node, no Electron, no other
+//    chunk: it runs in a page with no file system or network), use none of the Node globals
+//    main's build could leave in it, and no other chunk may sit next to main's bundle.
+const sandboxRefs = [...mainCode.matchAll(/["']\.\/chunks\/(import-sandbox-[0-9a-f]+\.js)["']/g)]
 const chunks = (await readdir(join(out, 'main', 'chunks')).catch(() => [] as string[])).filter(
   (file) => !file.endsWith('.map'),
 )
-const workerFile = workerRefs[0]?.[1]
-if (workerRefs.length !== 1 || workerFile === undefined) {
+const sandboxFile = sandboxRefs[0]?.[1]
+if (sandboxRefs.length !== 1 || sandboxFile === undefined) {
   failures.push(
-    'main/index.js must start exactly one import process bundle (chunks/import-worker-*.js)',
+    'main/index.js must refer to exactly one import sandbox bundle (chunks/import-sandbox-*.js)',
   )
-} else if (!chunks.includes(workerFile)) {
-  failures.push(`main/chunks/${workerFile} is missing`)
+} else if (!chunks.includes(sandboxFile)) {
+  failures.push(`main/chunks/${sandboxFile} is missing`)
 } else {
-  const allowedInWorker = new Set(['node:fs', 'node:fs/promises', 'node:path', 'node:sqlite'])
-  const workerCode = await readFile(join(out, 'main', 'chunks', workerFile), 'utf8')
-  const refused = importsOf(workerCode).filter((id) => !allowedInWorker.has(id))
-  if (refused.length > 0) {
+  const sandboxCode = await readFile(join(out, 'main', 'chunks', sandboxFile), 'utf8')
+  const found = moduleLinksAndNodeNames(sandboxCode)
+  if (found.length > 0) {
     failures.push(
-      `main/chunks/${workerFile} imports ${refused.join(', ')}; the import process may load only ${[...allowedInWorker].join(', ')}`,
+      `main/chunks/${sandboxFile} has ${found.join(', ')}; the import sandbox may import nothing and runs in a renderer without Node`,
     )
   }
 }
-const strayChunks = chunks.filter((file) => file !== workerFile)
+const strayChunks = chunks.filter((file) => file !== sandboxFile)
 if (strayChunks.length > 0) {
   failures.push(`unexpected main chunks: ${strayChunks.join(', ')} (main must stay one bundle)`)
+}
+
+/**
+ * Imports, exports (but the empty `export {}` of an ES module), `import()` and `require()`
+ * calls, and uses of Node's `Buffer`, `__dirname` and `__filename`, read from a script's
+ * syntax tree (comments and strings do not count).
+ */
+function moduleLinksAndNodeNames(code: string): string[] {
+  const nodeGlobals = new Set(['Buffer', '__dirname', '__filename'])
+  const source = ts.createSourceFile('bundle.js', code, ts.ScriptTarget.Latest, true)
+  const found = new Set<string>()
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node)) found.add('an import')
+    else if (ts.isExportAssignment(node)) found.add('an export')
+    else if (ts.isExportDeclaration(node)) {
+      const empty =
+        node.moduleSpecifier === undefined &&
+        node.exportClause !== undefined &&
+        ts.isNamedExports(node.exportClause) &&
+        node.exportClause.elements.length === 0
+      if (!empty) found.add('an export')
+    } else if (ts.isCallExpression(node)) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) found.add('import()')
+      if (ts.isIdentifier(node.expression) && node.expression.text === 'require')
+        found.add('require()')
+    } else if (ts.isIdentifier(node) && nodeGlobals.has(node.text)) {
+      const parent = node.parent
+      const isName =
+        (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) &&
+        parent.name === node
+      if (!isName) found.add(node.text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return [...found]
+}
+
+// 6. THIRD_PARTY_NOTICES.md names every package this build bundled, with its license, and
+//    nothing else (D-088).
+{
+  const expected = await renderNotices(await bundledPackages(out))
+  const actual = await readFile(join(out, '..', NOTICES_FILE), 'utf8').catch(() => '')
+  if (actual !== expected)
+    failures.push(
+      `${NOTICES_FILE} does not match the packages this build bundled; run \`npm run notices\``,
+    )
 }
 
 if (failures.length > 0) {

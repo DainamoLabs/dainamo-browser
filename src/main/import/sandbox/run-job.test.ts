@@ -3,9 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { IMPORT_BOOKMARK_CHUNK, IMPORT_VISIT_CHUNK } from '@shared/import'
-import { fromWorkerSchema, type FromWorker, type ImportJob } from '../protocol'
+import { testLogger } from '../../storage/testing'
+import type { ImportJob, ResultMessage, FromSandbox } from '../protocol'
+import { inMemoryImport } from '../sandbox-testing'
 import { encodeBplist, safariFolder, safariLeaf } from './bplist-testing'
 import { writeChromeHistory, writeFirefoxPlaces } from './fixtures-testing'
+import { serveImportPort, type PortLike } from './port-session'
 import { runImportJob } from './run-job'
 
 let dir: string
@@ -33,17 +36,47 @@ const job = (tasks: ImportJob['tasks'], overrides: Partial<ImportJob> = {}): Imp
   ...overrides,
 })
 
-/** Runs a job and returns what it sent, each message checked against the protocol. */
-const run = async (value: ImportJob) => {
-  const messages: FromWorker[] = []
-  await runImportJob(value, (message) => {
-    messages.push(fromWorkerSchema.parse(message))
-    return Promise.resolve()
+/**
+ * Runs a job through main's host and file reading and the sandbox's code (D-087) and
+ * returns what the sandbox sent (main checks each message against the protocol). `sent`
+ * collects every message the sandbox posted, `read` requests included.
+ */
+const run = async (value: ImportJob, sent: FromSandbox[] = []) => {
+  const spy = (port: PortLike): PortLike => ({
+    get onmessage() {
+      return port.onmessage
+    },
+    set onmessage(listener) {
+      port.onmessage = listener
+    },
+    postMessage(message) {
+      sent.push(message)
+      port.postMessage(message)
+    },
+    close: () => {
+      port.close()
+    },
   })
+  const process = inMemoryImport(value, testLogger(), {
+    serve: (port) => {
+      serveImportPort(spy(port))
+    },
+  })
+  const messages: (ResultMessage | { type: 'exited' })[] = []
+  try {
+    for (;;) {
+      const message = await process.receive()
+      messages.push(message)
+      if (message.type === 'done' || message.type === 'exited') break
+      process.next()
+    }
+  } finally {
+    process.kill()
+  }
   return messages
 }
 
-describe('runImportJob (D-071)', () => {
+describe('runImportJob in the import sandbox (D-071, D-087)', () => {
   it('sends a bookmark file as pre-order nodes in chunks, then the counts', async () => {
     const rows = Array.from(
       { length: IMPORT_BOOKMARK_CHUNK + 10 },
@@ -153,32 +186,39 @@ describe('runImportJob (D-071)', () => {
     expect(messages.at(-2)).toEqual({ type: 'history-end', invalid: 0, truncated: true })
   })
 
-  it('copies a Firefox database once for bookmarks and history and deletes the copy', async () => {
+  it('reads a Firefox database once for bookmarks and history and deletes the copy', async () => {
     const path = join(dir, 'places.sqlite')
-    writeFirefoxPlaces(path, {
-      toolbar: [{ title: 'A', url: 'https://a.example/' }],
-      visits: [{ url: 'https://a.example/', title: 'A', at: NOW - 5 }],
-    })
-    let copies = 0
-    const messages: FromWorker[] = []
-    await runImportJob(
-      job([
-        { kind: 'bookmarks', format: 'firefox-places', path },
-        { kind: 'history', format: 'firefox-places', path },
-      ]),
-      async (message) => {
-        messages.push(message)
-        copies = Math.max(copies, (await readdir(temp)).length)
+    // Firefox still running: the visit is only in places.sqlite-wal.
+    const close = writeFirefoxPlaces(
+      path,
+      {
+        toolbar: [{ title: 'A', url: 'https://a.example/' }],
+        visits: [{ url: 'https://a.example/', title: 'A', at: NOW - 5 }],
       },
+      { wal: true },
     )
-    expect(messages.map((message) => message.type)).toEqual([
-      'bookmarks',
-      'bookmarks-end',
-      'history',
-      'history-end',
-      'done',
+    const sent: FromSandbox[] = []
+    try {
+      const messages = await run(
+        job([
+          { kind: 'bookmarks', format: 'firefox-places', path },
+          { kind: 'history', format: 'firefox-places', path },
+        ]),
+        sent,
+      )
+      expect(messages.map((message) => message.type)).toEqual([
+        'bookmarks',
+        'bookmarks-end',
+        'history',
+        'history-end',
+        'done',
+      ])
+    } finally {
+      close()
+    }
+    expect(sent.filter((message) => message.type === 'read')).toEqual([
+      { type: 'read', source: 0, again: false },
     ])
-    expect(copies).toBe(1)
     expect(await readdir(temp)).toEqual([])
   })
 
@@ -190,15 +230,51 @@ describe('runImportJob (D-071)', () => {
     const messages = await run(
       job([
         { kind: 'bookmarks', format: 'safari-plist', path: garbage },
-        { kind: 'history', format: 'safari-history', path: join(dir, 'missing.db') },
         { kind: 'history', format: 'chrome-history', path: history },
-      ] as unknown as ImportJob['tasks']),
+      ]),
     )
     expect(messages).toEqual([
       expect.objectContaining({ type: 'task-failed', kind: 'bookmarks', reason: 'invalid' }),
-      expect.objectContaining({ type: 'task-failed', kind: 'history', reason: 'not-found' }),
       expect.objectContaining({ type: 'history' }),
       { type: 'history-end', invalid: 0, truncated: false },
+      { type: 'done' },
+    ])
+    // Main could not read the source: the sandbox reports main's reason.
+    expect(
+      await run(
+        job([{ kind: 'history', format: 'safari-history', path: join(dir, 'missing.db') }]),
+      ),
+    ).toEqual([
+      expect.objectContaining({ type: 'task-failed', kind: 'history', reason: 'not-found' }),
+      { type: 'done' },
+    ])
+  })
+
+  it('reports a database the sandbox has no memory for as no-memory, not too-large', async () => {
+    const sent: unknown[] = []
+    await runImportJob(
+      {
+        tasks: [{ kind: 'history', format: 'firefox-places', source: 0 }],
+        maxItems: 10,
+        maxDepth: 5,
+        maxVisits: 10,
+        since: 0,
+        until: NOW,
+      },
+      {
+        send: (message) => {
+          sent.push(message)
+          return Promise.resolve()
+        },
+        // Main announces a 3 GB database: more than WebAssembly's heap can hold.
+        read: (_source, _again, sinkFor) => {
+          sinkFor('database', 3 * 1024 ** 3)
+          return Promise.resolve()
+        },
+      },
+    )
+    expect(sent).toEqual([
+      expect.objectContaining({ type: 'task-failed', kind: 'history', reason: 'no-memory' }),
       { type: 'done' },
     ])
   })

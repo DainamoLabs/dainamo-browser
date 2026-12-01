@@ -671,24 +671,65 @@ It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websock
 
 ### Importing from files and other browsers (D5, D8)
 
-Import files and other browsers' profiles and databases are untrusted input. They are read
-and parsed in a separate process; main validates what comes back (D-056, D-057, D-069 to
-D-074).
+Import files and other browsers' profiles and databases are untrusted input. Main reads
+them; an OS-sandboxed renderer parses them; main validates what comes back (D-056, D-057,
+D-069 to D-074, D-087 to D-089).
 
-- **Parsing runs in the import process** (D-071), an Electron `utilityProcess` started per
-  import and killed when it ends, is cancelled or the app quits. Its bundle may load only
-  `node:fs`, `node:fs/promises`, `node:path` and `node:sqlite` (checked after every build:
-  no Electron, network or child-process modules); it gets a minimal environment (no
-  `NODE_OPTIONS`, no `ELECTRON_*`) and no stdio. **It is not an OS sandbox:** Electron
-  runs Node-enabled utility processes with the user's file access, and Node's permission
-  model is not honoured there (checked in Electron 45). The separation contains parser
-  crashes, memory blow-ups and stalls; main never trusts what the process says.
+- **Parsing runs in the import sandbox** (D-087): a hidden `WebContentsView`, one per
+  import, closed when the import ends, is cancelled, the app quits, its renderer stops
+  responding, or it has not started within 30 s. Exactly what isolates it:
+  - **Chromium's OS sandbox** of a renderer (`sandbox: true` from
+    `secureWebPreferences()`, plus `contextIsolation`, no `nodeIntegration`,
+    `webSecurity`). On macOS, `app.getAppMetrics()` reports its process as `sandboxed`
+    (checked in e2e). The renderer process has no file system access of its own; the
+    sandbox is Chromium's, so its strength is the same as a tab's renderer.
+  - **No Node, no IPC surface.** Its preload only forwards one `MessagePort` from main to
+    the page (`ipcRenderer.once` on one channel, then `window.postMessage` to its own
+    origin); the page keeps the first port and ignores anything else. The contents role
+    `import-sandbox` resolves to no IPC surface, so main's IPC handlers refuse it. The
+    page script is checked after every build to import nothing and to use no Node names.
+  - **No network, three layers.** (1) Its page CSP is `default-src 'none'` and
+    `script-src 'self' 'wasm-unsafe-eval'` (plus `'none'` for `base-uri`, `form-action`,
+    `frame-ancestors` and `object-src`, and Trusted Types with no policy); `'wasm-unsafe-eval'` is
+    allowed on this page only, for SQLite (D-088). (2) Its session is an in-memory
+    partition (`dainamo-import-sandbox`) no tab uses, whose `webRequest` cancels every
+    request but the page and its script, which main serves from `app.asar`. (3) That
+    session's proxy is a dead local port (`127.0.0.1:9`, loopback not bypassed), and
+    WebRTC is limited to the proxy. It also denies every permission, cancels downloads,
+    has spellcheck off and is muted, and main refuses its navigations and new windows
+    (which the CSP does not cover).
+  - **Checked, not assumed:** the self-check below (run by e2e and the packaged smoke
+    test) tries fetch, XHR, WebSocket, an image, a module import, a `file://` read,
+    `window.open` and a navigation from inside the page against a local server, sends a
+    beacon (which only reports being queued), and makes a request through the session
+    from main: every attempt must fail, the server must see **no connection**, the
+    session request must fail with `ERR_BLOCKED_BY_CLIENT`, and no Node or bridge name may
+    exist in the page. The CSP stops most in-page attempts first; the session request and
+    mutation runs show the request blocking holds without it: with the request blocking
+    removed and the CSP opened, the same check sees four connections (D-089).
+  - **Not covered:** a renderer exploit that also escapes Chromium's sandbox; DNS
+    prefetch or preconnect hints (untested; the CSP and the dead proxy should stop them,
+    but the self-check counts only connections to its own server); CPU and memory use (a
+    hostile file can still make the sandbox work until the 120 s silence timeout, and
+    WebAssembly's heap caps its memory at about 2 GB). Windows and Linux are untested.
+- **Main does all file access, the sandbox never sees a path.** The job names sources by
+  index; main opens each file only when the sandbox asks for it (each source at most once,
+  a database at most twice), checks it is a regular file within the limit, and streams it
+  in chunks of at most 8 MB, waiting for each to be acknowledged, then checks the file did
+  not grow or shrink meanwhile. **Main never opens an untrusted database:** it copies the
+  database with its `-wal`/`-journal` and streams the copies; SQLite (WebAssembly) in the
+  sandbox applies the write-ahead log or rolls back the journal in memory (D-088).
 - **Main re-checks every message** with zod (bounded sizes, a fixed set of message types,
   at most 1,000 nodes or 500 visits each), then the tree rules (ids in order, parents that
   exist, depth, URLs equal to their normalised form, item and visit caps, only the parts
   it asked for) and the order (each part's chunks, then exactly one end or failure, nothing
-  after it). A violation, an exit or 120 s of silence kills the process and fails the
-  part. The bookmark and history services check URLs once more before storing.
+  after it). Main holds the sandbox to its turn: after each result, nothing until main's
+  `next` (so at most one result waits in main's memory, however fast a compromised sandbox
+  sends), nothing after `done`, a `read` only between results, an acknowledgement only for
+  a chunk sent. A violation, an exit or 120 s of silence closes the sandbox and fails the
+  part. The
+  sandbox in turn closes its port on anything main would never send. The bookmark and
+  history services check URLs once more before storing.
 - **Paths never come from pages.** HTML files are chosen in a native dialog that main
   opens for the page's window (behind the dialog guard). Browsers and profiles are named,
   not located: the page sends a source from a fixed list and an opaque profile id from
@@ -699,14 +740,15 @@ D-074).
   Import opens and read only when the user imports; never written, never watched.
   Databases are **copied** (with their `-wal` or `-journal` file, copied first so a
   browser writing meanwhile cannot leave a log that is older than the database; a copy
-  that does not open is made once more) into a private folder
-  (`<userData>/import/dainamo-import-*`, mode 0700), opened read-only (a copy with a
-  journal is opened writable so SQLite can roll it back, then `query_only`), and the copies are
-  deleted when the job ends; leftovers from a crash are deleted at the next start. The
-  copies hold the other browser's history while they exist.
-- **Bounded input, no DOM, no new dependency.** Files over 100 MB and databases over 1 GB
-  (anything but a regular file: FIFOs and devices are refused before opening) are
-  refused. The Netscape HTML tokenizer is linear (hostile 20 MB inputs of several shapes
+  the sandbox cannot open is made once more when it asks) into a private folder
+  (`<userData>/import/dainamo-import-*`, mode 0700), sent to the sandbox and deleted
+  before it parses; leftovers from a crash are deleted at the next start. The copies hold
+  the other browser's history while they exist. In the sandbox the database is an
+  in-memory file opened with `trusted_schema=OFF`, `cell_size_check=ON` and then
+  `query_only`.
+- **Bounded input, no DOM.** Files over 100 MB and databases over 512 MB with their side
+  files (anything but a regular file: FIFOs and devices are refused before opening) are
+  refused. The only parser dependency is SQLite's official WebAssembly build (D-088). The Netscape HTML tokenizer is linear (hostile 20 MB inputs of several shapes
   parse in under 5 s in unit tests), with depth 18 below the import folder, 1 MB per tag
   and 256 open lists. Safari's binary plist parser is our own: offsets and lengths are
   checked against the file, each object decoded once, cycles and nesting beyond 64
@@ -722,14 +764,16 @@ D-074).
   history); `javascript:`, `data:`, `file:`, `place:` and the rest are dropped, as are
   `ICON` data URLs. Titles are cleaned (D-058) in the process and bounded by the protocol.
 - **Safari and Full Disk Access:** without it macOS refuses the read (EPERM); Dainamo says
-  how to grant it and never asks for it itself. The import process does not `disclaim`
-  responsibility, so a grant to Dainamo covers it.
+  how to grant it and never asks for it itself. Main reads the files, so a grant to
+  Dainamo covers them; the sandbox reads none.
 - **Test override:** e2e tests point main's `HOME` at fixture profiles through Playwright's
   access to the main process. No page can change main's environment.
 - `--dainamo-check-import-process` together with `DAINAMO_SMOKE_IMPORT_CHECK=1` (set only
   by the packaged smoke test; the switch alone does nothing, so a link or shortcut cannot
-  trigger it) runs one import of a one-bookmark file the app writes into its own job
-  folder; it reads nothing else and saves nothing.
+  trigger it) runs one import of a one-bookmark file and a one-visit Firefox database
+  (the visit only in its write-ahead log) that the app writes into its own job folder,
+  then the isolation check above against a server on `127.0.0.1`; it reads nothing else
+  and saves nothing.
 - **Export** escapes every title and URL and writes atomically (a temporary file in the
   target folder, then a rename).
 

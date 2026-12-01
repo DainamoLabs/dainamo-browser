@@ -2600,3 +2600,160 @@ drag ends. The release is still confirmed with `tabs:drag-over-own-window`.
 **Rejected:** asking main on every pointer move (a round trip per event for a value main
 already computes 60 times a second); hiding the marker only on release (the user would see
 a target that does not take the drop).
+
+### D-087 — Import parsing moves into an OS-sandboxed hidden renderer (2026-11-30)
+
+**Context:** D-071 put import parsing in an Electron utility process and recorded that it
+is not an OS sandbox: Node's `--permission` is not honoured there, so a parser bug could
+read any file the user can. D13 asks for parsing in a process with no file system and no
+network. Checked first (Electron 45.5.0): `utilityProcess.fork`'s options are `env`,
+`execArgv`, `cwd`, `session`, `partition`, `stdio`, `serviceName`,
+`allowLoadingUnsignedLibraries`, `disclaim` and `respondToAuthRequestsFromMainProcess`;
+there is no sandbox option, and a Node-enabled utility process keeps the user's file
+access.
+
+**Decision** (`src/main/import/sandbox-view.ts`, `src/main/import/sandbox/`,
+`src/preload/import-sandbox.ts`; supersedes D-071's process, keeps its protocol rules,
+copies, limits and self-check gate):
+
+- **One hidden `WebContentsView` per import**, never in a window, with
+  `secureWebPreferences()` (`sandbox: true`, `contextIsolation`, no `nodeIntegration`,
+  `webSecurity`) on its own in-memory partition, registered with the contents role
+  `import-sandbox` (no IPC surface, no navigation; window.open is denied for all
+  contents). It loads `dainamo://import-sandbox/`, which main serves on that partition
+  only: a fixed HTML page with a strict CSP (D-089) and one module script, the sandbox
+  bundle read from `app.asar`. It is closed when the import ends, is cancelled, fails, its
+  port closes, its renderer goes away or stops responding (`unresponsive`), or the app
+  quits. A sandbox that has not loaded its page and taken its port within 30 s is closed
+  and the import fails (the 120 s silence timeout starts only once it runs). Closing it
+  while it starts logs no error (an aborted load after exit is expected). The host keeps
+  the view itself referenced: a view in no window that nothing references is
+  garbage-collected with its webContents (found by the 150,000-visit e2e test, which
+  stopped after the first batch). The partition is set up once per run; a setup that
+  failed is tried again by the next import.
+- **Transport:** on `did-finish-load` main posts one `MessageChannelMain` port to the
+  preload, which only forwards it to the page with `window.postMessage` to its own
+  origin. The page keeps the first port and ignores everything else; the preload exposes
+  nothing.
+- **Main does all file access; the sandbox never gets a path.** The job carries source
+  indices. The sandbox sends `read {source, again}`; main opens the file (or copies the
+  database with its side files, D-071), sends `source` (its parts and sizes), then chunks
+  of at most 8 MB, each only after the previous `chunk-received`, then `source-end` once
+  the files did not change size, or `source-failed` with the reason the page shows. A
+  file may be read once and a database twice (`again`: the first copy was torn).
+  Results, pacing (`next`), cancelling, duplicates and the 120 s silence timeout are
+  D-070/D-071's, and every message from the sandbox is still zod-checked. **Turn order
+  is enforced by main**, not left to the sandbox: after a result is delivered, anything
+  before main's `next` (another result, a `read`) is a violation, as is anything after
+  `done`, so at most one result is ever queued in main however fast a compromised
+  sandbox sends (each `history` message can hold 500 visits); `chunk-received` is
+  accepted only for a chunk sent, and `read` only between results. A violation closes the
+  sandbox and fails the part (unit-tested; removing the "before next" check fails 2
+  tests).
+- **Build:** the sandbox entry is still built with main's bundle through `?modulePath`
+  (now `out/main/chunks/import-sandbox-<hash>.js`, an ES module with no imports).
+  `scripts/verify-build.ts` parses it and fails on any import, export (but the empty
+  `export {}`), `import()`, `require()` call or use of `Buffer`, `__dirname` or
+  `__filename`; ESLint forbids Electron, Node built-ins and main's logging, app and IPC
+  modules under `src/main/import/sandbox/`. The packaged archive must hold that bundle
+  and `out/preload/import-sandbox.cjs`.
+
+**Rejected:** keeping the utility process (no OS sandbox, above); a sandboxed
+`utilityProcess` without Node (Electron 45 offers none); a `Worker` inside the browser
+UI's renderer (shares the chrome's process and its preload API); parsing SQLite in main
+(main would open untrusted databases). This reverses D-071's rejection of a hidden
+sandboxed renderer: SQLite now runs as WebAssembly (D-088).
+
+### D-088 — SQLite's official WebAssembly build parses databases in the sandbox (2026-11-30)
+
+**Context:** a sandboxed renderer has no `node:sqlite`, and main must not open untrusted
+databases (D-087), yet Firefox, Chrome and Safari history are SQLite files, often with a
+write-ahead log or hot journal from a running browser.
+
+**Decision:**
+
+- **Dependency:** `@sqlite.org/sqlite-wasm` 3.54.1-build1, the SQLite project's own
+  WebAssembly build (wrapper Apache-2.0, SQLite public domain), pinned exactly. It is a
+  devDependency because it is bundled into the sandbox script, so the packaged app ships
+  no `node_modules` for it (D-036). Reason: it is the only way to read SQLite in a
+  renderer without writing a SQLite parser ourselves.
+- **Bundling:** `scripts/vite/sqlite-wasm.ts` points the package name at its browser
+  build (main's build would otherwise pick its Node build) and inlines `sqlite3.wasm` as a
+  base64 `data:` URL (Vite inlines only for browser builds), passed to the module as
+  `wasmBinary`: the sandbox fetches nothing at run time. The vitest config uses the same
+  build, so unit tests run the sandbox's SQLite. The page CSP allows `'wasm-unsafe-eval'`
+  for this page only.
+- **Opening:** each part arrives in one WebAssembly heap buffer and becomes a file in
+  Emscripten's in-memory file system (`sqlite3_js_posix_create_file`), a missing side
+  file an empty one; then `new oo1.DB(name, 'w')`, `PRAGMA locking_mode=EXCLUSIVE` (WAL
+  without shared memory), `trusted_schema=OFF`, `cell_size_check=ON`, a schema read (this
+  replays the WAL or rolls back a hot journal, in memory only) and `query_only=ON`.
+  Unit-tested: WAL-only rows are read, a torn write with its journal is rolled back,
+  writes and `ATTACH` fail, non-databases fail with our error, and 300 seeded damaged
+  databases end in SQLite or schema errors, never a crash or hang. A copy that does not
+  open is asked for once more (D-071's torn-copy retry, now driven by the sandbox).
+- **Memory, measured:** the heap stops growing after three 512 MB buffers (about 2 GB,
+  Node, same build), and a database costs about twice its size while it is written into
+  the in-memory file. `MAX_IMPORT_DATABASE_BYTES` drops from 1 GB to **512 MB** (with
+  side files); parts of 2 GB or more are refused before allocating, and an allocation that
+  fails is reported as `no-memory` (a new failure reason), which Settings words as "not
+  enough memory to read it" without quoting a limit. The "too large" message quotes the
+  limit of the file the part comes from: the database limit for history and Firefox's
+  bookmarks (`places.sqlite`), the file limit for Chrome's and Safari's bookmarks and
+  bookmark files.
+- **License notice:** the package's wrapper is Apache-2.0 (it ships no LICENSE file;
+  `resources/licenses/Apache-2.0.txt` holds the standard text), and its bundle contains
+  SQLite (public domain) and Emscripten glue (MIT and NCSA). Dainamo had no third-party
+  notices at all, so `THIRD_PARTY_NOTICES.md` now lists every package bundled into the app
+  (`@sqlite.org/sqlite-wasm`, `lucide-react`, `react`, `react-dom`, `scheduler`,
+  `tailwindcss` for its compiled CSS, `zod`, `zustand`) with version, license, source and
+  license text. It is generated (`npm run notices`) from lists each build writes
+  (`out/*/.bundled-packages.json`, from the module graph, left out of the package);
+  `scripts/verify-build.ts` fails when the file does not match the build, and
+  `scripts/verify-package.ts` when the packaged app lacks it next to `app.asar` or it
+  differs from the repository's. Electron's and Chromium's licenses ship with Electron.
+
+**Rejected:** sql.js (an older third-party build of SQLite); opening databases in main
+and sending rows (main would parse untrusted databases); writing our own read-only
+SQLite page parser (WAL and journal handling, a large hostile-input surface).
+
+### D-089 — The import sandbox's network isolation is layered and checked at run time (2026-11-30)
+
+**Context:** the sandbox parses hostile bytes in a renderer. A renderer can make requests,
+so "no network" has to be enforced around it, not assumed.
+
+**Decision:**
+
+- **Three layers:** the page CSP (`default-src 'none'`, `script-src 'self'
+'wasm-unsafe-eval'`, and `'none'` for `base-uri`, `form-action`, `frame-ancestors` and
+  `object-src`, plus Trusted Types with no policy); the partition's
+  `webRequest.onBeforeRequest`, which cancels every URL but the page and its script (the
+  first blocked request of each sandbox is logged at info level with its scheme, and the
+  count when the sandbox closes); and the partition's proxy, a dead port on `127.0.0.1`
+  with loopback not bypassed, with WebRTC limited to proxied routes. Permissions,
+  downloads and spellcheck are off on that partition. New windows are denied and
+  navigations of the sandbox are refused by main (logged at info level: a hostile file
+  may steer the page, and the self-check tries it).
+- **Run-time check** (`checkSandboxIsolation`, behind D-071's switch and environment
+  variable, run by the e2e tests and the packaged smoke test): from inside the sandbox's
+  page it tries fetch, XHR, WebSocket, an image, a module import, a `file://` read,
+  `window.open` and `location.href =` (the last two are not covered by the CSP) against
+  a local HTTP server, sends a beacon, lists Node and bridge globals, and from main makes
+  a request through the partition. It passes only if every attempt fails (the page stays
+  where it is, `window.open` returns null), the server sees **no connection**, the
+  session request fails with `ERR_BLOCKED_BY_CLIENT` (the request blocking, not the
+  proxy), and no Node or bridge name exists. `sendBeacon` only says whether it queued the
+  beacon (observed: `queued`), so the beacon is judged by the connection count alone. The
+  CSP stops most in-page attempts before they reach the request blocking: that the
+  request blocking and the proxy hold on their own is shown by the session request and
+  by the mutation runs below, not by the in-page outcomes.
+- **Mutation-checked:** with the request blocking disabled, the check fails
+  (`ERR_PROXY_CONNECTION_FAILED` instead of `ERR_BLOCKED_BY_CLIENT`); with the blocking
+  disabled, the CSP opened to `connect-src *; img-src *` and the proxy removed, the
+  server sees 4 connections and the in-page fetch succeeds; with the CSP opened and the
+  proxy removed but the blocking kept, the check passes. In-page outcomes alone are a
+  lower bound (an XHR without CORS headers fails even when it reached the server), which
+  is why the connection count decides.
+
+**Not covered:** DNS prefetch and preconnect hints (untested), a renderer exploit that
+also escapes Chromium's sandbox, and Windows and Linux (untested).

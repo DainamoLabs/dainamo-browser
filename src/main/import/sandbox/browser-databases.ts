@@ -1,10 +1,9 @@
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import {
   ImportTreeBuilder,
   type ImportLimits,
   type ParsedBookmarks,
 } from '../../bookmarks/import-tree'
-import { hasColumn } from './source-files'
+import type { SqlDatabase, SqlValue } from './sqlite'
 import {
   chromeTimeToMs,
   firefoxTimeToMs,
@@ -45,23 +44,36 @@ export class UnexpectedSchemaError extends Error {
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 
-const hasTable = (db: DatabaseSync, table: string): boolean =>
-  db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) !==
+const first = (db: SqlDatabase, sql: string, params: readonly SqlValue[]) => {
+  for (const row of db.rows(sql, params)) return row
+  return undefined
+}
+
+const hasTable = (db: SqlDatabase, table: string): boolean =>
+  first(db, "SELECT 1 AS found FROM sqlite_schema WHERE type = 'table' AND name = ?", [table]) !==
   undefined
 
-function requireTables(db: DatabaseSync, ...tables: string[]): void {
+/** Whether `table` has `column` (browser schemas change between versions). */
+export function hasColumn(db: SqlDatabase, table: string, column: string): boolean {
+  for (const row of db.rows('SELECT name FROM pragma_table_info(?)', [table]))
+    if (row.name === column) return true
+  return false
+}
+
+function requireTables(db: SqlDatabase, ...tables: string[]): void {
   for (const table of tables) if (!hasTable(db, table)) throw new UnexpectedSchemaError(table)
 }
 
-/** Rows of `sql`, with integers as bigints (Chrome's times do not fit a double). */
-function* rows(
-  db: DatabaseSync,
+/**
+ * Rows of `sql`. Integers come as numbers, or as bigints when they do not fit a double
+ * (Chrome's times): `bigintOf` reads both exactly.
+ */
+function rows(
+  db: SqlDatabase,
   sql: string,
-  ...params: SQLInputValue[]
-): Generator<Record<string, unknown>> {
-  const statement = db.prepare(sql)
-  statement.setReadBigInts(true)
-  yield* statement.iterate(...params) as Iterable<Record<string, unknown>>
+  ...params: SqlValue[]
+): Iterable<Record<string, unknown>> {
+  return db.rows(sql, params)
 }
 
 const bigintOf = (value: unknown): bigint | null =>
@@ -75,7 +87,7 @@ const CHROME_AUTO_SUBFRAME = 3
 const CHROME_MANUAL_SUBFRAME = 4
 
 /** Visits from Chrome's `History` database (tables `urls` and `visits`), newest first. */
-export function* chromeVisits(db: DatabaseSync, range: VisitRange): Generator<RawVisit> {
+export function* chromeVisits(db: SqlDatabase, range: VisitRange): Generator<RawVisit> {
   requireTables(db, 'urls', 'visits')
   const hidden = hasColumn(db, 'urls', 'hidden') ? 'AND u.hidden = 0' : ''
   for (const row of rows(
@@ -125,7 +137,7 @@ const MAX_FIREFOX_BOOKMARK_ROWS = 1_000_000
  * other, mobile). Separators and `place:` queries (Firefox's smart folders) are left out
  * without counting; other non-web URLs are counted as skipped.
  */
-export function firefoxBookmarks(db: DatabaseSync, limits: ImportLimits): ParsedBookmarks {
+export function firefoxBookmarks(db: SqlDatabase, limits: ImportLimits): ParsedBookmarks {
   requireTables(db, 'moz_bookmarks', 'moz_places')
   interface Row {
     readonly id: bigint
@@ -191,7 +203,7 @@ const FIREFOX_TYPED = 2
 const FIREFOX_NOT_PAGES = '4, 7, 8'
 
 /** Visits from Firefox's `places.sqlite` (`moz_places`, `moz_historyvisits`), newest first. */
-export function* firefoxVisits(db: DatabaseSync, range: VisitRange): Generator<RawVisit> {
+export function* firefoxVisits(db: SqlDatabase, range: VisitRange): Generator<RawVisit> {
   requireTables(db, 'moz_places', 'moz_historyvisits')
   const hidden = hasColumn(db, 'moz_places', 'hidden') ? 'AND p.hidden = 0' : ''
   for (const row of rows(
@@ -219,7 +231,7 @@ export function* firefoxVisits(db: DatabaseSync, range: VisitRange): Generator<R
 // --- Safari -----------------------------------------------------------------------------
 
 /** Visits from Safari's `History.db` (`history_items`, `history_visits`), newest first. */
-export function* safariVisits(db: DatabaseSync, range: VisitRange): Generator<RawVisit> {
+export function* safariVisits(db: SqlDatabase, range: VisitRange): Generator<RawVisit> {
   requireTables(db, 'history_items', 'history_visits')
   // Failed loads, and the first hops of redirects, are not pages the user saw.
   const filters = [

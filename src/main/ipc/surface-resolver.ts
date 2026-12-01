@@ -37,6 +37,8 @@ export function createSurfaceResolver(options: SurfaceResolverOptions) {
         const host = parseInternalUrl(frame.url)
         return host === null ? null : { kind: 'internal', host }
       }
+      // The import sandbox has no preload API: it talks to main over its own port only.
+      case 'import-sandbox':
       case undefined:
         return null
     }

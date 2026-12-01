@@ -62,15 +62,18 @@ or smaller.
   still page a private window's memory to disk.
 - **Importing from other browsers.** Settings → Import brings in bookmarks and the last
   90 days of history from Chrome, Firefox and Safari, and bookmarks from HTML files,
-  skipping duplicates, parsed in a separate process (D5, D8, D-069 to D-074). Gaps: every
+  skipping duplicates, parsed in an OS-sandboxed hidden renderer with no file system,
+  network or Node access (D5, D8, D13, D-069 to D-074, D-087 to D-089). Gaps: every
   browser source was checked against **fixture profiles only**, never a real Chrome,
   Firefox or Safari install; Safari under real macOS privacy protection (Full Disk Access
   missing, then granted) was never tried; **Windows and Linux paths (Firefox's snap and
   Flatpak folders included) were never run**. Not imported: passwords, cookies, autofill,
   open tabs, search engines, favicons, Firefox tags and keywords, history older than 90
   days or beyond the newest 250,000 visits, other Chromium browsers (Edge, Brave, Arc) and
-  Safari profiles beyond the default files. The import process is not OS-sandboxed (D-071).
-  A cancelled import keeps what it saved; there is no undo. Bookmark exports still go to
+  Safari profiles beyond the default files. Databases over 512 MB (with their side files)
+  are refused, because the sandbox's WebAssembly SQLite holds them in memory, and one
+  within the limit can still fail with "not enough memory" (D-088); the sandbox's isolation
+  was checked on macOS only. A cancelled import keeps what it saved; there is no undo. Bookmark exports still go to
   HTML only.
 - **Tab conveniences.** Muting, pinned tabs (D5), tab groups, dragging tabs between
   windows and out to a new window, pin by drag, discarding under memory pressure and

@@ -149,8 +149,11 @@ EnableNodeCliInspectArguments fuse disables. After `npm run dist:dir` (or `dist`
   migrate the database to the latest schema, stay up for 5 s, quit with exit code 0 on
   SIGTERM and log no warnings or errors. Second: the same with
   `--dainamo-check-import-process` and `DAINAMO_SMOKE_IMPORT_CHECK=1` (the switch alone
-  does nothing), which must also log "import process check passed"
-  (the import process's bundle loads from `app.asar` and answers; D-071). Third: with
+  does nothing), which must also log "import process check passed" (the import
+  sandbox's page, script and WebAssembly SQLite load from `app.asar` and parse a bookmark
+  file and a database with a write-ahead log) and "import sandbox isolation check passed"
+  (fetch, XHR, WebSocket, images, module imports, beacons and `file://` reads from inside
+  the sandbox all fail and reach a local server zero times; D-087, D-089). Third: with
   `ELECTRON_RUN_AS_NODE`,
   `NODE_OPTIONS`, `--inspect` and a dev-server URL set, which the app must ignore. Fourth:
   with `--no-sandbox`, which it must refuse (on macOS an error dialog appears briefly; the
@@ -164,16 +167,29 @@ Run both with `npm run test:packaged`.
 electron-builder through jiti; D-035). `npm run dist*` runs `npm run build` first, so the
 package always contains a fresh `out/`.
 
-- **Contents:** `app.asar` holds `out/**` (no source maps) and `package.json` (18 files at
-  D8).
+- **Contents:** `app.asar` holds `out/**` (no source maps) and `package.json` (19 files at
+  D13).
   Every library, `zod` included, is bundled into `out/` by Vite and listed in
   `devDependencies`, so no `node_modules` ship (D-036); `scripts/verify-build.ts` fails if
   the main bundle imports anything but `electron` and Node built-ins, or if the import
-  process's bundle (`out/main/chunks/import-worker-<hash>.js`, the only chunk allowed next
-  to `out/main/index.js`) loads anything but `node:fs`, `node:fs/promises`, `node:path`
-  and `node:sqlite` (D-071); the package check requires that bundle inside `app.asar`. `asarUnpack` is set
+  sandbox's bundle (`out/main/chunks/import-sandbox-<hash>.js`, the only chunk allowed
+  next to `out/main/index.js`) imports or exports anything, calls `import()` or
+  `require()`, or uses `Buffer`, `__dirname` or `__filename` (it runs in a sandboxed
+  renderer; D-087). It inlines SQLite's WebAssembly build (`@sqlite.org/sqlite-wasm`, a
+  devDependency bundled through `scripts/vite/sqlite-wasm.ts`; the bundle is about
+  2 MB, 1.2 MB of it the WebAssembly as base64; D-088). The package check requires that bundle and `out/preload/import-sandbox.cjs`
+  inside `app.asar`. `asarUnpack` is set
   up for `sqlite-vec`'s loadable library, which is not a dependency yet (Phase 5), so
   nothing is unpacked today.
+- **Third-party notices:** `THIRD_PARTY_NOTICES.md` lists every package bundled into the
+  app with its version, license and license text (D-088). Each build writes the packages
+  it bundled to `out/{main,preload,renderer}/.bundled-packages.json` (from the module
+  graph; left out of the package), and `scripts/verify-build.ts` fails when the notices
+  file does not match: after adding, removing or updating a bundled library, run
+  `npm run build` and then `npm run notices`, and commit the result. A package without a
+  LICENSE file needs an entry in `scripts/third-party-notices.ts`. electron-builder copies
+  the file next to `app.asar` (`Contents/Resources` on macOS, `resources` elsewhere) and
+  `scripts/verify-package.ts` checks it is there and equals the repository's.
 - **Fuses** are flipped in the `afterPack` hook from the table in
   `scripts/packaging/fuses.ts` (see [security.md, "Packaged builds"](security.md#packaged-builds)).
   Read them back with `npx @electron/fuses read --app "dist/mac-arm64/Dainamo Browser.app"`.

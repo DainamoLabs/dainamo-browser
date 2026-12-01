@@ -149,4 +149,34 @@ export default defineConfig(
       'The main process must not import renderer or preload code.',
     ),
   },
+  // The import sandbox (D-087) runs in an OS-sandboxed renderer: no Electron, no Node, and
+  // nothing of main's that needs them (logging, app, IPC). scripts/verify-build.ts checks
+  // the bundle itself.
+  {
+    files: ['src/main/import/sandbox/**/*.ts'],
+    ignores: ['src/main/import/sandbox/**/*.test.ts', 'src/main/import/sandbox/**/*-testing.ts'],
+    rules: {
+      ...restrict(
+        [
+          'electron',
+          'electron/*',
+          ...nodeBuiltins,
+          '**/renderer/**',
+          '**/preload/**',
+          '**/logging',
+          '**/logging/**',
+          '**/app/**',
+          '**/ipc/**',
+        ],
+        'The import sandbox runs in a sandboxed renderer without Electron or Node (D-087).',
+      ),
+      'no-restricted-globals': [
+        'error',
+        ...['process', 'Buffer', '__dirname', '__filename', 'require', 'module'].map((name) => ({
+          name,
+          message: 'Node-only global; the import sandbox runs in a renderer (D-087).',
+        })),
+      ],
+    },
+  },
 )

@@ -6,7 +6,7 @@ const file = (path: string, unpacked = false): AsarFile => ({ path, size: 1, unp
 const manifest = { main: './out/main/index.js' }
 const good = [
   ...REQUIRED_FILES.map((path) => file(path)),
-  file('out/main/chunks/import-worker-0123abcd.js'),
+  file('out/main/chunks/import-sandbox-0123abcd.js'),
   file('out/renderer/assets/chrome-abc.js'),
   file('node_modules/zod/package.json'),
   file('node_modules/zod/index.js'),
@@ -36,10 +36,10 @@ describe('checkArchive', () => {
     ])
   })
 
-  it('requires the import process bundle inside the archive', () => {
-    const without = good.filter((entry) => !entry.path.includes('import-worker'))
+  it('requires the import sandbox script inside the archive', () => {
+    const without = good.filter((entry) => !entry.path.includes('chunks/import-sandbox'))
     expect(checkArchive(without, allowed, manifest)).toEqual([
-      'app.asar lacks the import process (out/main/chunks/import-worker-*.js)',
+      'app.asar lacks the import sandbox (out/main/chunks/import-sandbox-*.js)',
     ])
   })
 

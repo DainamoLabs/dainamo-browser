@@ -19,7 +19,10 @@ export interface LaunchOptions {
   readonly userDataDir?: string
   /** Extra environment variables for the app (e.g. `DAINAMO_E2E_PUBLIC_ORIGINS`). */
   readonly env?: Readonly<Record<string, string>>
-  /** Extra Chromium switches (e.g. `--host-resolver-rules=…` to map test host names). */
+  /**
+   * Extra command-line switches: Chromium's (e.g. `--host-resolver-rules=…` to map test host
+   * names) or the app's (e.g. `--dainamo-check-import-process`).
+   */
   readonly args?: readonly string[]
 }
 

@@ -45,6 +45,15 @@ export const IMPORT_ERROR_SUMMARY: ImportSummary = {
 export const FULL_DISK_ACCESS_HELP =
   'macOS does not let Dainamo read Safari’s data. Open System Settings → Privacy & Security → Full Disk Access, turn on Dainamo Browser, then quit and reopen Dainamo and try again.'
 
+/**
+ * Whether `part` of `source` comes from a database (its limit is MAX_IMPORT_DATABASE_BYTES):
+ * all history, and Firefox's bookmarks (`places.sqlite`). Chrome's bookmarks (JSON),
+ * Safari's (a plist) and bookmark files are plain files (MAX_IMPORT_BYTES).
+ */
+export function readFromDatabase(source: ImportSource, part: 'bookmarks' | 'history'): boolean {
+  return source !== 'html' && (part === 'history' || source === 'firefox')
+}
+
 function failureText(
   source: ImportSource,
   part: 'bookmarks' | 'history',
@@ -52,6 +61,7 @@ function failureText(
 ): string {
   const browser = IMPORT_SOURCE_NAMES[source]
   const what = source === 'html' ? 'That file' : `${browser}’s ${part}`
+  const verb = source !== 'html' && part === 'bookmarks' ? 'are' : 'is'
   switch (reason) {
     case 'not-found':
       return source === 'html' ? 'That file could not be found.' : `${what} could not be found.`
@@ -66,9 +76,13 @@ function failureText(
     case 'invalid':
       return `${what} could not be understood: the file may be damaged or from an unsupported version.`
     case 'too-large':
-      return `${what} ${source !== 'html' && part === 'bookmarks' ? 'are' : 'is'} too large to import (${megabytes(
-        source === 'html' || part === 'bookmarks' ? MAX_IMPORT_BYTES : MAX_IMPORT_DATABASE_BYTES,
+      return `${what} ${verb} too large to import (${megabytes(
+        readFromDatabase(source, part) ? MAX_IMPORT_DATABASE_BYTES : MAX_IMPORT_BYTES,
       )} at most).`
+    case 'no-memory':
+      return `${what} ${verb} too large to import: there was not enough memory to read ${
+        source !== 'html' && part === 'bookmarks' ? 'them' : 'it'
+      }.`
     case 'too-many':
       return `There are too many bookmarks to import more (${MAX_IMPORT_ITEMS.toLocaleString('en-US')} at most).`
     case 'failed':

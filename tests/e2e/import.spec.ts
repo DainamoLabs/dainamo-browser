@@ -2,12 +2,16 @@ import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { encodeBplist, safariFolder, safariLeaf } from '../../src/main/import/worker/bplist-testing'
+import {
+  encodeBplist,
+  safariFolder,
+  safariLeaf,
+} from '../../src/main/import/sandbox/bplist-testing'
 import {
   writeChromeHistory,
   writeFirefoxPlaces,
   writeSafariHistory,
-} from '../../src/main/import/worker/fixtures-testing'
+} from '../../src/main/import/sandbox/fixtures-testing'
 import { browserUi, launchApp, type LaunchedApp } from './support/launch'
 import { clickMenuItem, tabPage } from './support/pages'
 
@@ -258,6 +262,19 @@ test('cancelling a large history import keeps what was saved, also after a reloa
   await page.getByTestId('import-bookmarks').uncheck()
   await page.getByTestId('import-start').click()
   await expect(page.getByTestId('import-progress')).toContainText(/visits saved/)
+  // The parsing runs in a hidden renderer of its own: on the sandbox's page, not a tab's,
+  // and (where Electron reports it) in an OS-sandboxed process (D-087).
+  const sandbox = await app.evaluate(({ app: electronApp, webContents }) => {
+    const found = webContents
+      .getAllWebContents()
+      .filter((contents) => contents.getURL().startsWith('dainamo://import-sandbox/'))
+    const pid = found[0]?.getOSProcessId()
+    const metric = electronApp.getAppMetrics().find((entry) => entry.pid === pid)
+    return { count: found.length, type: metric?.type, sandboxed: metric?.sandboxed }
+  })
+  expect(sandbox.count).toBe(1)
+  expect(sandbox.type).toBe('Tab')
+  if (process.platform === 'darwin') expect(sandbox.sandboxed).toBe(true)
   // Reloaded meanwhile, the page finds the running import again, with its progress and
   // Cancel (D-074).
   await page.reload()
@@ -272,12 +289,14 @@ test('cancelling a large history import keeps what was saved, also after a reloa
   )
   expect(saved).toBeGreaterThan(0)
   expect(saved).toBeLessThan(150_000)
-  // The import process is gone (only the app's own utility processes remain).
+  // The import sandbox is gone.
   await expect
     .poll(() =>
       app.evaluate(
-        ({ app: electronApp }) =>
-          electronApp.getAppMetrics().filter((metric) => metric.name === 'Dainamo Import').length,
+        ({ webContents }) =>
+          webContents
+            .getAllWebContents()
+            .filter((contents) => contents.getURL().startsWith('dainamo://import-sandbox/')).length,
       ),
     )
     .toBe(0)

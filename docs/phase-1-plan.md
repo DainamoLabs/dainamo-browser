@@ -1773,6 +1773,105 @@ the dragged id, another window's bar can show a marker next to the item itself o
 folder itself; main ignores or refuses those drops. A tab still drops only on its own
 window's bar.
 
+### D13 — Sandbox the import parser
+
+- Research first (D-087): Electron 45.5.0's `utilityProcess.fork` has no sandbox option
+  (its options are `env`, `execArgv`, `cwd`, `session`, `partition`, `stdio`,
+  `serviceName`, `allowLoadingUnsignedLibraries`, `disclaim`,
+  `respondToAuthRequestsFromMainProcess`), so the utility process is replaced by a hidden
+  `WebContentsView` per import: `secureWebPreferences()` with `sandbox: true`, a preload
+  that only forwards one `MessagePort`, a strict CSP, no navigation, its own in-memory
+  partition with every request but its page cancelled and a dead proxy (D-089).
+- Main does all file access (D-087): the job names sources by index; main streams each
+  file (or the copies of a database and its `-wal`/`-journal`) in acknowledged chunks of
+  at most 8 MB and never opens an untrusted database. D8's protocol rules stay: zod on
+  every message, progress, cancel, pacing, duplicates, results, the idle timeout.
+- SQLite's official WebAssembly build (`@sqlite.org/sqlite-wasm` 3.54.1-build1, a bundled
+  devDependency, D-088) opens the bytes as in-memory files in the sandbox, replaying the
+  WAL or rolling back a hot journal there; `'wasm-unsafe-eval'` is allowed on that page
+  only. Databases are now limited to 512 MB with their side files (was 1 GB).
+- The build check parses the sandbox bundle (no imports, exports, `import()`,
+  `require()` or Node names), the package check requires it and the sandbox preload, and
+  ESLint keeps Electron and Node out of `src/main/import/sandbox/`. The self-check
+  (`--dainamo-check-import-process` with `DAINAMO_SMOKE_IMPORT_CHECK=1`) now also imports a
+  WAL-only Firefox database and probes the sandbox's isolation.
+- Review fixes (independent review; it found no sandbox escape): main holds the sandbox to
+  turn order (one result until `next`, nothing after `done`), so a compromised sandbox
+  cannot queue results in main; a 30 s start timeout and `unresponsive` close a sandbox
+  that never loads or hangs; a failed partition setup is retried by the next import; no
+  false error when an import is cancelled while the sandbox starts; blocked requests are
+  logged once per sandbox with a count at exit; "too large" quotes the limit of the file
+  a part comes from (Firefox bookmarks: the database limit) and running out of memory has
+  its own `no-memory` reason and message; the self-check also tries `window.open` and a
+  navigation and reports the beacon honestly; `THIRD_PARTY_NOTICES.md` (generated,
+  build- and package-checked) lists every bundled package and ships next to `app.asar`.
+
+**Status: done (2026-11-30), rebased onto D12 and D10.** Verified results on macOS arm64
+after the rebase:
+
+- `npm run check` passes: 2,023 unit tests in 163 files (1,919 in 160 before the
+  rebase). New or rewritten: the host
+  (`import-process.test.ts`: the job carries no paths, reads answered chunk by chunk
+  after each acknowledgement, a database read twice and a file once, out-of-turn reads,
+  acknowledgements and results, 50 results flooded before `next` (killed after the
+  first, nothing queued), a read before `next`, anything after `done`, crafted messages
+  such as a `read` with a `path` or a `chunk` from the sandbox, a crash mid-source, the
+  start timeout and the idle timeout); the retried session setup
+  (`once-until-failure.test.ts`); the summary text (each source's limit, `no-memory`);
+  a database too large for the sandbox's memory reported as `no-memory`; the bundled
+  package names (`bundled-packages.test.ts`); the sandbox's port
+  session (`port-session.test.ts`: parts and empty parts, main's failure reasons, a part
+  that cannot be held, and the port closed on a second job, a job with a path, unknown
+  messages, chunks out of turn or past the announced size, non-byte chunks, an early end);
+  the WebAssembly SQLite (`sqlite.test.ts`: WAL replay, hot-journal rollback, writes and
+  `ATTACH` refused, non-databases, oversize parts, 300 seeded damaged databases ending
+  only in SQLite or schema errors, the torn-copy retry and its limit); main's source
+  streams; the session guard (the sandbox's partition is its own). The job runner and
+  import-service tests now run the real host, main's file reading and the sandbox code
+  over a Node `MessageChannel`.
+- `npm run test:e2e` passes: 203 tests (194 before the rebase; before the review fixes
+  one unrelated `local-network.spec.ts` test failed once and passed when its file was
+  rerun). New: `import-sandbox.spec.ts` (2:
+  the self-check passes with fetch, XHR, WebSocket, image, module import, `file://`,
+  `window.open` and navigation refused, the beacon `queued` but never arriving, no Node
+  or bridge names, the session request `blocked` and **0 connections**; the switch alone
+  does nothing).
+  Updated: `import.spec.ts` checks during the 150,000-visit import that the sandbox's
+  page is the only `dainamo://import-sandbox/` webContents, of process type `Tab`, and
+  reported `sandboxed` by `app.getAppMetrics()`; and that it is gone after cancelling.
+  That test also found a real bug: the view, referenced by nothing, was
+  garbage-collected midway (the import stopped after 1,000 visits); the host now keeps
+  it referenced.
+- `npm run dist:dir && npm run test:packaged` passes: 19 archived files, the sandbox
+  bundle and preload inside `app.asar`, `THIRD_PARTY_NOTICES.md` next to it and equal to
+  the repository's, and the smoke run with the self-check logs both
+  "import process check passed" and "import sandbox isolation check passed" from the
+  packaged app, with no warning or error logged.
+- Mutation checks (D-089), each built and run against the e2e self-check test and
+  restored (`cmp` with the backup): request blocking disabled → fails
+  (`ERR_PROXY_CONNECTION_FAILED` instead of `ERR_BLOCKED_BY_CLIENT`); blocking disabled,
+  CSP opened (`connect-src *; img-src *`) and proxy removed → fails (in-page fetch
+  reached the server, 4 connections); CSP opened and proxy removed with blocking kept →
+  passes, so the request blocking alone stops the page's requests. Removing main's
+  "before next" check fails 2 unit tests (the flood and the early read); cutting the
+  notices file fails the build check, and removing it from the packaged app fails the
+  package check. Each restored and compared with `cmp`.
+- Measured in Node with the same code: a 150,000-visit, 12 MB Firefox database gives its
+  first batch after 166 ms and all 302 messages in 0.89 s; in the app the first progress
+  showed after 287 ms. The WebAssembly heap took three 512 MB buffers and refused a
+  fourth.
+
+Limitations: **Windows and Linux were never run**; `sandboxed` is asserted on macOS
+only (Electron reports it on macOS and Windows). The isolation check counts connections
+to its own local server; DNS prefetch and preconnect hints were not tested. A renderer
+exploit that also escapes Chromium's sandbox is out of scope. A hostile file can still
+use CPU until the 120 s silence timeout and up to about 2 GB of WebAssembly memory in
+the sandbox. Databases between 512 MB and 1 GB, which D8 accepted, are now refused. The
+`unresponsive` handling, the quiet cancel during start-up and the once-per-sandbox
+logging have no test of their own (they need a real renderer that hangs or is closed
+mid-load); the packaged smoke run logs no warning or error.
+Real browser profiles were still not tried (fixtures only). Migration 014 was not needed.
+
 ## Out of scope for Phase 1 (tracked)
 
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)

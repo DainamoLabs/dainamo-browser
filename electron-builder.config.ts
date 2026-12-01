@@ -89,7 +89,11 @@ const config: Configuration = {
   extraMetadata: { homepage: PROJECT_URL },
   // Only the electron-vite output (no source maps) and the manifest. Every library is
   // bundled into out/ and listed in devDependencies, so no node_modules ship (D-036).
-  files: ['out/**/*', '!**/*.map', 'package.json'],
+  // The build's lists of bundled packages (D-088) stay out.
+  files: ['out/**/*', '!**/*.map', '!out/*/.bundled-packages.json', 'package.json'],
+  // The licenses of the bundled third-party code (D-088), next to app.asar where
+  // electron-builder puts no other file; scripts/verify-package.ts checks it is there.
+  extraResources: [{ from: 'THIRD_PARTY_NOTICES.md', to: 'THIRD_PARTY_NOTICES.md' }],
   asar: true,
   // sqlite-vec (Phase 5, D-004) ships a loadable library that SQLite must open from disk.
   // It is not a dependency yet, so this pattern matches nothing today.

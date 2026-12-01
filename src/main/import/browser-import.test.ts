@@ -14,9 +14,9 @@ import { openTestDatabase, testLogger } from '../storage/testing'
 import { createBrowserImport, type BrowserImportDeps, type ImportRequest } from './browser-import'
 import type { BrowserLocations } from './browser-sources'
 import type { ImportProcess } from './import-process'
-import type { FromWorker, ImportJob } from './protocol'
-import { writeFirefoxPlaces } from './worker/fixtures-testing'
-import { runImportJob } from './worker/run-job'
+import type { ImportJob, ResultMessage } from './protocol'
+import { writeFirefoxPlaces } from './sandbox/fixtures-testing'
+import { inMemoryImport } from './sandbox-testing'
 
 const NOW = new Date(Date.UTC(2026, 11, 1, 12))
 const HOUR = 60 * 60 * 1000
@@ -29,55 +29,11 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true })
 })
 
-type Received = FromWorker | { type: 'exited'; invalid?: boolean }
-
-/** The import process's job run in this process, with the same flow control. */
-function inProcess(job: ImportJob): ImportProcess & { readonly killed: () => boolean } {
-  const queue: Received[] = []
-  let waiter: ((message: Received) => void) | null = null
-  let resume: (() => void) | null = null
-  let killed = false
-  const deliver = (message: Received) => {
-    if (waiter === null) queue.push(message)
-    else {
-      const resolve = waiter
-      waiter = null
-      resolve(message)
-    }
-  }
-  void runImportJob(job, (message) => {
-    if (killed) return new Promise(() => undefined)
-    deliver(message)
-    return new Promise<void>((resolve) => {
-      resume = resolve
-    })
-  })
-  return {
-    receive: () => {
-      const queued = queue.shift()
-      if (queued !== undefined) return Promise.resolve(queued)
-      if (killed) return Promise.resolve({ type: 'exited' })
-      return new Promise((resolve) => {
-        waiter = resolve
-      })
-    },
-    next: () => {
-      resume?.()
-    },
-    kill: () => {
-      if (killed) return
-      killed = true
-      deliver({ type: 'exited' })
-    },
-    killed: () => killed,
-  }
-}
-
 /**
  * A process that sends `messages` one by one (each after `next`). `arrive`, if given, is
  * awaited before each message, as a real message arrives in a later task.
  */
-function scripted(messages: readonly FromWorker[], arrive?: () => Promise<void>) {
+function scripted(messages: readonly ResultMessage[], arrive?: () => Promise<void>) {
   let index = 0
   let killed = 0
   const process: ImportProcess = {
@@ -121,7 +77,7 @@ async function setup(overrides: Partial<BrowserImportDeps> = {}) {
     chooseHtmlFile: () => Promise.resolve(null),
     startProcess: (job) => {
       jobs.push(job)
-      return inProcess(job)
+      return inMemoryImport(job, log)
     },
     makeTempDir: async () => {
       await mkdir(tempRoot, { recursive: true })
@@ -297,7 +253,7 @@ describe('browser import (D-069 to D-074)', () => {
       ],
     ],
   ] as const)('stops the process when it sends %s', async (_name, messages) => {
-    const fake = scripted([...(messages as unknown as readonly FromWorker[]), { type: 'done' }])
+    const fake = scripted([...(messages as unknown as readonly ResultMessage[]), { type: 'done' }])
     await firefoxProfile()
     const { importer, bookmarks, history } = await setup({ startProcess: () => fake.process })
     await expect(
@@ -338,7 +294,7 @@ describe('browser import (D-069 to D-074)', () => {
 
   it('runs one import at a time, and a cancel keeps what was saved', async () => {
     let release: () => void = () => undefined
-    const chunk = (from: number): FromWorker => ({
+    const chunk = (from: number): ResultMessage => ({
       type: 'history',
       visits: Array.from({ length: 10 }, (_, index) => ({
         url: `https://e${String(from + index)}.example/`,
@@ -421,7 +377,7 @@ describe('browser import (D-069 to D-074)', () => {
   })
 
   /** 2,500 bookmarks at the top level: three batches of at most 1,000. */
-  const manyBookmarks = (): FromWorker[] => {
+  const manyBookmarks = (): ResultMessage[] => {
     const nodes = Array.from({ length: 2500 }, (_, index) => ({
       id: index + 1,
       parent: 0,
@@ -435,7 +391,7 @@ describe('browser import (D-069 to D-074)', () => {
       { type: 'bookmarks-end', invalid: 0, truncated: false },
     ]
   }
-  const oneVisit: FromWorker = {
+  const oneVisit: ResultMessage = {
     type: 'history',
     visits: [{ url: 'https://v.example/', title: '', visitedAt: NOW.getTime() - 1, typed: false }],
   }
@@ -515,7 +471,7 @@ describe('browser import (D-069 to D-074)', () => {
     const fake = scripted([
       { type: 'bookmarks', nodes: [{ id: 1, parent: 0, title: 'a', url: 'https://a.example/' }] },
       { type: 'bookmarks-end', invalid: 0, truncated: false },
-      ...(after as unknown as readonly FromWorker[]),
+      ...(after as unknown as readonly ResultMessage[]),
       oneVisit,
       { type: 'history-end', invalid: 0, truncated: false },
       { type: 'done' },
@@ -622,7 +578,7 @@ describe('import pacing on the main thread (D-070)', () => {
 
   it('saves 100,000 visits without holding main for more than 50 ms at a time', async () => {
     const visits = 100_000
-    const messages: FromWorker[] = []
+    const messages: ResultMessage[] = []
     for (let start = 0; start < visits; start += IMPORT_VISIT_CHUNK) {
       messages.push({
         type: 'history',
@@ -654,7 +610,7 @@ describe('import pacing on the main thread (D-070)', () => {
   }, 60_000)
 
   it(`saves 99,000 bookmarks and folders in batches without holding main for more than 50 ms at a time`, async () => {
-    const messages: FromWorker[] = []
+    const messages: ResultMessage[] = []
     let id = 1
     const nodes: { id: number; parent: number; title: string; url?: string }[] = []
     // 99 folders of 999 bookmarks: as many as fit below the limit of 100,000 nodes.

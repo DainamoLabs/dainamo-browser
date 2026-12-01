@@ -11,6 +11,7 @@ export const buildPaths = {
     chrome: join(outDir, 'preload', 'chrome.cjs'),
     internal: join(outDir, 'preload', 'internal.cjs'),
     suggestions: join(outDir, 'preload', 'suggestions.cjs'),
+    importSandbox: join(outDir, 'preload', 'import-sandbox.cjs'),
   },
   rendererDir: join(outDir, 'renderer'),
 } as const
