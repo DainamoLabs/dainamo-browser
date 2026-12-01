@@ -15,9 +15,20 @@ export interface FolderTreeProps {
   readonly onSelect: (id: number) => void
   readonly onToggle: (id: number, expand: boolean) => void
   readonly onLoadMore: (parentId: number) => void
-  /** Whether a drag over the tree is a bookmark of this page. */
-  readonly isOurDrag: (event: DragEvent) => boolean
-  readonly onDropInto: (event: DragEvent, folderId: number) => void
+  /** Whether a drag over the tree is a bookmark it takes (none without it). */
+  readonly isOurDrag?: (event: DragEvent) => boolean
+  readonly onDropInto?: (event: DragEvent, folderId: number) => void
+  /**
+   * `sidebar`: the page's tree beside the folder's contents. `picker`: a boxed tree of fixed
+   * height that picks a folder ("Move to…").
+   */
+  readonly variant?: 'sidebar' | 'picker'
+  /** The tree's `data-testid`; its rows' test ids start with it. */
+  readonly testId?: string
+  /** A folder shown but not selectable (the folder being moved: never into itself). */
+  readonly disabledId?: number | undefined
+  /** Focuses the tree's tab stop (the selected folder) once it is drawn. */
+  readonly autoFocus?: boolean
 }
 
 /**
@@ -35,6 +46,10 @@ export function FolderTree({
   onLoadMore,
   isOurDrag,
   onDropInto,
+  variant = 'sidebar',
+  testId = 'bookmark-folder-tree',
+  disabledId,
+  autoFocus = false,
 }: FolderTreeProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -43,6 +58,8 @@ export function FolderTree({
   const [dropTarget, setDropTarget] = useState<number | null>(null)
   /** A row to focus once it is drawn (after a key moved the focus). */
   const pendingFocus = useRef<string | null>(null)
+  /** `autoFocus`: the tab stop is focused once the first rows are drawn. */
+  const autoFocusPending = useRef(autoFocus)
 
   useEffect(() => {
     const element = scrollRef.current
@@ -76,6 +93,25 @@ export function FolderTree({
   const tabIndexRow =
     keyIndex(focusKey) !== -1 ? keyIndex(focusKey) : Math.max(0, keyIndex(selectedKey))
 
+  useLayoutEffect(() => {
+    const element = scrollRef.current
+    if (!autoFocusPending.current || element === null || rows.length === 0) return
+    const row = element.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
+    if (row === null) return
+    autoFocusPending.current = false
+    const top = scrollToShow(tabIndexRow, element.scrollTop, element.clientHeight, ROW_HEIGHT)
+    if (top !== element.scrollTop) {
+      element.scrollTop = top
+      setScrollTop(top)
+    }
+    row.focus({ preventScroll: true })
+  }, [rows.length, tabIndexRow])
+
+  const isDisabled = (id: number) => id === disabledId
+  const select = (id: number) => {
+    if (!isDisabled(id)) onSelect(id)
+  }
+
   const moveFocus = (index: number) => {
     const row = rows[index]
     const element = scrollRef.current
@@ -107,7 +143,7 @@ export function FolderTree({
         onToggle(action.id, false)
         break
       case 'select':
-        onSelect(action.id)
+        select(action.id)
         break
       case 'load-more':
         onLoadMore(action.parentId)
@@ -121,12 +157,21 @@ export function FolderTree({
   for (let index = start; index < end; index += 1) drawn.add(index)
   if (tabIndexRow < rows.length) drawn.add(tabIndexRow)
 
+  const picker = variant === 'picker'
+  const Frame = picker ? 'div' : 'nav'
   return (
-    <nav aria-label="Bookmark folders" className="sticky top-[4.5rem] w-56 shrink-0 self-start">
+    <Frame
+      aria-label={picker ? undefined : 'Bookmark folders'}
+      className={
+        picker
+          ? 'mt-1.5 rounded-md border border-border bg-surface-1 p-1'
+          : 'sticky top-[4.5rem] w-56 shrink-0 self-start'
+      }
+    >
       <div
         ref={scrollRef}
-        data-testid="bookmark-folder-tree-scroll"
-        className="max-h-[calc(100vh-6rem)] overflow-y-auto"
+        data-testid={`${testId}-scroll`}
+        className={cx('overflow-y-auto', picker ? 'h-72' : 'max-h-[calc(100vh-6rem)]')}
         onScroll={(event) => {
           setScrollTop(event.currentTarget.scrollTop)
         }}
@@ -134,7 +179,7 @@ export function FolderTree({
         <div
           role="tree"
           aria-label="Bookmark folders"
-          data-testid="bookmark-folder-tree"
+          data-testid={testId}
           data-rows={rows.length}
           className="relative"
           style={{ height: rows.length * ROW_HEIGHT }}
@@ -149,6 +194,8 @@ export function FolderTree({
                 <TreeItem
                   key={row.key}
                   row={row}
+                  testId={testId}
+                  disabled={row.kind === 'folder' && isDisabled(row.folder.id)}
                   top={index * ROW_HEIGHT}
                   selected={row.kind === 'folder' && row.folder.id === selected}
                   tabbable={index === tabIndexRow}
@@ -157,7 +204,7 @@ export function FolderTree({
                     setFocusKey(row.key)
                   }}
                   onActivate={() => {
-                    if (row.kind === 'folder') onSelect(row.folder.id)
+                    if (row.kind === 'folder') select(row.folder.id)
                     else if (row.kind === 'more') onLoadMore(row.parentId)
                   }}
                   onToggle={() => {
@@ -166,7 +213,7 @@ export function FolderTree({
                     }
                   }}
                   onDragOver={(event) => {
-                    if (row.kind !== 'folder' || !isOurDrag(event)) return
+                    if (row.kind !== 'folder' || isOurDrag?.(event) !== true) return
                     event.preventDefault()
                     event.dataTransfer.dropEffect = 'move'
                     setDropTarget(row.folder.id)
@@ -176,21 +223,23 @@ export function FolderTree({
                   }}
                   onDrop={(event) => {
                     setDropTarget(null)
-                    if (row.kind !== 'folder' || !isOurDrag(event)) return
+                    if (row.kind !== 'folder' || isOurDrag?.(event) !== true) return
                     event.preventDefault()
-                    onDropInto(event, row.folder.id)
+                    onDropInto?.(event, row.folder.id)
                   }}
                 />
               )
             })}
         </div>
       </div>
-    </nav>
+    </Frame>
   )
 }
 
 function TreeItem({
   row,
+  testId,
+  disabled,
   top,
   selected,
   tabbable,
@@ -203,6 +252,8 @@ function TreeItem({
   onDrop,
 }: {
   readonly row: TreeRow
+  readonly testId: string
+  readonly disabled: boolean
   readonly top: number
   readonly selected: boolean
   readonly tabbable: boolean
@@ -245,7 +296,7 @@ function TreeItem({
         {...common}
         role="treeitem"
         aria-selected={false}
-        data-testid="bookmark-folder-tree-more"
+        data-testid={`${testId}-more`}
         className={cx(base, 'cursor-default text-text-muted hover:bg-surface-2 hover:text-text')}
         onClick={onActivate}
       >
@@ -262,16 +313,21 @@ function TreeItem({
       {...common}
       role="treeitem"
       aria-selected={selected}
+      aria-disabled={disabled || undefined}
       aria-expanded={expanded ?? undefined}
       aria-setsize={row.setsize}
       aria-posinset={row.posinset}
-      data-testid="bookmark-folder-tree-item"
+      data-testid={`${testId}-item`}
       data-folder-id={folder.id}
-      title={folder.title}
+      title={disabled ? `${folder.title} (a folder cannot go inside itself)` : folder.title}
       className={cx(
         base,
         'cursor-default',
-        selected ? 'bg-surface-3 text-text' : 'text-text-muted hover:bg-surface-2 hover:text-text',
+        disabled
+          ? 'text-text-subtle'
+          : selected
+            ? 'bg-surface-3 text-text'
+            : 'text-text-muted hover:bg-surface-2 hover:text-text',
         dropTarget && 'ring-2 ring-accent/50',
       )}
       onClick={onActivate}
@@ -281,7 +337,7 @@ function TreeItem({
     >
       <span
         aria-hidden
-        data-testid={expanded === null ? undefined : 'bookmark-folder-tree-toggle'}
+        data-testid={expanded === null ? undefined : `${testId}-toggle`}
         className="flex size-4 shrink-0 items-center justify-center text-text-subtle"
         onClick={(event) => {
           if (expanded === null) return

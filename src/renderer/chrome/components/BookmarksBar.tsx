@@ -3,13 +3,18 @@ import type { DragEvent, KeyboardEvent, MouseEvent } from 'react'
 import { ChevronsRight, Folder, Globe } from 'lucide-react'
 import type { BookmarkBarItem, BookmarkDropSource, OpenDisposition } from '@shared/ipc/contract'
 import { cx } from '../../ui/cx'
+import { dragEndOf } from '../../ui/internal-drag'
 import { bridge } from '../bridge'
 import {
   currentInternalDrag,
   dropOnBar,
   endInternalDrag,
+  isRegisteredBookmarkDrag,
   registerBarHitTest,
+  registeredBookmarkToken,
+  shownTabBarDrop,
   startInternalDrag,
+  useBarNotice,
   useTabBarDrop,
 } from '../state/bar-drop'
 import { useBookmarksBar } from '../state/bookmarks-bar'
@@ -118,8 +123,10 @@ export function BookmarksBar() {
   const previousItems = useRef(items)
   /** An HTML drag over the bar (an item, the page icon or a link). */
   const [drop, setDrop] = useState<BarDropTarget | null>(null)
-  /** A tab dragged out of the strip (pointer events, D-065). */
-  const tabDrop = useTabBarDrop((state) => state.target)
+  /** A tab dragged out of the strip (pointer events, D-065), over this window (D-086). */
+  const tabDrop = useTabBarDrop(shownTabBarDrop)
+  /** A drop main refused, said briefly. */
+  const notice = useBarNotice((state) => state.text)
 
   // How many items fit before the "»" button (re-measured on resize and changes).
   useLayoutEffect(() => {
@@ -163,17 +170,22 @@ export function BookmarksBar() {
   }, [visible, rootId])
 
   // A drag that ends anywhere (dropped elsewhere, Esc) leaves no marker behind, and is
-  // forgotten (after the bar's own drop handler, which runs first).
+  // forgotten (after the bar's own drop handler, which runs first). Dropped in this UI, it
+  // cannot be dropped anywhere else (D-084).
   useEffect(() => {
-    const clear = () => {
+    const ended = (event: globalThis.DragEvent) => {
       setDrop(null)
-      endInternalDrag()
+      endInternalDrag(dragEndOf(event.dataTransfer))
     }
-    window.addEventListener('dragend', clear)
-    window.addEventListener('drop', clear)
+    const dropped = () => {
+      setDrop(null)
+      endInternalDrag({ settled: true })
+    }
+    window.addEventListener('dragend', ended)
+    window.addEventListener('drop', dropped)
     return () => {
-      window.removeEventListener('dragend', clear)
-      window.removeEventListener('drop', clear)
+      window.removeEventListener('dragend', ended)
+      window.removeEventListener('drop', dropped)
     }
   }, [])
 
@@ -257,9 +269,12 @@ export function BookmarksBar() {
   /** How the bar would take this drag, if at all (copy: a new bookmark). */
   const effectOf = (event: DragEvent): 'move' | 'copy' | null => {
     if (rootId === 0) return null
-    const internal = currentInternalDrag(event.dataTransfer.types)
+    const { types } = event.dataTransfer
+    const internal = currentInternalDrag(types)
     if (internal !== null) return internal.kind === 'bookmark' ? 'move' : 'copy'
-    return event.dataTransfer.types.includes('text/uri-list') ? 'copy' : null
+    // A bookmark from another window's bar or a bookmarks page moves here (D-084).
+    if (isRegisteredBookmarkDrag(types)) return 'move'
+    return types.includes('text/uri-list') ? 'copy' : null
   }
   const draggedId = (event: DragEvent) => {
     const internal = currentInternalDrag(event.dataTransfer.types)
@@ -307,15 +322,23 @@ export function BookmarksBar() {
         if (effectOf(event) === null) return
         event.preventDefault()
         const internal = currentInternalDrag(event.dataTransfer.types)
+        // The token is drag data, readable only now (D-084).
+        const registered = registeredBookmarkToken(event.dataTransfer)
         const target = targetAt(event.clientX, draggedId(event))
         // Dropped: the drag is over even if its source never hears `dragend`.
-        endInternalDrag()
+        endInternalDrag({ settled: true })
         let source: BookmarkDropSource | null
         if (internal?.kind === 'bookmark') {
           if (target.kind === 'slot' && isNoOpSlot(internal.fromIndex, target.slot)) return
           source = { kind: 'bookmark', id: internal.id }
         } else if (internal?.kind === 'tab') {
           source = { kind: 'tab', tabId: internal.tabId }
+        } else if (registered !== null) {
+          // Main knows which bookmark that drag started with; this window does not.
+          source = { kind: 'registered', token: registered }
+        } else if (isRegisteredBookmarkDrag(event.dataTransfer.types)) {
+          // A bookmark drag without a usable token (forged): nothing to drop.
+          source = null
         } else {
           source = droppedLink(event.dataTransfer)
         }
@@ -353,6 +376,15 @@ export function BookmarksBar() {
           />
         )}
       </div>
+      {notice !== null && (
+        <span
+          role="alert"
+          data-testid="bookmarks-bar-notice"
+          className="shrink-0 truncate px-1 text-[12px] text-danger"
+        >
+          {notice}
+        </span>
+      )}
       {overflow && (
         <button
           type="button"
@@ -436,7 +468,9 @@ function BarItem({
           event.dataTransfer.setData('text/plain', item.url)
         }
       }}
-      onDragEnd={endInternalDrag}
+      onDragEnd={(event) => {
+        endInternalDrag(dragEndOf(event.dataTransfer))
+      }}
       onClick={(event) => {
         if (isFolder) {
           bridge.bookmarks

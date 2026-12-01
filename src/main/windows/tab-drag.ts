@@ -39,6 +39,11 @@ export interface DragWindow {
   bounds(): Rectangle
   /** Shows (x in CSS px) or hides (null) the drop marker in its strip. */
   showMarker(x: number | null): void
+  /**
+   * During this window's own drag: whether it is now the topmost window under the pointer
+   * (its bookmarks bar shows a drop marker only then, D-086).
+   */
+  showOverOwnWindow(over: boolean): void
   /** Main ended the drag this window started (it failed or never ended): its UI resets. */
   dragEnded(): void
   setPosition(x: number, y: number): void
@@ -167,6 +172,8 @@ interface Session {
   timer: NodeJS.Timeout | undefined
   /** The window showing the marker, and where. */
   marked: { readonly uiId: number; readonly x: number } | null
+  /** Whether the source window was last told it is under the pointer (null: not told yet). */
+  overOwn: boolean | null
 }
 
 export function createTabDragController(deps: TabDragDeps): TabDragController {
@@ -227,6 +234,11 @@ export function createTabDragController(deps: TabDragDeps): TabDragController {
         current,
         found === null ? null : { uiId: found.window.uiId, x: markerFor(current, found) },
       )
+      const over = windowUnder(deps.windows(), deps.cursor())?.uiId === current.source.uiId
+      if (current.overOwn !== over) {
+        current.overOwn = over
+        current.source.showOverOwnWindow(over)
+      }
     } catch (error) {
       deps.log.error('tab drag update failed', { error })
       end(current)
@@ -331,6 +343,7 @@ export function createTabDragController(deps: TabDragDeps): TabDragController {
         startedAt: Date.now(),
         timer: undefined,
         marked: null,
+        overOwn: null,
       }
       session = started
       started.timer = setInterval(poll, pollMs)

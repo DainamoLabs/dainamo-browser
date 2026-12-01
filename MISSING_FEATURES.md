@@ -91,14 +91,19 @@ or smaller.
   shortcuts for groups.
 - **Bookmarks bar and page leftovers.** The bar has drag and drop (reorder, into folders,
   the page icon, tabs, links) and keyboard navigation, and the page's folder tree is lazy
-  and virtualized (D-075 to D-077). Gaps:
+  and virtualized (D-075 to D-077); bookmarks move between windows, "Move to…" uses the
+  lazy tree, and the bar hides a tab's marker under another window (D-084 to D-086). Gaps:
   - Folders on the bar do not open while dragging over them, so an item can be dropped
     only into a bar folder, not into one of its subfolders, from the bar.
-  - A tab can be dropped only on its own window's bar; a bar item dragged into another
-    window's bar is added there as a copy, not moved (D-075). While a tab is dragged over
-    its own bar with another window in front, the bar still shows a marker; the release
-    then goes to D7's drop, not the bar.
-  - The "Move to…" dialog still loads every folder at once.
+  - A tab can be dropped only on its own window's bar (another window's bar does not
+    take it). Bar items and bookmarks page rows move between windows and between the bar
+    and the page (D-084), but the real OS drag between two windows was not automated
+    (Playwright cannot drag between webContents; the drop events were dispatched), and a
+    drop next to the item itself or a folder into itself in another window shows a
+    marker that main then ignores or refuses.
+  - A bookmark drag dropped on a web page hands that page its token, which stays usable
+    for 2 s; misuse needs a second drag the user drops on the bar in that time and can
+    only move that bookmark (D-084). The drop/`dragend` race itself was not exercised.
   - Keyboard navigation inside the native folder menus is the system's own and was not
     tested; Windows and Linux were not run.
 - **Light theme leftovers.** Light, Dark and Match system ship (D-059). Not verified on

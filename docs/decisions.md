@@ -2312,7 +2312,9 @@ to use, and a native menu cannot be a drop target); reading the dragged id from
 **Not done:** a bar item dragged onto another window's bar is added there as a copy (a
 link bookmark), not moved: the other window's renderer has no record of the drag. Making
 it a move needs a main-side registry of active drags keyed by the per-drag type, which can
-come later.
+come later. _(Done in D12: D-084 adds that registry; bar items and bookmarks page rows
+move between windows and surfaces. D-086 hides the bar's tab marker under another
+window.)_
 
 ### D-076 — The bookmarks page's folder tree loads lazily and is virtualized (2026-12-01)
 
@@ -2372,3 +2374,92 @@ neighbours do not cover it.
 **Rejected:** Cmd/Ctrl+Shift+B variants (taken by "Toggle bookmarks bar", D-054);
 Alt+Shift+T (Chrome's "focus the toolbar", which Dainamo does not have yet); wrapping
 arrow keys (WAI-ARIA leaves it optional; not wrapping matches the tab strip).
+
+### D-084 — Bookmark drags between windows: a main-side registry of drag tokens (2026-12-01)
+
+**Decision:** A bookmark or folder dragged from the bookmarks bar or from a
+`dainamo://bookmarks` row carries the fixed type `application/x-dainamo-bookmark-drag`
+whose **data** is a random token (never in a type name), besides D-075's per-drag nonce type
+`application/x-dainamo-drag-<nonce>` (independent of the token), which still tells a
+renderer its own drag. The renderer that starts the drag registers the token with main
+(`bookmarks:drag-start {id, token}`) and reports the drag's end
+(`bookmarks:drag-end {token, settled}`), also when its record goes stale or a new drag
+replaces it. A bar or bookmarks page in any window accepts a drag with the fixed type during
+`dragover` (types only), and on `drop`, if it has no drag of its own in progress, reads the
+token from the data and drops `{kind: 'registered', token}` through the usual
+`bookmarks:drop`; main takes the token and moves the bookmark it stands for, with D-075's
+slot rule and surface rules (the browser UI targets the bar and its folders; the page moves
+bookmarks only). A drop inside the renderer that started the drag still sends the bookmark
+id, as before. A drop main refuses is said briefly on the bar ("That could not be moved
+there."), as the bookmarks page already does.
+
+The registry (`src/main/bookmarks/bookmark-drags.ts`): a token is used once (taking it
+forgets it, whatever the move's outcome); it expires 60 s after the drag started; at once
+when the source reports the drag **settled** (`settled: true`: dropped in the source's own
+renderer, replaced by its next drag, or a `dragend` with `dropEffect` `none`, a cancel);
+otherwise 2 s after the source's `dragend`, not at once, because a drop in another window
+and the source's `dragend` arrive from two different renderers and either can reach main
+first; each sender has at most one drag (a new one replaces it); only the sender that
+registered a drag can end it; a live token is never reassigned; a sender's webContents
+being destroyed, or its main frame starting to load another document
+(`did-start-navigation`), drops its drag. Main checks the id is an existing non-root node,
+and for the browser UI a direct child of the bar root (the bar drags only its own items).
+Only the browser UI and `dainamo://bookmarks` can register, end or drop tokens.
+
+- **The token is made by the renderer** (`crypto.randomUUID()`, validated by zod as a
+  lowercase v4 UUID), not by main as first planned: `dragstart` must set the drag's types
+  synchronously, and an IPC answer is asynchronous. The registering surfaces are trusted
+  and can already move any bookmark by id, so a renderer-chosen token gives them nothing
+  new; main still refuses a token that another live drag holds.
+- **Pages:** a web page can forge the type but not a live token (122 random bits). A page
+  that the drag passes over sees only the types: Chromium keeps drag data protected during
+  `dragenter`/`dragover` (`getData()` returns ''), and the data reaches only the document
+  the drag is dropped on. A first version put the token in the type name, which every page
+  under the drag can read; review moved it into the data. A drop on a web page itself does
+  hand that page the token, but the source then gets `dragend` with a drop effect (not
+  settled), so the token lives 2 s more: the page would still need a second drag of its own
+  that the user drops on the bar within those 2 s, and could only move that bookmark
+  (docs/security.md).
+- **Private windows:** dragging moves profile bookmarks, which D-051 already lets private
+  windows change (they add bookmarks, and reorder the bar by drag since D9). Nothing about
+  the private session is written.
+- The receiving window does not know the dragged id, so its marker may show a gap next to
+  the item itself (main makes that a no-op) and a folder dropped into itself is refused by
+  main (`cycle`), not by the hit test.
+
+**Rejected:** main issuing tokens ahead of time for the renderer to bind at `dragstart`
+(more state and a race on the first drag, for no gain with trusted senders); reading the
+bookmark id from `DataTransfer` data (forgeable); clearing a token at `dragend` at once
+(loses real cross-window drops to the race); a token per window instead of per drag; the
+token in the type name (readable by every page the drag passes over).
+
+### D-085 — "Move to…" uses the lazy folder tree (2026-12-01)
+
+**Decision:** The bookmarks page's "Move to…" dialog shows the same lazy, virtualized ARIA
+tree as the page (D-076, D-077) in a 288 px box instead of a `<select>` of every folder. The
+branch state and loading (`use-folder-branches.ts`: open/close, "Show more" with the
+restart rule) is shared by the page and the dialog. On opening, the dialog loads the roots
+and the way down to the node's current folder (that folder is chosen and focused); other
+branches load when expanded. The folder being moved is shown but disabled
+(`aria-disabled`) and cannot be opened, so nothing below it can be chosen; main still
+refuses cycles. Arrow keys move, Enter or a click chooses, the chosen folder is named under
+the tree, and Move is off while the choice is the current folder.
+
+Measured on macOS arm64 (built app, Playwright, the 100,000-node profile of D-076): opening
+the dialog 119–124 ms (four runs).
+
+**Rejected:** a lazy `<select>` (options cannot load on demand or show depth accessibly); a
+search field instead of the tree (useful later, but not a replacement for browsing).
+
+### D-086 — The bar shows a tab's drop marker only when its window is in front (2026-12-01)
+
+**Decision:** During a detached tab drag (D-065), main's pointer poll also works out whether
+the source window is the topmost window under the pointer (`windowUnder`, as D-075's release
+check) and sends the source's browser UI `tabs:drag-over-own-window-changed {over}` when
+that changes (first answer at detach). The browser UI keeps the bar's candidate target and
+that flag separately and shows the marker only when both say so; the flag resets when the
+drag ends. The release is still confirmed with `tabs:drag-over-own-window`.
+
+**Rejected:** asking main on every pointer move (a round trip per event for a value main
+already computes 60 times a second); hiding the marker only on release (the user would see
+a target that does not take the drop).

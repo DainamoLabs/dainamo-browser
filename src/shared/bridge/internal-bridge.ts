@@ -32,6 +32,11 @@ import type { ImportSource } from '../import'
 import type { SitePermission, SitePermissionEntry } from '../permissions'
 import type { SettingKey, Settings } from '../settings/schema'
 
+/** What the bookmarks page drops (D-075, D-084): one of its rows, or another surface's drag. */
+export type BookmarkPageDropSource =
+  | { readonly kind: 'bookmark'; readonly id: number }
+  | { readonly kind: 'registered'; readonly token: string }
+
 /**
  * The API exposed as `window.dainamo` on dainamo:// pages only. Which methods actually work
  * depends on the page: the main process checks the calling page's host for every channel
@@ -75,10 +80,15 @@ export interface InternalBridge {
     add(parentId: number, url: string, title: string, index?: number): Promise<Bookmark>
     move(id: number, parentId: number, index: number): Promise<BookmarkNode>
     /**
-     * Drag and drop (D-075): moves bookmark or folder `id` into `parentId` at `slot`, the gap
-     * it was dropped in counted before the move.
+     * Drag and drop (D-075): moves the dragged bookmark or folder into `parentId` at `slot`, the
+     * gap it was dropped in counted before the move. The source is a row of this page (`id`)
+     * or a drag from the bookmarks bar or another bookmarks page, named by its token (D-084).
      */
-    drop(id: number, parentId: number, slot: number): Promise<BookmarkNode>
+    drop(source: BookmarkPageDropSource, parentId: number, slot: number): Promise<BookmarkNode>
+    /** A row started being dragged under the per-drag token `token` (D-084). */
+    dragStart(id: number, token: string): Promise<void>
+    /** That drag ended; `settled`: dropped on this page or cancelled (D-084). */
+    dragEnd(token: string, settled: boolean): Promise<void>
     /**
      * A page of a folder's subfolders for the lazy tree (D-076); without `parentId`, the two
      * roots. `after`: the previous page's `next`.

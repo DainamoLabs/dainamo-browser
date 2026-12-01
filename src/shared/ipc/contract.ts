@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  BOOKMARK_DRAG_TOKEN_PATTERN,
   BOOKMARK_LIST_PAGE,
   BOOKMARK_ROOTS,
   FOLDER_TREE_PAGE,
@@ -315,6 +316,9 @@ export const bookmarkSubfolderPageSchema = z.object({
   restarted: z.boolean(),
 })
 
+/** A bookmark drag's token (D-084): a lowercase version 4 UUID. */
+export const bookmarkDragTokenSchema = z.string().max(36).regex(BOOKMARK_DRAG_TOKEN_PATTERN)
+
 /**
  * What a drag dropped on the bookmarks bar or the bookmarks page carries (D-075): a bookmark or
  * folder (moved), a tab of the sender's window (its committed page is bookmarked; main reads
@@ -323,6 +327,12 @@ export const bookmarkSubfolderPageSchema = z.object({
  */
 export const bookmarkDropSourceSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('bookmark'), id: rowId }),
+  /**
+   * A bookmark or folder dragged from another window's bar or bookmarks page (or from the
+   * other surface of this window), named by its drag's token (D-084): main moves the bookmark
+   * that drag started with, once.
+   */
+  z.strictObject({ kind: z.literal('registered'), token: bookmarkDragTokenSchema }),
   z.strictObject({ kind: z.literal('tab'), tabId: tabIdSchema }),
   z.strictObject({
     kind: z.literal('link'),
@@ -1022,6 +1032,26 @@ export const invokeContract = {
     access: { chrome: true, internal: ['bookmarks'] },
   },
   /**
+   * A bookmark or folder of the bar or the bookmarks page started being dragged (D-084): main
+   * remembers `token` (the drag's per-drag type) as standing for `id` until the drag is
+   * dropped, ends or expires, so a drop in another window can move it. One drag per sender.
+   */
+  'bookmarks:drag-start': {
+    request: z.strictObject({ id: rowId, token: bookmarkDragTokenSchema }),
+    response: noResponse,
+    access: { chrome: true, internal: ['bookmarks'] },
+  },
+  /**
+   * The sender's bookmark drag ended (D-084). `settled`: it was dropped in the sender itself or
+   * cancelled, so its token is forgotten at once; otherwise it expires shortly (a drop in
+   * another renderer may still be on its way).
+   */
+  'bookmarks:drag-end': {
+    request: z.strictObject({ token: bookmarkDragTokenSchema, settled: z.boolean() }),
+    response: noResponse,
+    access: { chrome: true, internal: ['bookmarks'] },
+  },
+  /**
    * A page of a folder's subfolders, each saying whether it has subfolders (the bookmarks page's
    * lazy tree, D-076). Without `parentId`: the two roots. `after`: the id of the last folder
    * loaded (the `next` of the last page); the page continues after where that folder is now.
@@ -1407,6 +1437,14 @@ export const eventContract = {
   /** Where a detached tab drag would drop in this window's strip (D-065); null: nowhere. */
   'tabs:drag-marker': {
     payload: z.strictObject({ x: z.number().nullable() }),
+    access: { chrome: true },
+  },
+  /**
+   * Whether this window is the topmost window under the pointer during its detached tab drag
+   * (D-086): its bookmarks bar shows a drop marker only then.
+   */
+  'tabs:drag-over-own-window-changed': {
+    payload: z.strictObject({ over: z.boolean() }),
     access: { chrome: true },
   },
   /** Main ended this window's detached drag (dropped, cancelled, or a window closed). */

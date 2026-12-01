@@ -754,6 +754,75 @@ test('the bookmarks page with 5,000 folders and 95,000 bookmarks: lazy tree, key
     await scrollToRow(0)
     await wideToggle.click()
 
+    // "Move to…" uses the lazy tree too (D-085): it loads the roots and the way down to the
+    // bookmark's folder, not every folder.
+    const group6 = groups[6] ?? 0
+    // (Group 02 is still open from above: closed, Group 06 is in view.)
+    await p
+      .locator(`${treeItem(groups[2] ?? 0)} [data-testid="bookmark-folder-tree-toggle"]`)
+      .click()
+    await p.locator(treeItem(group6)).click()
+    await expect(p.getByTestId('bookmark-folder-title')).toHaveText('Group 06')
+    const moving = p.getByTestId('bookmark-entry').filter({ hasText: 'Bookmark ' }).first()
+    const movingTitle = await moving.getByTestId('bookmark-entry-title').textContent()
+    await time('open "Move to…"', async () => {
+      await moving.hover()
+      await moving.getByTestId('bookmark-entry-move').click()
+      await expect(p.getByTestId('move-target')).toHaveText('Into “Group 06”')
+    })
+    const moveTree = p.getByTestId('move-folder-tree')
+    const moveItem = (id: number) =>
+      `[data-testid="move-folder-tree-item"][data-folder-id="${String(id)}"]`
+    // The two roots and Other's 39 subfolders; the chosen folder has the focus.
+    await expect(moveTree).toHaveAttribute('data-rows', String(2 + 39))
+    const activeFolder = () =>
+      p.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.folderId ?? null)
+    await expect.poll(activeFolder).toBe(String(group6))
+    await expect(p.locator(moveItem(group6))).toHaveAttribute('aria-selected', 'true')
+    // Keyboard: Home, type-ahead to Wide, Right expands it (500 of its 1,199 subfolders and a
+    // "Show more" row), Down twice, Enter chooses.
+    await p.keyboard.press('Home')
+    await p.keyboard.press('w')
+    await expect.poll(activeFolder).toBe(String(wide))
+    await time('expand a folder with 1,199 subfolders in "Move to…"', async () => {
+      await p.keyboard.press('ArrowRight')
+      await expect(moveTree).toHaveAttribute('data-rows', String(2 + 39 + 500 + 1))
+    })
+    expect(await p.getByTestId('move-folder-tree-item').count()).toBeLessThan(60)
+    await p.keyboard.press('ArrowRight')
+    await p.keyboard.press('ArrowDown')
+    await p.keyboard.press('Enter')
+    // "Wide new" was added at the top of Wide above; the next one is Wide 0000.
+    await expect(p.getByTestId('move-target')).toHaveText('Into “Wide 0000”')
+    if (SHOTS !== undefined) await p.screenshot({ path: `${SHOTS}/bookmarks-move-dialog.png` })
+    await p.getByTestId('move-confirm').click()
+    await expect(p.getByTestId('move-dialog')).toHaveCount(0)
+    const wide0 = folders[1] ?? 0
+    const inWide0 = await p.evaluate(async (id) => {
+      const bridge = (window as unknown as { dainamo: InternalBridge }).dainamo
+      return (await bridge.bookmarks.listFolder(id)).children.map((node) => node.title)
+    }, wide0)
+    expect(inWide0.at(-1)).toBe(movingTitle)
+    // A folder cannot be chosen as its own destination, nor opened to reach its subfolders.
+    await p.locator(treeItem(other)).click()
+    await expect(p.getByTestId('bookmark-folder-title')).toHaveText('Other bookmarks')
+    const group7 = groups[7] ?? 0
+    const group7Row = p.locator(
+      `[data-testid="bookmark-entry"][data-bookmark-id="${String(group7)}"]`,
+    )
+    await group7Row.hover()
+    await group7Row.getByTestId('bookmark-entry-move').click()
+    await expect(p.getByTestId('move-target')).toHaveText('Into “Other bookmarks”')
+    await expect(p.locator(moveItem(group7))).toHaveAttribute('aria-disabled', 'true')
+    await expect(
+      p.locator(`${moveItem(group7)} [data-testid="move-folder-tree-toggle"]`),
+    ).toHaveCount(0)
+    await p.locator(moveItem(group7)).click({ force: true })
+    await expect(p.getByTestId('move-target')).toHaveText('Into “Other bookmarks”')
+    await expect(p.getByTestId('move-confirm')).toBeDisabled()
+    await p.keyboard.press('Escape')
+    await expect(p.getByTestId('move-dialog')).toHaveCount(0)
+
     // A drop carrying the page's old drag type (as a page in another window could forge it)
     // moves nothing, even while a drag of this page whose source never ended is remembered.
     await p.locator(treeItem(other)).click()

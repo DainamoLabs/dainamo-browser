@@ -83,6 +83,11 @@ export interface ChromeBridge {
     onDragMarker(listener: (x: number | null) => void): () => void
     /** Main ended this window's drag (it never ended, or failed). */
     onDragEnded(listener: () => void): () => void
+    /**
+     * During this window's detached drag: whether this window is the topmost one under the
+     * pointer (D-086). Returns an unsubscribe function.
+     */
+    onDragOverOwnWindow(listener: (over: boolean) => void): () => void
   }
   /** Tab groups of this window (D-064); main owns them. */
   readonly tabGroups: {
@@ -166,6 +171,13 @@ export interface ChromeBridge {
      * or a folder on it at `slot` (the gap, counted before the move). Main validates it all.
      */
     drop(source: BookmarkDropSource, parentId: number, slot: number): Promise<BookmarkNode>
+    /**
+     * A bar item started being dragged under the per-drag token `token` (D-084): a drop in
+     * another window or on the bookmarks page names the token, and main moves the item.
+     */
+    dragStart(id: number, token: string): Promise<void>
+    /** That drag ended; `settled`: dropped in this UI or cancelled (D-084). */
+    dragEnd(token: string, settled: boolean): Promise<void>
     /** Returns an unsubscribe function. */
     onBarChanged(listener: (state: BookmarkBarState) => void): () => void
     /** The bar's "Edit…" asks the UI to show its editor. Returns an unsubscribe function. */

@@ -168,7 +168,13 @@ test('folders on the bookmarks page: create, move, reorder, rename and delete', 
     })
   await entry('A').hover()
   await entry('A').getByTestId('bookmark-entry-move').click()
-  await page.getByTestId('move-target').selectOption(String(workId))
+  // The dialog's folder tree (D-085): the current folder is chosen; Move is off until another is.
+  await expect(page.getByTestId('move-target')).toHaveText('Into “Bookmarks bar”')
+  await expect(page.getByTestId('move-confirm')).toBeDisabled()
+  await page
+    .locator(`[data-testid="move-folder-tree-item"][data-folder-id="${String(workId)}"]`)
+    .click()
+  await expect(page.getByTestId('move-target')).toHaveText('Into “Work”')
   await page.getByTestId('move-confirm').click()
   await expect.poll(() => titles(page)).toEqual(['B', 'C', 'Work'])
 

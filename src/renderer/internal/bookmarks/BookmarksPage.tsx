@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { DragEvent, KeyboardEvent } from 'react'
 import {
   ChevronRight,
@@ -10,22 +10,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import {
-  BOOKMARK_LIST_PAGE,
-  FOLDER_TREE_PAGE,
-  folderOutline,
-  MAX_BOOKMARK_NODES,
-} from '@shared/bookmarks'
-import type {
-  BookmarkFolderListing,
-  BookmarkNode,
-  BookmarkSubfolderPage,
-} from '@shared/ipc/contract'
+import { BOOKMARK_LIST_PAGE, MAX_BOOKMARK_NODES } from '@shared/bookmarks'
+import type { BookmarkPageDropSource } from '@shared/bridge/internal-bridge'
+import type { BookmarkFolderListing, BookmarkNode } from '@shared/ipc/contract'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import { Button } from '../../ui/components/Button'
 import { IconButton } from '../../ui/components/IconButton'
 import { cx } from '../../ui/cx'
-import { internalDrags } from '../../ui/internal-drag'
+import { bookmarkDragToken, dragEndOf, internalDrags, isBookmarkDrag } from '../../ui/internal-drag'
 import { bridge } from '../bridge'
 import { PageIcon } from '../components/PageIcon'
 import { PageLayout } from '../layout/PageLayout'
@@ -33,8 +25,9 @@ import { dispositionOf, openLink } from '../open-link'
 import { useVisibilityRefresh } from '../use-visibility-refresh'
 import { dropPlaceOf, dropSlotFor, type DropPlace } from './bookmark-moves'
 import { DeleteFolderDialog, fieldClass, FolderNameDialog, MoveDialog } from './BookmarkDialogs'
-import { ROOTS, visibleRows, type Branch } from './folder-tree'
+import { ROOTS, type Branch } from './folder-tree'
 import { FolderTree } from './FolderTree'
+import { loadBranch, useFolderBranches } from './use-folder-branches'
 
 /** Whether the URL field holds something a bookmark can point to (checked again in main). */
 export function isBookmarkableInput(url: string): boolean {
@@ -47,11 +40,14 @@ const IMPORT_SETTINGS_URL = 'dainamo://settings/import'
 /**
  * The row being dragged (a bookmark or folder id), remembered by this page when the drag
  * starts. A `DataTransfer` type is never trusted for it: a page in another window can start a
- * drag carrying any type (D-075).
+ * drag carrying any type (D-075). Its per-drag token is registered with main, so the
+ * bookmarks bar or a bookmarks page in any window can move the row by naming it (D-084).
  */
-const rowDrags = internalDrags<number>()
-
-type Outline = readonly { readonly folder: BookmarkNode; readonly depth: number }[]
+const rowDrags = internalDrags<number>({
+  onForget: ({ token }, { settled }) => {
+    if (token !== null) bridge?.bookmarks.dragEnd(token, settled).catch(report('end a drag'))
+  },
+})
 
 type Listing =
   | { readonly status: 'loading' }
@@ -66,7 +62,7 @@ type Dialog =
       readonly folder: BookmarkNode
       readonly contents: { readonly bookmarks: number; readonly folders: number }
     }
-  | { readonly kind: 'move'; readonly node: BookmarkNode; readonly outline: Outline }
+  | { readonly kind: 'move'; readonly node: BookmarkNode }
 
 interface Notice {
   readonly tone: 'success' | 'error' | 'neutral'
@@ -88,29 +84,6 @@ function report(action: string) {
 type BookmarksApi = NonNullable<typeof bridge>['bookmarks']
 
 /**
- * A folder's subfolders for the tree: the first page, then more pages until at least
- * `atLeast` are loaded (as many as before a refresh) and the subfolder at `position` (on the
- * way to the shown folder) is among them.
- */
-async function loadBranch(
-  api: BookmarksApi,
-  folderId: number,
-  atLeast = 0,
-  position?: number,
-): Promise<Branch> {
-  let page: BookmarkSubfolderPage = await api.listSubfolders(folderId)
-  let folders = page.folders
-  const wantsMore = () =>
-    folders.length < atLeast ||
-    (position !== undefined && (folders.at(-1)?.position ?? -1) < position)
-  while (page.next !== null && wantsMore()) {
-    page = await api.listSubfolders(folderId, page.next)
-    folders = [...folders, ...page.folders]
-  }
-  return { folders, total: page.total, next: page.next }
-}
-
-/**
  * dainamo://bookmarks: the folder tree (D-053) on the left, the chosen folder's bookmarks and
  * subfolders on the right. Folders are created, renamed, deleted (confirmed when not empty)
  * and moved; bookmarks are edited, moved and deleted. Moving works by drag and drop and, from
@@ -118,9 +91,6 @@ async function loadBranch(
  * dialogs main opens (D-056, D-057).
  */
 export function BookmarksPage() {
-  /** The tree's loaded branches (D-076): the roots, and every expanded folder's subfolders. */
-  const [branches, setBranches] = useState<ReadonlyMap<number, Branch>>(new Map())
-  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set())
   const [selected, setSelected] = useState<number | null>(folderFromHash)
   const [listing, setListing] = useState<Listing>({ status: 'loading' })
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -130,24 +100,20 @@ export function BookmarksPage() {
   /** How many rows of the folder to show: pages of BOOKMARK_LIST_PAGE ("Show more"). */
   const [shownCount, setShownCount] = useState(BOOKMARK_LIST_PAGE)
   const generation = useRef(0)
-  /** The latest branches, for refreshes (which must not depend on them). */
-  const branchesRef = useRef(branches)
-  useEffect(() => {
-    branchesRef.current = branches
-  }, [branches])
-  /**
-   * The open folders as of now: changed only through `updateExpanded`, so a refresh or a
-   * branch that finishes loading never works from an older set than the user's last toggle.
-   */
-  const expandedRef = useRef<ReadonlySet<number>>(expanded)
-  const updateExpanded = useCallback(
-    (change: (current: ReadonlySet<number>) => ReadonlySet<number>) => {
-      const next = change(expandedRef.current)
-      expandedRef.current = next
-      setExpanded(next)
-    },
-    [],
-  )
+  /** The tree's loaded branches (D-076): the roots, and every expanded folder's subfolders. */
+  const {
+    branches,
+    rows,
+    branchesRef,
+    expandedRef,
+    setBranches,
+    updateExpanded,
+    toggle: toggleFolder,
+    loadMore: loadMoreFolders,
+  } = useFolderBranches(bridge?.bookmarks, (failed, error) => {
+    report(failed === 'open' ? 'open a folder of the tree' : 'load more folders')(error)
+    if (failed === 'open') setNotice({ tone: 'error', text: 'That folder could not be opened.' })
+  })
   /** The roots open on the first load. */
   const treeOpened = useRef(false)
   /**
@@ -155,18 +121,21 @@ export function BookmarksPage() {
    * not on every refresh: a collapsed ancestor stays collapsed.
    */
   const revealed = useRef<number | null>(null)
-  const rows = useMemo(() => visibleRows(branches, expanded), [branches, expanded])
 
   // A drag that ends anywhere is over (after the row's own drop handler, which runs first).
+  // Dropped on this page, it cannot be dropped anywhere else (D-084).
   useEffect(() => {
-    const end = () => {
-      rowDrags.end()
+    const ended = (event: globalThis.DragEvent) => {
+      rowDrags.end(dragEndOf(event.dataTransfer))
     }
-    window.addEventListener('dragend', end)
-    window.addEventListener('drop', end)
+    const dropped = () => {
+      rowDrags.end({ settled: true })
+    }
+    window.addEventListener('dragend', ended)
+    window.addEventListener('drop', dropped)
     return () => {
-      window.removeEventListener('dragend', end)
-      window.removeEventListener('drop', end)
+      window.removeEventListener('dragend', ended)
+      window.removeEventListener('drop', dropped)
     }
   }, [])
 
@@ -261,78 +230,7 @@ export function BookmarksPage() {
       report('list')(error)
       if (run === generation.current) setListing({ status: 'error' })
     })
-  }, [selected, shownCount, updateExpanded])
-
-  /** Opens or closes a branch of the tree; an opened branch loads its first page. */
-  const toggleFolder = (id: number, expand: boolean) => {
-    if (bridge === undefined) return
-    const api = bridge.bookmarks
-    updateExpanded((current) => {
-      const next = new Set(current)
-      if (expand) next.add(id)
-      else next.delete(id)
-      return next
-    })
-    if (!expand) {
-      // Closed branches are not kept: a refresh reloads only open ones.
-      setBranches((current) => {
-        const next = new Map(current)
-        next.delete(id)
-        return next
-      })
-      return
-    }
-    loadBranch(api, id)
-      .then((branch) => {
-        // Closed again meanwhile: not kept.
-        if (!expandedRef.current.has(id)) return
-        setBranches((current) => new Map(current).set(id, branch))
-      })
-      .catch((error: unknown) => {
-        report('open a folder of the tree')(error)
-        setNotice({ tone: 'error', text: 'That folder could not be opened.' })
-      })
-  }
-
-  /**
-   * "Show more folders": the page after the branch's last loaded folder (D-076). If the branch
-   * changed since it was loaded (that folder went elsewhere, the count changed, or the page
-   * repeats a folder), the branch loads again from its start, one page further than before.
-   */
-  const loadMoreFolders = (parentId: number) => {
-    if (bridge === undefined) return
-    const api = bridge.bookmarks
-    const branch = branches.get(parentId)
-    const after = branch?.next
-    if (branch === undefined || after === undefined || after === null) return
-    const known = new Set(branch.folders.map((folder) => folder.id))
-    api
-      .listSubfolders(parentId, after)
-      .then(async (page) => {
-        if (!expandedRef.current.has(parentId)) return
-        const changed =
-          page.restarted ||
-          page.total !== branch.total ||
-          page.folders.some((folder) => known.has(folder.id))
-        if (changed) {
-          const fresh = await loadBranch(api, parentId, branch.folders.length + FOLDER_TREE_PAGE)
-          if (expandedRef.current.has(parentId)) {
-            setBranches((current) => new Map(current).set(parentId, fresh))
-          }
-          return
-        }
-        setBranches((current) => {
-          const branch = current.get(parentId)
-          if (branch?.next !== after) return current
-          return new Map(current).set(parentId, {
-            folders: [...branch.folders, ...page.folders],
-            total: page.total,
-            next: page.next,
-          })
-        })
-      })
-      .catch(report('load more folders'))
-  }
+  }, [selected, shownCount, updateExpanded, branchesRef, expandedRef, setBranches])
 
   useEffect(() => {
     reload()
@@ -366,10 +264,10 @@ export function BookmarksPage() {
   }
 
   /** Drag and drop: into `slot` of `parentId`, counted before the move (D-075). */
-  const dropInto = (id: number, parentId: number, slot: number) => {
+  const dropInto = (source: BookmarkPageDropSource, parentId: number, slot: number) => {
     if (bridge === undefined) return
     const api = bridge.bookmarks
-    change(() => api.drop(id, parentId, slot), 'That could not be moved there.')
+    change(() => api.drop(source, parentId, slot), 'That could not be moved there.')
   }
 
   const removeNode = async (node: BookmarkNode) => {
@@ -392,18 +290,9 @@ export function BookmarksPage() {
     }
   }
 
-  /** "Move to…" lists every folder: they are loaded when it opens, not with the tree. */
+  /** "Move to…": its folder tree loads lazily, as the page's does (D-085). */
   const openMoveDialog = (node: BookmarkNode) => {
-    if (bridge === undefined) return
-    bridge.bookmarks
-      .getFolders()
-      .then((folders) => {
-        setDialog({ kind: 'move', node, outline: folderOutline(folders) })
-      })
-      .catch((error: unknown) => {
-        report('list folders')(error)
-        setNotice({ tone: 'error', text: 'The folders could not be listed.' })
-      })
+    setDialog({ kind: 'move', node })
   }
 
   const exportBookmarks = () => {
@@ -485,8 +374,9 @@ export function BookmarksPage() {
             onLoadMore={loadMoreFolders}
             isOurDrag={isOurDrag}
             onDropInto={(event, parentId) => {
-              const id = draggedRow(event)
-              if (id !== null && id !== parentId) dropInto(id, parentId, MAX_BOOKMARK_NODES)
+              const source = draggedRow(event)
+              if (source === null || (source.kind === 'bookmark' && source.id === parentId)) return
+              dropInto(source, parentId, MAX_BOOKMARK_NODES)
             }}
           />
           <section aria-label="Folder contents" className="min-w-0 flex-1">
@@ -524,11 +414,11 @@ export function BookmarksPage() {
               onReorder={(id, index) => {
                 move(id, current.folder.id, index)
               }}
-              onDropAt={(id, slot) => {
-                dropInto(id, current.folder.id, slot)
+              onDropAt={(source, slot) => {
+                dropInto(source, current.folder.id, slot)
               }}
-              onDropInto={(id, parentId) => {
-                dropInto(id, parentId, MAX_BOOKMARK_NODES)
+              onDropInto={(source, parentId) => {
+                dropInto(source, parentId, MAX_BOOKMARK_NODES)
               }}
             />
             {current.children.length < current.total && (
@@ -627,7 +517,7 @@ function PageDialog({
       return (
         <MoveDialog
           node={dialog.node}
-          folders={dialog.outline}
+          api={api}
           onCancel={onClose}
           onMove={async (target) => {
             await api.move(dialog.node.id, target, MAX_BOOKMARK_NODES)
@@ -638,13 +528,22 @@ function PageDialog({
   }
 }
 
-/** The bookmark or folder this page is dragging, if the event is that drag. */
-function draggedRow(event: DragEvent): number | null {
-  return rowDrags.current(event.dataTransfer.types)
+/**
+ * On `drop`: the bookmark or folder dropped on this page, a row of this page, or a bookmark
+ * that the bookmarks bar or another bookmarks page is dragging, named by the token in its
+ * drag data (readable only on drop, D-084).
+ */
+function draggedRow(event: DragEvent): BookmarkPageDropSource | null {
+  const id = rowDrags.current(event.dataTransfer.types)
+  if (id !== null) return { kind: 'bookmark', id }
+  const token = bookmarkDragToken(event.dataTransfer)
+  return token === null ? null : { kind: 'registered', token }
 }
 
+/** During `dragover`: whether the drag is a bookmark this page takes (from its types). */
 function isOurDrag(event: DragEvent): boolean {
-  return draggedRow(event) !== null
+  const { types } = event.dataTransfer
+  return rowDrags.current(types) !== null || isBookmarkDrag(types)
 }
 
 function FolderHeader({
@@ -747,8 +646,8 @@ function FolderContents({
   readonly onRemove: (node: BookmarkNode) => void
   readonly onReorder: (id: number, index: number) => void
   /** A row dropped into the gap `slot` of this folder (counted before the move). */
-  readonly onDropAt: (id: number, slot: number) => void
-  readonly onDropInto: (id: number, parentId: number) => void
+  readonly onDropAt: (source: BookmarkPageDropSource, slot: number) => void
+  readonly onDropInto: (source: BookmarkPageDropSource, parentId: number) => void
 }) {
   const [drop, setDrop] = useState<DropIndicator | null>(null)
   const { children } = listing
@@ -811,16 +710,18 @@ function FolderContents({
             onDragLeaveRow={() => {
               setDrop((current) => (current?.id === node.id ? null : current))
             }}
-            onDropRow={(id, place) => {
+            onDropRow={(source, place) => {
               setDrop(null)
-              if (id === node.id) return
+              if (source.kind === 'bookmark' && source.id === node.id) return
               if (place === 'into') {
-                onDropInto(id, node.id)
+                onDropInto(source, node.id)
                 return
               }
-              const from = indexOf(id)
+              // A drag from another surface: main knows where it was (the slot counts before
+              // the move either way).
+              const from = source.kind === 'bookmark' ? indexOf(source.id) : -1
               const slot = dropSlotFor(from === -1 ? null : from, index, place)
-              if (slot !== null) onDropAt(id, slot)
+              if (slot !== null) onDropAt(source, slot)
             }}
           />
         ),
@@ -850,7 +751,7 @@ function BookmarkRow({
   readonly onKeyMove: (step: -1 | 1) => void
   readonly onDragOverRow: (place: DropPlace) => void
   readonly onDragLeaveRow: () => void
-  readonly onDropRow: (id: number, place: DropPlace) => void
+  readonly onDropRow: (source: BookmarkPageDropSource, place: DropPlace) => void
 }) {
   const isFolder = node.kind === 'folder'
   const placeOf = (event: DragEvent<HTMLLIElement>): DropPlace => {
@@ -879,11 +780,15 @@ function BookmarkRow({
         drop === 'after' && 'shadow-[inset_0_-2px_0_var(--color-accent)]',
       )}
       onDragStart={(event) => {
-        rowDrags.start(node.id, event.dataTransfer)
+        const token = rowDrags.start(node.id, event.dataTransfer, { bookmark: true })
         event.dataTransfer.effectAllowed = 'move'
+        // So the bar or a bookmarks page in another window can move it (D-084).
+        if (token !== null) {
+          bridge?.bookmarks.dragStart(node.id, token).catch(report('register a drag'))
+        }
       }}
-      onDragEnd={() => {
-        rowDrags.end()
+      onDragEnd={(event) => {
+        rowDrags.end(dragEndOf(event.dataTransfer))
       }}
       onDragOver={(event) => {
         if (!isOurDrag(event)) return
@@ -893,10 +798,10 @@ function BookmarkRow({
       }}
       onDragLeave={onDragLeaveRow}
       onDrop={(event) => {
-        const id = draggedRow(event)
-        if (id === null) return
+        if (!isOurDrag(event)) return
         event.preventDefault()
-        onDropRow(id, placeOf(event))
+        const source = draggedRow(event)
+        if (source !== null) onDropRow(source, placeOf(event))
       }}
     >
       <button

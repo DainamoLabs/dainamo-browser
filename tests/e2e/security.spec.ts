@@ -35,9 +35,12 @@ test.describe('browser UI renderer', () => {
       }
     })
     // Typed methods only (D5): the bar opens bookmarks by id, never by a URL it sends; drops
-    // name a bookmark, a tab or a link that main checks (D-075).
+    // name a bookmark, a tab or a link that main checks (D-075), or a bookmark drag's token
+    // that main registered for the bar or the bookmarks page (D-084).
     expect(globals.bookmarkKeys).toEqual([
       'bookmarkTab',
+      'dragEnd',
+      'dragStart',
       'drop',
       'getBar',
       'getFolders',
@@ -62,6 +65,7 @@ test.describe('browser UI renderer', () => {
         'dragDrop',
         'onDragEnded',
         'onDragMarker',
+        'onDragOverOwnWindow',
         'setStripLayout',
       ]),
     )

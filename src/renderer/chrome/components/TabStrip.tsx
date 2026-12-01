@@ -11,7 +11,13 @@ import {
   type DropItem,
 } from '@shared/tab-drop'
 import { bridge } from '../bridge'
-import { barTargetAt, dropOnBar, setTabBarDrop } from '../state/bar-drop'
+import {
+  barTargetAt,
+  dropOnBar,
+  resetTabBarDrop,
+  setTabBarDrop,
+  setTabDragOverOwnWindow,
+} from '../state/bar-drop'
 import { useBookmarksBar } from '../state/bookmarks-bar'
 import { activateTab, createTab } from '../state/tab-actions'
 import { useTabs } from '../state/tabs'
@@ -141,7 +147,7 @@ export function TabStrip() {
     const current = press.current
     press.current = null
     setDrag(null)
-    setTabBarDrop(null)
+    resetTabBarDrop()
     const strip = stripRef.current
     if (current !== null && strip?.hasPointerCapture(current.pointerId) === true) {
       strip.releasePointerCapture(current.pointerId)
@@ -178,12 +184,17 @@ export function TabStrip() {
       endPress()
       setRemoteMarker(null)
     })
+    // The bar shows a tab's drop only while this window is the one under the pointer (D-086).
+    const stopOverOwn = bridge.tabs.onDragOverOwnWindow((over) => {
+      if (press.current?.detached === true) setTabDragOverOwnWindow(over)
+    })
     const stopEdit = bridge.tabGroups.onEdit((groupId) => {
       setEditingGroup(groupId)
     })
     return () => {
       stopMarker()
       stopEnded()
+      stopOverOwn()
       stopEdit()
     }
   }, [endPress])

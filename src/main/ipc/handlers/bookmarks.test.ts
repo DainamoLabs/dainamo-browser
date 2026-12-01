@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BarItemGoneError } from '../../bookmarks/bookmark-bar'
 import {
+  BOOKMARK_DRAG_ENDED_GRACE_MS,
+  createBookmarkDragRegistry,
+  type BookmarkDragRegistry,
+} from '../../bookmarks/bookmark-drags'
+import {
   BookmarkNotFoundError,
   BookmarkTreeError,
   InvalidBookmarkUrlError,
@@ -43,6 +48,10 @@ const nodes = new Map<number, BookmarkNode>([
 ])
 
 let ipc: TestRouter
+let drags: BookmarkDragRegistry
+let clock = 0
+const TOKEN = '0f1e2d3c-4b5a-4968-8776-655443322110'
+const OTHER_TOKEN = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const bookmarks = {
   list: vi.fn(() => Promise.resolve([bookmark])),
   bookmarkPage: vi.fn((url: string) =>
@@ -117,7 +126,15 @@ const tabPage: TabPageLookup = (uiId, tabId) =>
 beforeEach(() => {
   vi.clearAllMocks()
   ipc = createTestRouter()
-  registerBookmarkHandlers(ipc.router, { bookmarks, tabPage, transfer, bar: bookmarkBar })
+  clock = 1_000
+  drags = createBookmarkDragRegistry({ now: () => clock, watchSender: () => () => undefined })
+  registerBookmarkHandlers(ipc.router, {
+    bookmarks,
+    tabPage,
+    transfer,
+    bar: bookmarkBar,
+    drags,
+  })
 })
 
 const anchor = { x: 10, y: 20 }
@@ -313,6 +330,100 @@ describe('bookmark IPC handlers', () => {
     }
   })
 
+  it('moves the bookmark a registered drag names, once, from any window or surface', async () => {
+    // The bookmarks page in one window starts dragging bookmark 7; the bar of another window
+    // takes the drop (D-084).
+    await expect(
+      ipc.call('bookmarks:drag-start', SENDERS.bookmarks, { id: 7, token: TOKEN }),
+    ).resolves.toEqual({ ok: true, value: undefined })
+    const source = { kind: 'registered', token: TOKEN }
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.chrome, { source, parentId: 1, slot: 4 }),
+    ).resolves.toMatchObject({ ok: true, value: { id: 7, parentId: 1 } })
+    // The slot counts before the move, as for the bar's own drags.
+    expect(bookmarks.move).toHaveBeenLastCalledWith(7, 1, 3)
+    // Single use: dropping the same drag again moves nothing.
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.chrome, { source, parentId: 1, slot: 0 }),
+    ).resolves.toMatchObject(invalid)
+    expect(bookmarks.move).toHaveBeenCalledOnce()
+
+    // The bar's drag of a folder, dropped on the bookmarks page.
+    await ipc.call('bookmarks:drag-start', SENDERS.chrome, { id: 9, token: OTHER_TOKEN })
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.bookmarks, {
+        source: { kind: 'registered', token: OTHER_TOKEN },
+        parentId: 12,
+        slot: 0,
+      }),
+    ).resolves.toMatchObject({ ok: true, value: { id: 9, parentId: 12 } })
+    expect(bookmarks.move).toHaveBeenLastCalledWith(9, 12, 0)
+  })
+
+  it('moves nothing for a forged, ended or expired token', async () => {
+    const drop = (token: string, sender: number = SENDERS.chrome) =>
+      ipc.call('bookmarks:drop', sender, {
+        source: { kind: 'registered', token },
+        parentId: 1,
+        slot: 0,
+      })
+    // Never registered (a page can put any type in a drag, but cannot guess a token).
+    await expect(drop(TOKEN)).resolves.toMatchObject(invalid)
+    // Ended by its own sender: kept only for a short grace, for a drop still on its way.
+    await ipc.call('bookmarks:drag-start', SENDERS.chrome, { id: 7, token: TOKEN })
+    await ipc.call('bookmarks:drag-end', SENDERS.chrome, { token: TOKEN, settled: false })
+    clock += BOOKMARK_DRAG_ENDED_GRACE_MS
+    await expect(drop(TOKEN, SENDERS.bookmarks)).resolves.toMatchObject(invalid)
+    // Another surface cannot end someone else's drag.
+    await ipc.call('bookmarks:drag-start', SENDERS.chrome, { id: 7, token: OTHER_TOKEN })
+    await ipc.call('bookmarks:drag-end', SENDERS.bookmarks, { token: OTHER_TOKEN, settled: true })
+    clock += BOOKMARK_DRAG_ENDED_GRACE_MS
+    await expect(drop(OTHER_TOKEN)).resolves.toMatchObject({ ok: true })
+    expect(bookmarks.move).toHaveBeenCalledOnce()
+  })
+
+  it('expires a token at once when the drag was dropped in its own renderer, or cancelled', async () => {
+    // The bar dropped its own item on itself (by id) and reports the drag settled: a page that
+    // saw the drag cannot replay its token, not even within the grace period.
+    await ipc.call('bookmarks:drag-start', SENDERS.chrome, { id: 7, token: TOKEN })
+    await ipc.call('bookmarks:drop', SENDERS.chrome, {
+      source: { kind: 'bookmark', id: 7 },
+      parentId: 1,
+      slot: 0,
+    })
+    await ipc.call('bookmarks:drag-end', SENDERS.chrome, { token: TOKEN, settled: true })
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.bookmarks, {
+        source: { kind: 'registered', token: TOKEN },
+        parentId: 9,
+        slot: 0,
+      }),
+    ).resolves.toMatchObject(invalid)
+    expect(bookmarks.move).toHaveBeenCalledOnce()
+  })
+
+  it('registers drags of existing bookmarks and folders only', async () => {
+    // A root, an unknown id; a token another drag holds.
+    for (const id of [1, 42]) {
+      await expect(
+        ipc.call('bookmarks:drag-start', SENDERS.chrome, { id, token: TOKEN }),
+      ).resolves.toMatchObject(invalid)
+    }
+    await ipc.call('bookmarks:drag-start', SENDERS.chrome, { id: 7, token: TOKEN })
+    await expect(
+      ipc.call('bookmarks:drag-start', SENDERS.bookmarks, { id: 9, token: TOKEN }),
+    ).resolves.toMatchObject(invalid)
+    expect(drags.take(TOKEN)).toBe(7)
+    // The bar drags only its own items; the bookmarks page any bookmark or folder.
+    await expect(
+      ipc.call('bookmarks:drag-start', SENDERS.chrome, { id: 12, token: OTHER_TOKEN }),
+    ).resolves.toMatchObject(invalid)
+    await expect(
+      ipc.call('bookmarks:drag-start', SENDERS.bookmarks, { id: 12, token: OTHER_TOKEN }),
+    ).resolves.toEqual({ ok: true, value: undefined })
+    expect(drags.take(OTHER_TOKEN)).toBe(12)
+  })
+
   it('bookmarks a dropped tab from its committed page, at the slot', async () => {
     await expect(
       ipc.call('bookmarks:drop', SENDERS.chrome, {
@@ -371,6 +482,24 @@ describe('bookmark IPC handlers', () => {
         slot: 0,
       }),
     ).resolves.toMatchObject({ ok: true })
+    // A registered drag dropped on the page is a bookmark too.
+    await ipc.call('bookmarks:drag-start', SENDERS.chrome, { id: 7, token: TOKEN })
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.bookmarks, {
+        source: { kind: 'registered', token: TOKEN },
+        parentId: 12,
+        slot: 0,
+      }),
+    ).resolves.toMatchObject({ ok: true })
+    // The bar's rule holds for registered drags as well.
+    await ipc.call('bookmarks:drag-start', SENDERS.bookmarks, { id: 7, token: OTHER_TOKEN })
+    await expect(
+      ipc.call('bookmarks:drop', SENDERS.chrome, {
+        source: { kind: 'registered', token: OTHER_TOKEN },
+        parentId: 12,
+        slot: 0,
+      }),
+    ).resolves.toMatchObject(invalid)
     for (const source of [
       { kind: 'tab', tabId: 1 },
       { kind: 'link', url: 'https://a.example/', title: '' },
@@ -462,6 +591,24 @@ describe('bookmark IPC handlers', () => {
     ['bookmarks:drop', { source: { kind: 'file', path: '/etc/hosts' }, parentId: 1, slot: 0 }],
     ['bookmarks:drop', { source: { kind: 'tab', tabId: 1, url: 'x' }, parentId: 1, slot: 0 }],
     ['bookmarks:drop', { source: { kind: 'link', url: '', title: '' }, parentId: 1, slot: 0 }],
+    ['bookmarks:drop', { source: { kind: 'registered', token: 'abc' }, parentId: 1, slot: 0 }],
+    [
+      'bookmarks:drop',
+      { source: { kind: 'registered', token: TOKEN.toUpperCase() }, parentId: 1, slot: 0 },
+    ],
+    [
+      'bookmarks:drop',
+      { source: { kind: 'registered', token: TOKEN, id: 7 }, parentId: 1, slot: 0 },
+    ],
+    ['bookmarks:drag-start', { id: 7 }],
+    ['bookmarks:drag-start', { id: 0, token: TOKEN }],
+    ['bookmarks:drag-start', { id: 7, token: `${TOKEN}0` }],
+    ['bookmarks:drag-start', { id: 7, token: '00000000-0000-1000-8000-000000000000' }],
+    ['bookmarks:drag-start', { id: 7, token: TOKEN, extra: 1 }],
+    ['bookmarks:drag-end', {}],
+    ['bookmarks:drag-end', { token: 42, settled: false }],
+    ['bookmarks:drag-end', { token: TOKEN }],
+    ['bookmarks:drag-end', { token: TOKEN, settled: 'yes' }],
     [
       'bookmarks:drop',
       {
@@ -508,6 +655,9 @@ describe('bookmark IPC handlers', () => {
       ['bookmarks:move', { id: 7, parentId: 9, index: 0 }],
       ['bookmarks:export-html'],
       ['bookmarks:drop', { source: { kind: 'bookmark', id: 7 }, parentId: 9, slot: 0 }],
+      ['bookmarks:drop', { source: { kind: 'registered', token: TOKEN }, parentId: 9, slot: 0 }],
+      ['bookmarks:drag-start', { id: 7, token: TOKEN }],
+      ['bookmarks:drag-end', { token: TOKEN, settled: true }],
       ['bookmarks:list-subfolders', { parentId: 9 }],
     ]
     const chromeChannels: [string, unknown?][] = [

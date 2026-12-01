@@ -67,6 +67,10 @@ const bridge: ChromeBridge = Object.freeze({
       subscribe('tabs:drag-ended', () => {
         listener()
       }),
+    onDragOverOwnWindow: (listener: (over: boolean) => void) =>
+      subscribe('tabs:drag-over-own-window-changed', ({ over }) => {
+        listener(over)
+      }),
   }),
   tabGroups: Object.freeze({
     update: (groupId: number, changes: Parameters<ChromeBridge['tabGroups']['update']>[1]) =>
@@ -147,12 +151,16 @@ const bridge: ChromeBridge = Object.freeze({
         source:
           source.kind === 'bookmark'
             ? { kind: 'bookmark', id: source.id }
-            : source.kind === 'tab'
-              ? { kind: 'tab', tabId: source.tabId }
-              : { kind: 'link', url: source.url, title: source.title },
+            : source.kind === 'registered'
+              ? { kind: 'registered', token: source.token }
+              : source.kind === 'tab'
+                ? { kind: 'tab', tabId: source.tabId }
+                : { kind: 'link', url: source.url, title: source.title },
         parentId,
         slot,
       }),
+    dragStart: (id: number, token: string) => invoke('bookmarks:drag-start', { id, token }),
+    dragEnd: (token: string, settled: boolean) => invoke('bookmarks:drag-end', { token, settled }),
     onBarChanged: (listener: Parameters<ChromeBridge['bookmarks']['onBarChanged']>[0]) =>
       subscribe('bookmarks:bar-changed', listener),
     onEditRequest: (listener: Parameters<ChromeBridge['bookmarks']['onEditRequest']>[0]) =>

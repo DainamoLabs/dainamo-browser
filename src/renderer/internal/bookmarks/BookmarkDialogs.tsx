@@ -1,10 +1,14 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { MAX_BOOKMARK_TITLE_LENGTH } from '@shared/bookmarks'
+import type { InternalBridge } from '@shared/bridge/internal-bridge'
 import type { BookmarkNode } from '@shared/ipc/contract'
 import { Button } from '../../ui/components/Button'
 import { cx } from '../../ui/cx'
 import { plural } from './bookmark-moves'
+import { ROOTS, type Branch } from './folder-tree'
+import { FolderTree } from './FolderTree'
+import { loadBranch, useFolderBranches } from './use-folder-branches'
 
 export const fieldClass = cx(
   'h-8 w-full rounded-md border border-border bg-surface-3 px-2 text-[13px] text-text outline-none',
@@ -207,39 +211,84 @@ export function DeleteFolderDialog({
   )
 }
 
-/** "Move to…": the keyboard way to move a bookmark or folder to another folder. */
+/**
+ * "Move to…": the keyboard way to move a bookmark or folder to another folder. The folders are
+ * the page's lazy tree (D-076, D-085): the roots and the way down to the current folder load
+ * when it opens, other branches when they are expanded, 500 at a time.
+ */
 export function MoveDialog({
   node,
-  folders,
+  api,
   onCancel,
   onMove,
 }: {
   readonly node: BookmarkNode
-  readonly folders: readonly { readonly folder: BookmarkNode; readonly depth: number }[]
+  readonly api: Pick<InternalBridge['bookmarks'], 'listSubfolders' | 'listFolder'>
   readonly onCancel: () => void
   readonly onMove: (folderId: number) => Promise<void>
 }) {
-  // A folder cannot go into itself or below itself.
-  const excluded = new Set<number>()
-  if (node.kind === 'folder') {
-    let inside = false
-    let depth = 0
-    for (const entry of folders) {
-      if (entry.folder.id === node.id) {
-        inside = true
-        depth = entry.depth
-        excluded.add(entry.folder.id)
-      } else if (inside && entry.depth > depth) {
-        excluded.add(entry.folder.id)
-      } else {
-        inside = false
-      }
+  const [target, setTarget] = useState<{ readonly id: number; readonly title: string } | null>(null)
+  const [loadError, setLoadError] = useState(false)
+  const tree = useFolderBranches(api, (failed, error) => {
+    console.error(`[bookmarks] move dialog: ${failed} failed`, error)
+    setLoadError(true)
+  })
+  const { setBranches, updateExpanded } = tree
+  const parentId = node.parentId
+
+  // The roots, and the way down to the folder the node is in (that folder is chosen).
+  useEffect(() => {
+    if (parentId === null) return
+    let cancelled = false
+    const load = async () => {
+      const [roots, listing] = await Promise.all([api.listSubfolders(), api.listFolder(parentId)])
+      /** Each open folder, with the position of the next folder on the way down. */
+      const open = new Map<number, number | undefined>()
+      for (const root of roots.folders) open.set(root.id, undefined)
+      listing.path.forEach((folder, index) => {
+        const next = listing.path[index + 1]
+        if (next !== undefined) open.set(folder.id, next.position)
+      })
+      // The folder being moved is never opened: nothing goes inside it.
+      open.delete(node.id)
+      const loaded = new Map<number, Branch>([
+        [ROOTS, { folders: roots.folders, total: roots.total, next: null }],
+      ])
+      await Promise.all(
+        [...open].map(async ([id, position]) => {
+          loaded.set(id, await loadBranch(api, id, 0, position))
+        }),
+      )
+      if (cancelled) return
+      updateExpanded(() => new Set(open.keys()))
+      setBranches(loaded)
+      setTarget({ id: listing.folder.id, title: listing.folder.title })
     }
+    load().catch((error: unknown) => {
+      console.error('[bookmarks] move dialog: listing folders failed', error)
+      if (!cancelled) setLoadError(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [api, node.id, parentId, setBranches, updateExpanded])
+
+  // The folder being moved shows no branch: a folder never goes inside itself.
+  const rows = useMemo(
+    () =>
+      tree.rows.map((row) =>
+        row.kind === 'folder' && row.folder.id === node.id ? { ...row, expanded: null } : row,
+      ),
+    [tree.rows, node.id],
+  )
+  const choose = (id: number) => {
+    const row = rows.find((candidate) => candidate.kind === 'folder' && candidate.folder.id === id)
+    if (row?.kind === 'folder') setTarget({ id, title: row.folder.title })
   }
-  const choices = folders.filter((entry) => !excluded.has(entry.folder.id))
-  const [target, setTarget] = useState<number>(node.parentId ?? choices[0]?.folder.id ?? 0)
-  const selectId = useId()
-  const { busy, error, submit } = useSubmit(() => onMove(target), 'It could not be moved there.')
+
+  const { busy, error, submit } = useSubmit(async () => {
+    if (target !== null) await onMove(target.id)
+  }, 'It could not be moved there.')
   return (
     <DialogFrame
       testId="move-dialog"
@@ -253,31 +302,29 @@ export function MoveDialog({
           submit()
         }}
       >
-        <label htmlFor={selectId} className="mt-4 block text-[12px] text-text-muted">
-          Folder
-        </label>
-        <select
-          id={selectId}
-          data-testid="move-target"
-          value={target}
+        <p className="mt-4 text-[12px] text-text-muted">
+          Choose a folder (arrow keys move, Enter chooses).
+        </p>
+        <FolderTree
+          variant="picker"
+          testId="move-folder-tree"
+          rows={rows}
+          selected={target?.id ?? 0}
+          disabledId={node.kind === 'folder' ? node.id : undefined}
           autoFocus
-          className={cx(fieldClass, 'mt-1.5')}
-          onChange={(event) => {
-            setTarget(Number(event.target.value))
-          }}
-        >
-          {choices.map(({ folder, depth }) => (
-            <option key={folder.id} value={folder.id}>
-              {`${'   '.repeat(Math.min(depth, 10))}${folder.title}`}
-            </option>
-          ))}
-        </select>
-        <ErrorLine error={error} />
+          onSelect={choose}
+          onToggle={tree.toggle}
+          onLoadMore={tree.loadMore}
+        />
+        <p data-testid="move-target" className="mt-2 truncate text-[12px] text-text-muted">
+          {target === null ? 'Loading folders…' : `Into “${target.title}”`}
+        </p>
+        <ErrorLine error={loadError ? 'The folders could not be listed.' : error} />
         <DialogButtons
           busy={busy}
           confirmLabel="Move"
           confirmTestId="move-confirm"
-          disabled={target === node.parentId}
+          disabled={target === null || target.id === parentId}
           onCancel={onCancel}
         />
       </form>

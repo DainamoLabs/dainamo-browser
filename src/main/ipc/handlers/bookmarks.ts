@@ -1,6 +1,11 @@
 import { BOOKMARK_LIST_PAGE, FOLDER_TREE_PAGE, indexForSlot } from '@shared/bookmarks'
 import type { TabId } from '@shared/ipc/contract'
 import { BarItemGoneError, type BookmarkBar } from '../../bookmarks/bookmark-bar'
+import {
+  DragSenderGoneError,
+  DragTokenTakenError,
+  type BookmarkDragRegistry,
+} from '../../bookmarks/bookmark-drags'
 import type { BookmarkTransfer } from '../../bookmarks/bookmark-transfer'
 import {
   BookmarkNotFoundError,
@@ -45,6 +50,8 @@ export interface BookmarkHandlerDeps {
     BookmarkBar,
     'state' | 'open' | 'showFolderMenu' | 'showOverflow' | 'showContextMenu'
   >
+  /** Bookmark drags in progress, by their per-drag token (D-084). */
+  readonly drags: Pick<BookmarkDragRegistry, 'start' | 'end' | 'take'>
 }
 
 const TREE_ERRORS: Readonly<Record<BookmarkTreeError['code'], string>> = {
@@ -63,7 +70,7 @@ const TREE_ERRORS: Readonly<Record<BookmarkTreeError['code'], string>> = {
  * rejections with a user-safe message.
  */
 export function registerBookmarkHandlers(router: IpcRouter, deps: BookmarkHandlerDeps): void {
-  const { bookmarks, tabPage, transfer, bar } = deps
+  const { bookmarks, tabPage, transfer, bar, drags } = deps
 
   const rejectBadRequests = async <T>(run: () => Promise<T>): Promise<T> => {
     try {
@@ -154,6 +161,36 @@ export function registerBookmarkHandlers(router: IpcRouter, deps: BookmarkHandle
     return node
   }
 
+  router.handle('bookmarks:drag-start', ({ id, token }, { senderId, surface }) =>
+    rejectBadRequests(async () => {
+      const node = await nodeOrThrow(id)
+      // Roots never move, so they are never dragged.
+      if (node.root !== null) throw new BookmarkTreeError('root')
+      // The bar drags only its own items.
+      if (surface.kind === 'chrome' && node.parentId !== bookmarks.roots.bar) {
+        throw new IpcRejection('invalid-request', 'the bar drags only its own items')
+      }
+      try {
+        drags.start(senderId, token, id)
+      } catch (error) {
+        if (error instanceof DragTokenTakenError || error instanceof DragSenderGoneError) {
+          throw new IpcRejection('invalid-request', error.message)
+        }
+        throw error
+      }
+    }),
+  )
+
+  router.handle('bookmarks:drag-end', ({ token, settled }, { senderId }) => {
+    drags.end(senderId, token, settled)
+  })
+
+  /** A bookmark moved into `parentId` at `slot` (counted before the move). */
+  const moveToSlot = async (id: number, parentId: number, slot: number) => {
+    const node = await nodeOrThrow(id)
+    return bookmarks.move(id, parentId, indexForSlot(node, parentId, slot))
+  }
+
   router.handle('bookmarks:drop', ({ source, parentId, slot }, { senderId, surface }) =>
     rejectBadRequests(async () => {
       const parent = await bookmarks.node(parentId)
@@ -164,13 +201,18 @@ export function registerBookmarkHandlers(router: IpcRouter, deps: BookmarkHandle
         if (parent.id !== barRoot && parent.parentId !== barRoot) {
           throw new IpcRejection('invalid-request', 'drops go onto the bookmarks bar')
         }
-      } else if (source.kind !== 'bookmark') {
+      } else if (source.kind !== 'bookmark' && source.kind !== 'registered') {
         throw new IpcRejection('invalid-request', 'only bookmarks can be dropped here')
       }
       switch (source.kind) {
-        case 'bookmark': {
-          const node = await nodeOrThrow(source.id)
-          return bookmarks.move(source.id, parentId, indexForSlot(node, parentId, slot))
+        case 'bookmark':
+          return moveToSlot(source.id, parentId, slot)
+        case 'registered': {
+          // A bookmark drag the bar or the bookmarks page started, in any window (D-084):
+          // the token is used up whatever happens next.
+          const id = drags.take(source.token)
+          if (id === null) throw new IpcRejection('invalid-request', 'that drag is over')
+          return moveToSlot(id, parentId, slot)
         }
         case 'tab': {
           // The tab's committed page, read here: the UI only names the tab.

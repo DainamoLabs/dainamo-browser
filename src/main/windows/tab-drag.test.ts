@@ -53,6 +53,7 @@ function fakeWindow(
     contentBounds: () => content,
     bounds: () => ({ ...content, y: content.y - 28 }),
     showMarker: vi.fn(),
+    showOverOwnWindow: vi.fn(),
     dragEnded: vi.fn(),
     setPosition: vi.fn(),
     focus: vi.fn(),
@@ -320,6 +321,36 @@ describe('the tab drag controller', () => {
     expect(first.dragEnded).toHaveBeenCalledTimes(1)
     expect(drags.drop(1)).toBe('cancelled')
     expect(second.dragEnded).not.toHaveBeenCalled()
+    drags.dispose()
+  })
+
+  it('tells the source window whether it is the topmost window under the pointer (D-086)', () => {
+    const source = fakeWindow(1, fakeManager([1, 2]), { x: 0, y: 0, width: 800, height: 600 })
+    const front = fakeWindow(2, fakeManager([3]), { x: 400, y: 50, width: 800, height: 600 })
+    // `front` was focused last: it is in front of the source where they overlap.
+    windows = [front, source]
+    const drags = make()
+    drags.setLayout(1, layoutOf([1, 2]))
+    // Over the source's bar area, where no other window covers it.
+    cursor = { x: 100, y: 60 }
+    drags.detach(1, { kind: 'tab', tabId: 2 })
+    expect(source.showOverOwnWindow).toHaveBeenLastCalledWith(true)
+    // Over the same spot of the source's bar, but another window is in front there.
+    cursor = { x: 500, y: 60 }
+    vi.advanceTimersByTime(16)
+    expect(source.showOverOwnWindow).toHaveBeenLastCalledWith(false)
+    // Told on changes only, and never to the other window.
+    vi.advanceTimersByTime(64)
+    expect(source.showOverOwnWindow).toHaveBeenCalledTimes(2)
+    cursor = { x: 300, y: 60 }
+    vi.advanceTimersByTime(16)
+    expect(source.showOverOwnWindow).toHaveBeenLastCalledWith(true)
+    expect(front.showOverOwnWindow).not.toHaveBeenCalled()
+    // Off every window.
+    cursor = { x: 2_000, y: 60 }
+    vi.advanceTimersByTime(16)
+    expect(source.showOverOwnWindow).toHaveBeenLastCalledWith(false)
+    expect(drags.isOverOwnWindow(1)).toBe(false)
     drags.dispose()
   })
 

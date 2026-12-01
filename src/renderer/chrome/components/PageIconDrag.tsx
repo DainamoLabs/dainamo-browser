@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { TabState } from '@shared/ipc/contract'
+import { dragEndOf } from '../../ui/internal-drag'
 import { endInternalDrag, startInternalDrag } from '../state/bar-drop'
 import { isBookmarkable } from '../state/bookmark-editor'
 import { linkHtml } from './bar-drop'
@@ -33,7 +34,9 @@ export function PageIconDrag({
         // keeps the title. Built as text: the title is escaped, never parsed here.
         event.dataTransfer.setData('text/html', linkHtml(url, title))
       }}
-      onDragEnd={endInternalDrag}
+      onDragEnd={(event) => {
+        endInternalDrag(dragEndOf(event.dataTransfer))
+      }}
     >
       {children}
     </span>

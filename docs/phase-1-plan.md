@@ -1597,6 +1597,77 @@ never shown, so moving inside them by keyboard is unverified. A tab can be dropp
 on its own window's bar; a bar item dragged into another window's bar arrives as a link
 copy, not a move. The "Move to…" dialog still loads every folder.
 
+### D12 — Bookmark drags between windows
+
+- Bookmark moves across windows and surfaces (D-084): a bar item or a bookmarks page row
+  carries `application/x-dainamo-bookmark-drag` with a token as its data (never in a type
+  name); its renderer registers the token with main (`bookmarks:drag-start`,
+  `bookmarks:drag-end {token, settled}`), and a drop on another window's bar or on a
+  bookmarks page in any window reads the token and sends `bookmarks:drop {source: {kind:
+'registered', token}}`. Main moves the bookmark once; tokens are single use, expire
+  (60 s; at once when dropped in the source itself or cancelled; else 2 s after
+  `dragend`), are scoped to their sender and go with it or its next document. The bar
+  registers only its own items. Surface rules as in D-075. Private windows move profile
+  bookmarks, as D-051 allows. A refused drop on the bar shows a short notice.
+- The bar's tab-drag marker shows only while this window is the topmost one under the
+  pointer (D-086, `tabs:drag-over-own-window-changed` from main's pointer poll).
+- "Move to…" uses the lazy folder tree (D-085): paged, virtualized, keyboard accessible;
+  the folder being moved cannot be chosen or opened.
+
+**Status: done (2026-12-01).** Verified results on macOS arm64:
+
+- `npm run check` passes: 1,899 unit tests in 157 files. New tests cover the token
+  registry (single use, expiry after the start, at once when settled and after the grace
+  otherwise, only the registering sender ends a drag, one drag per sender, no reassigning
+  a live token, a sender loading another document or destroyed dropping its drag,
+  dispose), drop resolution and IPC valid/invalid/forbidden for `bookmarks:drag-start`,
+  `bookmarks:drag-end` and registered drop sources (forged, used, ended, expired and
+  own-renderer-dropped tokens move nothing; the bar registers only direct children of the
+  bar root; the bar's target rule still applies), the per-drag record (token in the data
+  and never in a type name, the nonce independent of it, the settled flag passed to the
+  forget callback), token parsing from drag data, and main telling the source window
+  whether it is in front during a tab drag.
+- `npm run test:e2e` passes: 195 tests. New in `bookmark-cross-window.spec.ts` (3): a
+  bar bookmark dragged from one window onto the other window's bar is moved (count
+  unchanged, marker shown; the token is in the drag data, in no type name); the same drag
+  cannot move anything again; a bar folder moves across windows with its contents; a bar
+  item dropped on a folder of the bookmarks page's tree in the other window moves into
+  it; a page row dropped on the other window's bar moves there; a drag dropped in its own
+  window cannot be replayed in the other one; a forged token moves nothing, adds no link
+  and shows "That could not be moved there." on the bar (through the UI; straight through
+  IPC it is refused); a cancelled drag moves nothing; a bookmarks page that reloads
+  mid-drag takes its token with it. A real Chromium drag on the bar (Playwright mouse),
+  watched by capture listeners, shows the fixed type but no token during every
+  `dragover` (`getData` returns '') and the token on `drop`. With a second window in
+  front covering part of the first window's bar (stubbed pointer, as D7/D9), a tab dragged
+  over the covered part shows no marker, over the uncovered part shows it, and loses it
+  when back under the front window (the test puts the front window back on top of the
+  focus order after the press, which can give the back window the OS focus). Added to the 100,000-node test: "Move to…" opens with
+  41 rows (roots and the way down), the chosen folder focused, Home, type-ahead, Right
+  loading 500 of 1,199 subfolders (under 60 drawn), Enter choosing, Move moving; a folder
+  is disabled as its own target. Updated: the "Move to…" step of
+  `bookmark-folders.spec.ts`, the browser UI's bridge keys.
+- Timings in that profile (built app): opening "Move to…" 119–124 ms (four runs).
+- Mutation checks: not forgetting a taken token fails 3 unit tests and the e2e
+  single-use step; letting any sender end a drag fails 2 unit tests; showing the tab
+  marker without main's "in front" flag fails the overlapping-window e2e step; ignoring
+  `settled` fails 2 unit tests and the e2e own-window replay step; deriving the nonce type
+  from the token (so it shows in a type name) fails the unit test and the real-drag e2e
+  test; not clearing a drag on navigation fails the e2e reload step. Every file was
+  restored from a backup and compared with `cmp`.
+
+Limitations: **Windows and Linux were never run.** A real OS drag between two windows was
+not exercised (Playwright cannot drag between webContents): the drag was started on its
+source with its own `dragstart` handler and the drop events, with that drag's types and
+data, were dispatched on the target. That Chromium keeps the custom type and data in a
+real cross-window drag on macOS is assumed from how Chromium carries custom drag data, not
+observed; the protected-data check ran on a real drag within one window. The race between
+a drop in another window and the source's `dragend` (the 2 s grace) was not exercised
+either. A drag dropped on a web page hands it the token, usable for 2 s (D-084). Without
+the dragged id, another window's bar can show a marker next to the item itself or into the
+folder itself; main ignores or refuses those drops. A tab still drops only on its own
+window's bar.
+
 ## Out of scope for Phase 1 (tracked)
 
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)

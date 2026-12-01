@@ -711,6 +711,11 @@ function start(): void {
           showMarker: (x) => {
             if (!ui.isDestroyed()) router.emit(ui, { kind: 'chrome' }, 'tabs:drag-marker', { x })
           },
+          showOverOwnWindow: (over) => {
+            if (!ui.isDestroyed()) {
+              router.emit(ui, { kind: 'chrome' }, 'tabs:drag-over-own-window-changed', { over })
+            }
+          },
           dragEnded: () => {
             if (!ui.isDestroyed()) router.emit(ui, { kind: 'chrome' }, 'tabs:drag-ended', {})
           },

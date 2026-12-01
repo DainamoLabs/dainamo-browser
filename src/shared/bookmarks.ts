@@ -37,6 +37,15 @@ export const MAX_MENU_ITEMS = 500
 /** How deep native folder menus nest before "Show all in Bookmarks". */
 export const MAX_MENU_DEPTH = 8
 
+/**
+ * A bookmark drag's token (D-084): the random per-drag `DataTransfer` type of a bookmark or
+ * folder dragged from the bookmarks bar or the bookmarks page carries it, and main maps it to
+ * the bookmark while the drag lasts, so a drop in another window or on the other surface moves
+ * the bookmark. A lowercase version 4 UUID (`crypto.randomUUID()`).
+ */
+export const BOOKMARK_DRAG_TOKEN_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
 export type BookmarkKind = 'folder' | 'url'
 
 /** The part of a folder `folderOutline` needs. */

@@ -55,7 +55,19 @@ is a foundational constraint. These invariants apply to every change.
     or a folder on the bar (main refuses deeper targets); the page may only move
     bookmarks. A tab source is a tab id of the **sender's own window**, and main bookmarks
     that tab's committed page, never a URL the UI supplies. `tabs:drag-over-own-window`
-    (browser UI only) answers from main's own pointer reading and window order.
+    (browser UI only) answers from main's own pointer reading and window order, and so
+    does the `tabs:drag-over-own-window-changed` event (D-086).
+  - Bookmark drags between windows and surfaces (D12, D-084): `bookmarks:drag-start
+{id, token}` and `bookmarks:drag-end {token, settled}` serve the browser UI and
+    `dainamo://bookmarks` only. A drop source `{kind: 'registered', token}` moves the
+    bookmark main recorded for that token; the token is a version 4 UUID (zod), unknown
+    tokens are refused, a token is used once, never reassigned while live, dropped with
+    its sender (destroyed, or its main frame loading another document), and expires 60 s
+    after the drag started, at once when its sender reports it settled (dropped in the
+    sender itself, or cancelled), or else 2 s after its sender's `dragend`. The browser UI
+    can register only direct children of the bar root. Only the sender that registered a
+    drag can end it. The surface rules of
+    `bookmarks:drop` apply unchanged.
   - `pages:open-url`: `dainamo://history` and `dainamo://bookmarks` only, and only http(s)
     URLs, re-checked in main.
   - Importing (D8): `import:list-browsers`, `import:start`, `import:state`,
@@ -695,6 +707,16 @@ Page titles, URLs and favicons are untrusted.
   it, and only while the drop carries that drag's random per-drag type; any other drag
   makes the record stale and it is dropped (D-075). The bookmarks page works the same
   way: a drop from a page in another window carrying a bookmark id moves nothing.
+- Bookmark drags from another window or surface (D-084) carry the type
+  `application/x-dainamo-bookmark-drag` with the token as its **data**, never in a type
+  name. A web page can put that type and any data in its own drag but cannot guess a live
+  token (122 random bits), so main moves nothing. A page that a bookmark drag passes over
+  sees the types only: Chromium returns no drag data during `dragover` (an e2e test checks
+  a real drag). Only the document the drag is dropped on reads the token; if that is a web
+  page, the source's `dragend` has a drop effect, so the token lives 2 s longer, and the
+  page would need the user to drop a second drag of its own on the bar in that time to
+  move that one bookmark. A drag dropped in its own renderer or cancelled is forgotten at
+  once. Accepted as low risk; see D-084.
 
 ### Remote debugging
 

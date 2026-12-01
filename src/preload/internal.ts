@@ -1,5 +1,5 @@
 import { contextBridge } from 'electron'
-import type { InternalBridge } from '@shared/bridge/internal-bridge'
+import type { BookmarkPageDropSource, InternalBridge } from '@shared/bridge/internal-bridge'
 import type { HistoryClearRange } from '@shared/history'
 import type { ImportSource } from '@shared/import'
 import type {
@@ -78,8 +78,19 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         invoke('bookmarks:add', { parentId, url, title, ...(index !== undefined && { index }) }),
       move: (id: number, parentId: number, index: number) =>
         invoke('bookmarks:move', { id, parentId, index }),
-      drop: (id: number, parentId: number, slot: number) =>
-        invoke('bookmarks:drop', { source: { kind: 'bookmark', id }, parentId, slot }),
+      drop: (source: BookmarkPageDropSource, parentId: number, slot: number) =>
+        invoke('bookmarks:drop', {
+          // Copied field by field: only the declared shape crosses.
+          source:
+            source.kind === 'registered'
+              ? { kind: 'registered', token: source.token }
+              : { kind: 'bookmark', id: source.id },
+          parentId,
+          slot,
+        }),
+      dragStart: (id: number, token: string) => invoke('bookmarks:drag-start', { id, token }),
+      dragEnd: (token: string, settled: boolean) =>
+        invoke('bookmarks:drag-end', { token, settled }),
       listSubfolders: (parentId?: number, after?: number) =>
         invoke('bookmarks:list-subfolders', {
           ...(parentId !== undefined && { parentId }),

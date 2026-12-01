@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron'
+import { webContents, type WebContents } from 'electron'
 import type { Surface } from '@shared/ipc/surface'
 import { registerBookmarkHandlers, type TabPageLookup } from '../ipc/handlers/bookmarks'
 import type { IpcRouter } from '../ipc/router'
@@ -9,6 +9,7 @@ import type { SettingsService } from '../services/settings'
 import type { TabManager } from '../tabs/tab-manager'
 import { chooseBookmarkExportPath } from '../windows/file-dialogs'
 import { createBookmarkBar, type BookmarkBar } from './bookmark-bar'
+import { createBookmarkDragRegistry } from './bookmark-drags'
 import { createBookmarkTransfer } from './bookmark-transfer'
 
 export interface BookmarkFeatureDeps {
@@ -53,6 +54,35 @@ export function setupBookmarkFeatures(deps: BookmarkFeatureDeps): {
     log,
   })
   const tabPage: TabPageLookup = (uiId, tabId) => deps.tabManagers.get(uiId)?.pageOf(tabId)
-  registerBookmarkHandlers(deps.router, { bookmarks, tabPage, transfer, bar })
-  return { bar, dispose: bar.install() }
+  // Bookmark drags between windows and surfaces (D-084); a renderer's drag goes with it.
+  const drags = createBookmarkDragRegistry({
+    watchSender: (senderId, events) => {
+      const contents = webContents.fromId(senderId)
+      if (contents === undefined || contents.isDestroyed()) return undefined
+      const navigated = (
+        details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+      ) => {
+        if (details.isMainFrame && !details.isSameDocument) events.navigated()
+      }
+      const destroyed = () => {
+        events.destroyed()
+      }
+      contents.on('did-start-navigation', navigated)
+      contents.once('destroyed', destroyed)
+      return () => {
+        if (contents.isDestroyed()) return
+        contents.off('did-start-navigation', navigated)
+        contents.off('destroyed', destroyed)
+      }
+    },
+  })
+  registerBookmarkHandlers(deps.router, { bookmarks, tabPage, transfer, bar, drags })
+  const uninstallBar = bar.install()
+  return {
+    bar,
+    dispose: () => {
+      uninstallBar()
+      drags.dispose()
+    },
+  }
 }

@@ -322,9 +322,27 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
     with the WAI-ARIA keyboard pattern (D-077).
   - Every drag on the page goes through `bookmarks:drop` with a bookmark source, the same
     intent as the bar (D-075); what is dragged is the page's own record of the drag
-    (`ui/internal-drag.ts`). "Move to…" still uses `bookmarks:move` and reads every folder
-    when it opens. In the contents list, folder rows (one line) are shorter than bookmark
+    (`ui/internal-drag.ts`), or, for a drag from the bar or another bookmarks page, a
+    registered token (D-084, below). "Move to…" uses `bookmarks:move` and shows the same
+    lazy tree in a box (`FolderTree` variant `picker` over `use-folder-branches.ts`,
+    shared with the page): the roots and the way down to the current folder load when it
+    opens, other branches when expanded; the folder being moved cannot be chosen or
+    opened (D-085). In the contents list, folder rows (one line) are shorter than bookmark
     rows (title and URL).
+  - Bookmark drags across windows and surfaces (D12, D-084,
+    `src/main/bookmarks/bookmark-drags.ts`): a bar item or a page row carries the type
+    `application/x-dainamo-bookmark-drag` with a token as its data (a `crypto.randomUUID()`
+    made in the renderer, since `dragstart` must set its data synchronously; never in a
+    type name, which pages under the drag can read); the renderer registers it
+    (`bookmarks:drag-start {id, token}`) and reports the end
+    (`bookmarks:drag-end {token, settled}`). Another renderer accepts the type during
+    `dragover` and, with no drag of its own, reads the token on `drop` and drops
+    `{kind: 'registered', token}`; main takes the token (once) and moves the bookmark.
+    One drag per sender; tokens expire 60 s after the start, at once when settled
+    (dropped in the source itself, or cancelled), else 2 s after `dragend` (a drop in
+    another window and the source's `dragend` come from two renderers and can reach main
+    in either order), and go with their sender's webContents or its next document. A
+    refused drop on the bar shows a short notice there.
 - **Bookmarks bar (D5, D-054)** (`src/main/bookmarks/bookmark-bar.ts`):
   - Shown by the `bookmarksBar.visible` setting (default off; Cmd/Ctrl+Shift+B), in every
     window, private ones included: their bar opens items in the private session, and its
@@ -347,8 +365,11 @@ A native `WebContentsView` always paints above the browser UI's DOM. So:
     `ui/internal-drag.ts`), never from `DataTransfer` data; a random per-drag type only
     tells that record's drag from any other, so a stale record is dropped. A tab drag (D7,
     pointer-driven) asks the bar for its target through a registered hit test, so one
-    marker serves both kinds of drag; on release, main confirms the window under the
-    pointer is this one (`tabs:drag-over-own-window`).
+    marker serves both kinds of drag. While the tab is detached, main's pointer poll tells
+    the source window whether it is the topmost window under the pointer
+    (`tabs:drag-over-own-window-changed`, on changes only); the bar shows the tab's marker
+    only then (D-086). On release, main confirms it again (`tabs:drag-over-own-window`).
+    Bar items dropped on another window's bar move there (D-084).
   - Keyboard (D-077): the bar is a toolbar with one tab stop (roving `tabindex`;
     Left/Right/Home/End, Down or Enter opens a folder's menu, Shift+F10 or the
     context-menu key the item menu). The tab stop is kept by item id. The
