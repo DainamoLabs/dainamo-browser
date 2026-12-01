@@ -25,6 +25,7 @@ calls, agents, semantic memory) unless asked. Leave clean interfaces for them in
 | [docs/decisions.md](docs/decisions.md)       | before reversing a design choice. Add a new entry when you make one.                                         |
 | [docs/phase-1-plan.md](docs/phase-1-plan.md) | to see milestone scope and status                                                                            |
 | [docs/development.md](docs/development.md)   | to set up a machine, run tests, build installers or debug a failing setup                                    |
+| [MISSING_FEATURES.md](MISSING_FEATURES.md)   | to see what still stands between Dainamo and a daily-driver browser, before planning new work                |
 
 ## Stack
 
