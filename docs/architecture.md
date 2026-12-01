@@ -448,10 +448,16 @@ value}`, whose key must be one of `PAGE_SETTABLE_SETTING_KEYS` and whose value m
 
 ### Sessions and storage partitioning
 
-| Session            | Used by    | `dainamo://` serves                    | Notes                                     |
-| ------------------ | ---------- | -------------------------------------- | ----------------------------------------- |
-| default            | browser UI | only `ui` (the browser UI document)    | holds no website data; denies permissions |
-| `persist:browsing` | all tabs   | only internal page hosts (`newtab`, …) | cookies, cache, permission handlers       |
+| Session               | Used by      | `dainamo://` serves                    | Notes                                          |
+| --------------------- | ------------ | -------------------------------------- | ---------------------------------------------- |
+| default               | browser UI   | only `ui` (the browser UI document)    | holds no website data; denies permissions      |
+| `persist:browsing`    | regular tabs | only internal page hosts (`newtab`, …) | cookies, cache, permission handlers            |
+| `dainamo-private-<n>` | private tabs | only `newtab` and `downloads` (D-050)  | in memory; rotated per private session (D-049) |
+
+Both browsing sessions are set up by one function, `setupBrowsingSession()`
+(`src/main/app/browsing-session-setup.ts`): permission handlers, user agent, spell check,
+the page protocol, the internal request gate and `will-download`. A source-scanning test
+(`src/main/app/browsing-session-guard.test.ts`) keeps every session handler there.
 
 The scheme is registered separately on each session (`src/main/protocols`), so a tab cannot
 even load the browser UI document, and the browser UI's session serves no internal pages.
@@ -808,6 +814,35 @@ history; when the viewer's PDF frame has the tab's own URL it tells the tab's
 `DownloadBudget` (`pdfViewerShows`), which then allows downloads of that URL up to 5 a
 minute (viewer clicks never reach `input-event`). Downloads from the viewer go through the
 normal `will-download` pipeline.
+
+### Windows, private browsing and links from other apps (D4)
+
+- **Windows** (D-048). `openWindow(content?, kind)` in `index.ts` creates a `BrowserWindow`
+  with its own `TabManager`. `WindowOrder` (`src/main/windows/window-order.ts`) tracks
+  focus recency; commands go to the sending window, then the focused one, then the most
+  recent one (`browser-commands.ts`, `targetOf`). Moving a tab: `TabManager.release(id)`
+  detaches the live view (or the saved entries of an unloaded tab) and the new window's
+  manager `adoptMoved` it; `Tab.setHooks` points the tab at its new manager.
+- **Private windows** (D-049 to D-051). `createPrivateBrowsing()`
+  (`src/main/private/private-browsing.ts`) opens a private session on the first private
+  window (`open(windowKey)`) and ends it on the last (`close`): it disposes the session's
+  download manager and session setup, clears the partition and moves to the next
+  partition number. A private window's `TabManager` has `isPrivate`, the private
+  partition, no history service, the session's own store-less favicon loader, loggers
+  wrapped in `privateLogger()`, no "Add to Dictionary", a separate closed-tab
+  stack and `openElsewhere`, which sends internal pages other than `newtab`/`downloads` to
+  the most recent regular window. The window state carries `isPrivate` to the browser UI
+  (badge, `data-window="private"` surfaces) and `pages:get-window-kind` tells the new-tab
+  and downloads pages. Download IPC channels resolve the sender's session's manager
+  (`downloadsFor(senderId)`).
+- **Incoming URLs** (D-052). `src/main/app/incoming-urls.ts` checks and queues URLs from
+  `open-url` (registered before `ready`), argv at startup and `second-instance`; once the
+  startup windows exist the queue drains into `openInRegularWindow(urls)`. `open-file` is
+  refused; `second-instance` is listened to from `start()`, before `ready`.
+  `src/main/app/default-browser.ts` reads and sets the default protocol client for http
+  and https (packaged builds only): read each time on macOS, cached on Linux (Electron
+  runs xdg tools synchronously), and on Windows replaced by opening
+  `ms-settings:defaultapps` with the status unknown.
 
 ### Window chrome
 

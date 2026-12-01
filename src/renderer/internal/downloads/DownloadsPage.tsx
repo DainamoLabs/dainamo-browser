@@ -7,6 +7,7 @@ import { cx } from '../../ui/cx'
 import { bridge } from '../bridge'
 import { PageLayout } from '../layout/PageLayout'
 import { useVisibilityRefresh } from '../use-visibility-refresh'
+import { useIsPrivateWindow } from '../use-window-kind'
 import { applyDownloadEvent, progressOf, sourceLabel, statusText } from './download-text'
 
 type Listing =
@@ -31,6 +32,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
 export function DownloadsPage() {
   const [listing, setListing] = useState<Listing>({ status: 'loading' })
   const [notice, setNotice] = useState<string | null>(null)
+  const isPrivate = useIsPrivateWindow() === true
 
   const reload = useCallback(() => {
     if (bridge === undefined) return
@@ -98,6 +100,12 @@ export function DownloadsPage() {
         )
       }
     >
+      {isPrivate && (
+        <p data-testid="downloads-private" className="pb-2 text-[13px] text-text-muted">
+          Downloads from private windows. This list is forgotten when you close your last private
+          window; the files stay where they were saved.
+        </p>
+      )}
       {notice !== null && (
         <p
           role="status"

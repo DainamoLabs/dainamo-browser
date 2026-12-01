@@ -10,6 +10,8 @@ export type TabNumber = (typeof TAB_NUMBERS)[number]
 
 export type CommandId =
   | 'new-tab'
+  | 'new-window'
+  | 'new-private-window'
   | 'close-tab'
   | 'reopen-closed-tab'
   | 'focus-address-bar'
@@ -105,6 +107,8 @@ export function commandDefinitions(platform: Platform): readonly CommandDefiniti
   const mac = platform === 'darwin'
   return [
     define('new-tab', 'New Tab', [primary('t')]),
+    define('new-window', 'New Window', [primary('n')]),
+    define('new-private-window', 'New Private Window', [primary('n', { shift: true })]),
     define('close-tab', 'Close Tab', [primary('w')]),
     define('reopen-closed-tab', 'Reopen Closed Tab', [primary('t', { shift: true })]),
     define('focus-address-bar', mac ? 'Open Location…' : 'Open Location', [

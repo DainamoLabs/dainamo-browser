@@ -22,9 +22,11 @@ export function quarantineValue(agent: string, now: number, uuid: string): strin
 /**
  * The Windows Mark-of-the-Web (`<file>:Zone.Identifier`): Internet zone (3) and the source
  * URL without credentials. URLs that are not http(s), or too long, are recorded as
- * `about:internet`, which SmartScreen treats the same way.
+ * `about:internet`, which SmartScreen treats the same way. Without a URL (a private
+ * window's download, D-051) only the zone is written: SmartScreen still checks the file.
  */
-export function zoneIdentifier(url: string): string {
+export function zoneIdentifier(url: string | null): string {
+  if (url === null) return '[ZoneTransfer]\r\nZoneId=3\r\n'
   const stored = downloadUrlOf(url)
   const host = /^https?:\/\//i.test(stored) && !/[\r\n]/.test(stored) ? stored : 'about:internet'
   return `[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=${host}\r\n`
@@ -34,6 +36,11 @@ export interface MarkDownloadedOptions {
   readonly platform: NodeJS.Platform
   /** The app name recorded as the quarantine agent. */
   readonly agent: string
+  /**
+   * Whether the mark names the source URL (Windows `HostUrl`); false for private windows,
+   * whose downloads must not say where they came from (D-051). Default true.
+   */
+  readonly recordSource?: boolean
   readonly now?: () => number
   /** Runs a program without a shell (tests pass a fake). */
   readonly run?: (file: string, args: readonly string[]) => Promise<unknown>
@@ -65,7 +72,10 @@ export function createDownloadMarker(options: MarkDownloadedOptions) {
         ])
         return
       case 'win32':
-        await write(`${path}:Zone.Identifier`, zoneIdentifier(url))
+        await write(
+          `${path}:Zone.Identifier`,
+          zoneIdentifier(options.recordSource === false ? null : url),
+        )
         return
       default:
         return

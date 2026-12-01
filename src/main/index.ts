@@ -3,33 +3,45 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  screen,
   session,
   shell,
   webContents,
-  type DownloadItem,
   type Event as ElectronEvent,
-  type WebContents,
+  type Rectangle,
 } from 'electron'
 import { mkdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { internalUrl } from '@shared/internal-url'
+import { extname, join } from 'node:path'
+import { internalUrl, opensInPrivateWindow, parseInternalUrl } from '@shared/internal-url'
 import { APP_ID } from '@shared/project'
 import { resolveSearchEngine } from '@shared/settings/schema'
 import { parsePlatform } from '@shared/platform'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
-import { createBrowserCommands, type WindowContent } from './commands/browser-commands'
+import {
+  createBrowserCommands,
+  type WindowContent,
+  type WindowKind,
+} from './commands/browser-commands'
 import { createCommandRegistry } from './commands/command-registry'
 import { installApplicationMenu } from './commands/menu'
 import { installShutdownSequence, onShutdown } from './app/lifecycle'
 import { buildPaths, devServerOrigin, separateDevelopmentProfile } from './app/paths'
+import { setupBrowsingSession } from './app/browsing-session-setup'
+import { createDefaultBrowser, WINDOWS_DEFAULT_APPS_URL } from './app/default-browser'
+import { createIncomingUrlQueue, urlsFromArgv } from './app/incoming-urls'
 import { browsingSession } from './app/sessions'
 import { registerAppHandlers } from './ipc/handlers/app'
 import { registerAuthHandlers } from './ipc/handlers/auth'
-import { createDownloadManager, discardInterruptedDownloads } from './downloads/download-manager'
+import {
+  createDownloadManager,
+  discardInterruptedDownloads,
+  type DownloadManager,
+} from './downloads/download-manager'
 import { createDownloadMarker } from './downloads/mark-downloaded'
 import { installDownloadEvents } from './ipc/download-events'
 import { registerBookmarkHandlers } from './ipc/handlers/bookmarks'
+import { registerDefaultBrowserHandlers } from './ipc/handlers/default-browser'
 import { registerDownloadHandlers } from './ipc/handlers/downloads'
 import { registerHistoryHandlers } from './ipc/handlers/history'
 import { registerNewTabHandlers } from './ipc/handlers/new-tab'
@@ -45,21 +57,22 @@ import { registerWindowHandlers } from './ipc/handlers/window'
 import { createIpcRouter } from './ipc/router'
 import { installSettingsEvents } from './ipc/settings-events'
 import { createSurfaceResolver } from './ipc/surface-resolver'
-import { createLogger, flushLogs, initFileLogging } from './logging'
-import { installInternalRequestGate } from './protocols/internal-request-gate'
+import { createLogger, flushLogs, initFileLogging, privateLogger, type Logger } from './logging'
 import { registerInternalScheme, serveInternalProtocol } from './protocols/internal-protocol'
 import { BROWSER_UI_URL } from './protocols/internal-routes'
 import { installHttpAuth } from './navigation/http-auth'
-import { applyUserAgent } from './navigation/user-agent'
+import { browserUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
 import { enforceSandbox } from './security/sandbox-guard'
 import { configureSpellcheck } from './security/spellcheck'
-import { installWebPermissions } from './permissions/permission-handlers'
 import { denyAllPermissions } from './security/permissions'
+import { createPrivateBrowsing } from './private/private-browsing'
 import { createBrowsingDataCleaner } from './services/browsing-data'
 import { createSessionService } from './services/session'
 import { createWallpaperStore } from './services/wallpaper'
 import { DatabaseTooNewError } from './storage/migrate'
+import type { DownloadRepository } from './storage/download-repository'
+import { createMemoryDownloadRepository } from './storage/memory-download-repository'
 import { openProfileStorage, type ProfileStorage } from './storage/profile'
 import { createSuggestionProvider } from './suggestions/suggestion-provider'
 import type { SuggestionSession } from './suggestions/suggestion-session'
@@ -67,7 +80,8 @@ import { createClosedTabStack } from './tabs/closed-tabs'
 import { createFaviconLoader } from './tabs/favicon-loader'
 import { tabForContents, tabManagerForContents, type TabManager } from './tabs/tab-manager'
 import { chooseDirectory, chooseImageFile, chooseSavePath } from './windows/file-dialogs'
-import { createMainWindow } from './windows/main-window'
+import { createMainWindow, type MainWindowDeps } from './windows/main-window'
+import { createWindowOrder } from './windows/window-order'
 
 const log = createLogger('app')
 
@@ -119,6 +133,41 @@ function start(): void {
     if (process.platform !== 'darwin') app.quit()
   })
 
+  // Links from other apps (D-052). macOS sends `open-url`, also before `ready` when a link
+  // launched the app; Windows and Linux put the link in the command line (here, or in a
+  // second instance's). They wait in the queue until a window can show them.
+  const incoming = createIncomingUrlQueue(createLogger('incoming-urls'))
+  const onOpenUrl = (event: ElectronEvent, url: string) => {
+    event.preventDefault()
+    incoming.push([url])
+  }
+  app.on('open-url', onOpenUrl)
+  // Dainamo is listed for HTML documents on macOS (so the system lists it as a browser), but
+  // tabs never load file: URLs: opening a local file is refused (D-052).
+  const onOpenFile = (event: ElectronEvent, path: string) => {
+    event.preventDefault()
+    log.info('refused to open a local file: local files cannot be opened in a tab', {
+      extension: extname(path).toLowerCase().slice(0, 16),
+    })
+  }
+  app.on('open-file', onOpenFile)
+  // A link clicked in another app on Windows and Linux arrives in a second launch's command
+  // line. Listened to from the start, so a link sent while this instance is still starting
+  // waits in the queue like the others.
+  let bringBrowserToFront: (() => void) | null = null
+  const onSecondInstance = (_event: ElectronEvent, argv: string[]) => {
+    if (incoming.push(urlsFromArgv(argv)) > 0) return
+    // Before the first windows exist, startup is about to show one anyway.
+    bringBrowserToFront?.()
+  }
+  app.on('second-instance', onSecondInstance)
+  onShutdown('incoming-urls', () => {
+    app.off('open-url', onOpenUrl)
+    app.off('open-file', onOpenFile)
+    app.off('second-instance', onSecondInstance)
+  })
+  incoming.push(urlsFromArgv(process.argv))
+
   app
     .whenReady()
     .then(async () => {
@@ -134,16 +183,8 @@ function start(): void {
 
       const securityLog = createLogger('security')
       denyAllPermissions(session.defaultSession, securityLog)
-      // Site permissions are asked in the tab and remembered per origin (D-032).
-      onShutdown(
-        'permissions',
-        installWebPermissions(browsingSession(), {
-          decisions: storage.sitePermissions,
-          tabOf: tabForContents,
-          log: createLogger('permissions'),
-        }),
-      )
-      applyUserAgent(browsingSession())
+      const userAgent = browserUserAgent()
+      app.userAgentFallback = userAgent
 
       const wallpaper = createWallpaperStore({
         directory: join(app.getPath('userData'), 'profile', 'wallpaper'),
@@ -160,19 +201,26 @@ function start(): void {
         'protocol:ui',
         serveInternalProtocol(session.defaultSession, 'ui', protocolOptions),
       )
-      onShutdown(
-        'protocol:pages',
-        serveInternalProtocol(browsingSession(), 'pages', protocolOptions),
-      )
-      onShutdown('protocol:gate', installInternalRequestGate(browsingSession(), securityLog))
 
       const browserUiOrigin = devOrigin ?? originOf(BROWSER_UI_URL)
       if (browserUiOrigin === null) throw new Error('browser UI origin could not be determined')
       const resolveSurface = createSurfaceResolver({ roleOf: registry.roleOf, browserUiOrigin })
       const router = createIpcRouter({ ipcMain, resolveSurface, log: createLogger('ipc') })
       registerAppHandlers(router)
-      registerWindowHandlers(router)
       const tabManagers = new Map<number, TabManager>()
+      /** Whether `contentsId` is a private window's browser UI or one of its tabs (D-049). */
+      const isPrivateContents = (contentsId: number) =>
+        (tabManagers.get(contentsId) ?? tabManagerForContents(contentsId))?.isPrivate === true
+      registerWindowHandlers(router, (uiId) => tabManagers.get(uiId)?.isPrivate === true)
+      registerDefaultBrowserHandlers(
+        router,
+        createDefaultBrowser({
+          app,
+          platform: parsePlatform(process.platform),
+          openSystemSettings: () => shell.openExternal(WINDOWS_DEFAULT_APPS_URL),
+          log: createLogger('default-browser'),
+        }),
+      )
       /** Each window's tab strip menu, by browser UI webContents id. */
       const tabMenus = new Map<number, (tabId: number) => void>()
       /** The browser UI webContents id of the window holding the tab `contentsId` (dialogs). */
@@ -197,8 +245,11 @@ function start(): void {
       const sessions = createSessionService({
         repository: storage.session,
         settings: storage.settings,
+        // Private windows are never saved or restored (D-051).
         collect: () =>
-          [...tabManagers.values()].flatMap((manager) => manager.sessionWindow() ?? []),
+          [...tabManagers.values()].flatMap((manager) =>
+            manager.isPrivate ? [] : (manager.sessionWindow() ?? []),
+          ),
         log: createLogger('session'),
       })
       // Saved before windows start closing; quitting then tears them down without saving.
@@ -228,6 +279,12 @@ function start(): void {
         bookmarks: storage.bookmarks,
         engine: searchEngine,
       })
+      // Private windows suggest bookmarks and their own tabs, never history (D-051).
+      const privateSuggestionProvider = createSuggestionProvider({
+        history: { suggestionCandidates: () => Promise.resolve([]) },
+        bookmarks: storage.bookmarks,
+        engine: searchEngine,
+      })
       registerSuggestionHandlers(router, {
         byBrowserUi: (id) => suggestionSessions.get(id),
         byOverlay: (id) =>
@@ -240,6 +297,7 @@ function start(): void {
         router,
         (contentsId, url, disposition) =>
           tabManagerForContents(contentsId)?.openFromTab(contentsId, url, disposition) ?? false,
+        (contentsId) => tabManagerForContents(contentsId)?.isPrivate === true,
       )
       registerShortcutHandlers(router, storage.shortcuts)
       registerPermissionHandlers(router, {
@@ -288,41 +346,115 @@ function start(): void {
       const downloadsLog = createLogger('downloads')
       // Downloads cut off by a crash left partial files next to their final names.
       await discardInterruptedDownloads(storage.interruptedDownloads, downloadsLog)
-      const downloads = createDownloadManager({
-        repository: storage.downloads,
-        directory: () => storage.settings.get('downloads.directory') ?? app.getPath('downloads'),
-        askWhereToSave: () => storage.settings.get('downloads.askWhereToSave'),
-        pendingDirectory: pendingDownloads,
-        chooseSavePath: async (contentsId, defaultPath) => {
-          const uiId = contentsId === undefined ? undefined : windowUiOf(contentsId)
-          return uiId === undefined ? undefined : chooseSavePath(uiId, defaultPath)
-        },
-        windowOf: (contentsId) => (contentsId === undefined ? undefined : windowUiOf(contentsId)),
-        // Only tabs download, within their budget (D-028).
-        allowDownload: (contentsId, url) =>
-          contentsId !== undefined &&
-          (tabForContents(contentsId)?.downloadBudget.take(url) ?? false),
-        markDownloaded: createDownloadMarker({ platform: process.platform, agent: app.getName() }),
-        showItemInFolder: (path) => {
-          shell.showItemInFolder(path)
-        },
-        log: downloadsLog,
-      })
-      const onWillDownload = (
-        event: ElectronEvent,
-        item: DownloadItem,
-        contents: WebContents | undefined,
-      ) => {
-        // Refused downloads are cancelled before Chromium writes anything.
-        if (!downloads.handle(item, contents?.id)) event.preventDefault()
+      const makeDownloadManager = (
+        repository: DownloadRepository,
+        log: Logger,
+        kind: 'regular' | 'private' = 'regular',
+      ) =>
+        createDownloadManager({
+          repository,
+          directory: () => storage.settings.get('downloads.directory') ?? app.getPath('downloads'),
+          askWhereToSave: () => storage.settings.get('downloads.askWhereToSave'),
+          pendingDirectory: pendingDownloads,
+          chooseSavePath: async (contentsId, defaultPath) => {
+            const uiId = contentsId === undefined ? undefined : windowUiOf(contentsId)
+            return uiId === undefined ? undefined : chooseSavePath(uiId, defaultPath)
+          },
+          windowOf: (contentsId) => (contentsId === undefined ? undefined : windowUiOf(contentsId)),
+          // Only tabs download, within their budget (D-028).
+          allowDownload: (contentsId, url) =>
+            contentsId !== undefined &&
+            (tabForContents(contentsId)?.downloadBudget.take(url) ?? false),
+          markDownloaded: createDownloadMarker({
+            platform: process.platform,
+            agent: app.getName(),
+            // A private download's mark never names the site it came from (D-051).
+            recordSource: kind === 'regular',
+          }),
+          showItemInFolder: (path) => {
+            shell.showItemInFolder(path)
+          },
+          log,
+        })
+      const downloads = makeDownloadManager(storage.downloads, downloadsLog)
+      onShutdown('downloads', () => downloads.dispose())
+
+      // The tabs' sessions (docs/architecture.md, "Sessions and storage partitioning"): the
+      // regular one and each private one get the same protections from one function (D-049).
+      const permissionsLog = createLogger('permissions')
+      const sessionSetup = {
+        userAgent,
+        platform: process.platform,
+        protocol: protocolOptions,
       }
-      browsingSession().on('will-download', onWillDownload)
-      onShutdown('downloads', () => {
-        browsingSession().off('will-download', onWillDownload)
-        return downloads.dispose()
+      // Site permissions are asked in the tab and remembered per origin (D-032).
+      onShutdown(
+        'browsing-session',
+        setupBrowsingSession(browsingSession(), {
+          ...sessionSetup,
+          kind: 'regular',
+          permissions: {
+            decisions: storage.sitePermissions,
+            tabOf: tabForContents,
+            log: permissionsLog,
+          },
+          downloads,
+          log: securityLog,
+        }),
+      )
+      const privateBrowsing = createPrivateBrowsing({
+        sessionOf: (partition) => session.fromPartition(partition),
+        setup: (partition, parts) =>
+          setupBrowsingSession(session.fromPartition(partition), {
+            ...sessionSetup,
+            kind: 'private',
+            permissions: {
+              decisions: parts.permissions,
+              tabOf: tabForContents,
+              log: privateLogger(permissionsLog),
+            },
+            downloads: parts.downloads,
+            log: privateLogger(securityLog),
+          }),
+        // Icons of a private session are kept by its own loader, never the profile's store.
+        createFavicons: () =>
+          createFaviconLoader({ log: privateLogger(createLogger('favicons')), store: null }),
+        createDownloads: (): DownloadManager => {
+          const manager = makeDownloadManager(
+            createMemoryDownloadRepository(),
+            privateLogger(downloadsLog),
+            'private',
+          )
+          const stopEvents = installDownloadEvents({
+            downloads: manager,
+            router,
+            allContents: () => webContents.getAllWebContents(),
+            resolveSurface,
+            includes: isPrivateContents,
+            log: downloadsLog,
+          })
+          return {
+            ...manager,
+            dispose: async () => {
+              try {
+                await manager.dispose()
+              } finally {
+                stopEvents()
+              }
+            },
+          }
+        },
+        log: createLogger('private'),
       })
+      onShutdown('private', () => privateBrowsing.dispose())
+
       registerDownloadHandlers(router, {
-        downloads,
+        downloadsFor: (senderId) => {
+          if (!isPrivateContents(senderId)) return downloads
+          const current = privateBrowsing.current
+          if (current === null) throw new Error('no private browsing session')
+          return current.downloads
+        },
         showPage: (uiId) => {
           const manager = tabManagers.get(uiId)
           if (manager === undefined || manager.activateInternalPage('downloads')) return
@@ -336,12 +468,14 @@ function start(): void {
           router,
           allContents: () => webContents.getAllWebContents(),
           resolveSurface,
+          includes: (contentsId) => !isPrivateContents(contentsId),
           log: createLogger('downloads'),
         }),
       )
 
       // Browser commands: the menu and every webContents' keyboard dispatcher (D-030).
       const commandsLog = createLogger('commands')
+      const windowOrder = createWindowOrder()
       const commands = createCommandRegistry({
         platform: parsePlatform(process.platform),
         log: commandsLog,
@@ -350,8 +484,10 @@ function start(): void {
           tabManagers,
           log: commandsLog,
           closedTabs,
-          openWindow: (content) => {
-            openWindow(content)
+          privateClosedTabs: () => privateBrowsing.current?.closedTabs,
+          windowOrder,
+          openWindow: (content, kind) => {
+            openWindow(content, kind)
           },
           toggleAiSidebar: () => {
             const open = !storage.settings.get('aiSidebar.open')
@@ -370,57 +506,148 @@ function start(): void {
         router.dispose()
       })
 
-      const openWindow = (content?: WindowContent) => {
-        sessions.resume()
-        return createMainWindow({
+      /** A regular window's browser UI manager, by BrowserWindow id. */
+      const regularManagerOf = (windowId: number) => {
+        const win = BrowserWindow.fromId(windowId)
+        if (win === null || win.isDestroyed()) return undefined
+        const manager = tabManagers.get(win.webContents.id)
+        return manager?.isPrivate === false ? { win, manager } : undefined
+      }
+      /** The most recently focused regular window, if one is open. */
+      const recentRegularWindow = () => {
+        const id = windowOrder.mostRecent((candidate) => regularManagerOf(candidate) !== undefined)
+        return id === undefined ? undefined : regularManagerOf(id)
+      }
+      const bringToFront = (win: Pick<BrowserWindow, 'isMinimized' | 'restore' | 'focus'>) => {
+        if (win.isMinimized()) win.restore()
+        win.focus()
+      }
+      /**
+       * Opens `urls` as foreground tabs of the most recent regular window (never a private
+       * one), opening a window if there is none, and brings it to the front.
+       */
+      /**
+       * Settings (from a private window, D-050) switches to the regular window's settings tab
+       * if it has one, as Show Settings does there.
+       */
+      const showsExisting = (manager: TabManager, url: string): boolean => {
+        const host = parseInternalUrl(url)
+        return (
+          host === 'settings' && url === internalUrl(host) && manager.activateInternalPage(host)
+        )
+      }
+      const openInRegularWindow = (urls: readonly string[]) => {
+        let target = recentRegularWindow()
+        for (const url of urls) {
+          if (target === undefined) {
+            const win = openWindow({ url })
+            const manager = tabManagers.get(win.webContents.id)
+            target = manager === undefined ? undefined : { win, manager }
+          } else if (!showsExisting(target.manager, url)) {
+            target.manager.create({ url })
+          }
+        }
+        if (target !== undefined) bringToFront(target.win)
+      }
+
+      const windowsLog = createLogger('window')
+      const openWindow = (content?: WindowContent, kind: WindowKind = 'regular'): BrowserWindow => {
+        const common = {
           registry,
           router,
-          log: createLogger('window'),
           devServerOrigin: devOrigin,
-          favicons,
           searchEngine,
           tabManagers,
           commands,
-          history: storage.history,
           bookmarks: storage.bookmarks,
           askWhereToSave: () => storage.settings.get('downloads.askWhereToSave'),
           tabMenus,
-          canReopenClosedTab: () => closedTabs.size > 0,
-          suggestionProvider,
-          deleteHistoryUrl: (url) => history.deleteUrl(url),
           suggestionSessions,
           ...(content !== undefined && { content }),
+          ...cascadeFrom(windowOrder.mostRecent()),
+          openWindowWith: (moved: WindowContent) => {
+            openWindow(moved, kind)
+          },
+          onFocused: (windowId: number) => {
+            windowOrder.touch(windowId)
+          },
+        } satisfies Partial<MainWindowDeps>
+        if (kind === 'private') {
+          const key = nextPrivateWindowKey++
+          const privateSession = privateBrowsing.open(key)
+          // Nothing of a private window reaches the profile: no history recorder, a favicon
+          // loader that stores nothing, no session saving, its own closed-tab stack (D-051).
+          return createMainWindow({
+            ...common,
+            kind: 'private',
+            partition: privateSession.partition,
+            log: privateLogger(windowsLog),
+            favicons: privateSession.favicons,
+            suggestionProvider: privateSuggestionProvider,
+            deleteHistoryUrl: () => Promise.resolve(false),
+            canReopenClosedTab: () => privateSession.closedTabs.size > 0,
+            onTabClosed: (closed) => {
+              privateSession.closedTabs.push(closed)
+            },
+            // Settings, history and bookmarks open in a regular window (D-050).
+            openElsewhere: (url) => {
+              if (opensInPrivateWindow(url)) return false
+              openInRegularWindow([url])
+              return true
+            },
+            onClosed: (windowId) => {
+              windowOrder.remove(windowId)
+              void privateBrowsing.close(key)
+            },
+          })
+        }
+        sessions.resume()
+        return createMainWindow({
+          ...common,
+          log: windowsLog,
+          favicons,
+          history: storage.history,
+          suggestionProvider,
+          deleteHistoryUrl: (url) => history.deleteUrl(url),
+          canReopenClosedTab: () => closedTabs.size > 0,
           onTabsChanged: () => {
             sessions.schedule()
           },
           onClosing: (isLast) => {
-            // The last window's tabs are the session to restore (quitting on Windows and
-            // Linux, or before Cmd+Q on macOS); its teardown must not save over them.
+            // The last regular window's tabs are the session to restore (quitting on Windows
+            // and Linux, or before Cmd+Q on macOS); its teardown must not save over them.
             if (isLast) void sessions.freeze()
           },
           onTabClosed: (closed) => {
             closedTabs.push(closed)
           },
+          onClosed: (windowId) => {
+            windowOrder.remove(windowId)
+          },
         })
       }
+      let nextPrivateWindowKey = 1
 
-      app.on('second-instance', () => {
-        const [win] = BrowserWindow.getAllWindows()
-        if (win === undefined) {
+      // A second launch without a link brings the browser to the front.
+      bringBrowserToFront = () => {
+        const recent = windowOrder.mostRecent()
+        const win = recent === undefined ? null : BrowserWindow.fromId(recent)
+        if (win === null || win.isDestroyed()) {
           openWindow()
           return
         }
-        if (win.isMinimized()) win.restore()
-        win.focus()
-      })
+        bringToFront(win)
+      }
       app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) openWindow()
       })
 
       const restored = await sessions.restorable()
-      if (restored.length === 0) openWindow()
       for (const saved of restored) openWindow({ session: saved })
       if (restored.length > 0) log.info('restored the session', { windows: restored.length })
+      // Links that launched the app open now (in a window of their own if none was restored).
+      incoming.start(openInRegularWindow)
+      if (BrowserWindow.getAllWindows().length === 0) openWindow()
     })
     .catch((error: unknown) => {
       log.error('startup failed', error)
@@ -456,4 +683,28 @@ async function openStorageOrExplain(): Promise<ProfileStorage | null> {
     app.exit(1)
     return null
   }
+}
+
+/** How far a new window is offset from the window it opens over. */
+const CASCADE_OFFSET = 24
+
+/**
+ * Bounds for a new window: the most recent window's size, offset down and right, so the
+ * new one does not hide it exactly. Nothing (the default size, centred) if that window is
+ * maximized or full screen, or the result would leave its screen's work area.
+ */
+function cascadeFrom(windowId: number | undefined): { bounds?: Rectangle } {
+  const from = windowId === undefined ? null : BrowserWindow.fromId(windowId)
+  if (from === null || from.isDestroyed() || from.isMaximized() || from.isFullScreen()) return {}
+  const current = from.getBounds()
+  const bounds = {
+    ...current,
+    x: current.x + CASCADE_OFFSET,
+    y: current.y + CASCADE_OFFSET,
+  }
+  const area = screen.getDisplayMatching(current).workArea
+  const fits =
+    bounds.x + bounds.width <= area.x + area.width &&
+    bounds.y + bounds.height <= area.y + area.height
+  return fits ? { bounds } : {}
 }

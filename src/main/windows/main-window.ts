@@ -1,10 +1,10 @@
-import { app, BrowserWindow, type BrowserWindowConstructorOptions } from 'electron'
+import { app, BrowserWindow, type BrowserWindowConstructorOptions, type Rectangle } from 'electron'
 import type { Platform } from '@shared/platform'
 import { parsePlatform } from '@shared/platform'
 import { TITLE_BAR_HEIGHT } from '@shared/window-chrome'
 import type { ContentsRegistry } from '../app/contents-registry'
 import { buildPaths } from '../app/paths'
-import type { WindowContent } from '../commands/browser-commands'
+import type { WindowContent, WindowKind } from '../commands/browser-commands'
 import type { CommandRegistry } from '../commands/command-registry'
 import { attachKeyboardShortcuts } from '../commands/keyboard-dispatcher'
 import {
@@ -14,7 +14,7 @@ import {
 } from '../context-menu/context-menu'
 import { windowStateOf } from '../ipc/handlers/window'
 import type { IpcRouter } from '../ipc/router'
-import { createLogger, type Logger } from '../logging'
+import { createLogger, privateLogger, type Logger } from '../logging'
 import { BROWSER_UI_URL, SUGGESTIONS_URL } from '../protocols/internal-routes'
 import { secureWebPreferences } from '../security/web-preferences'
 import { externalApps } from '../navigation/external-apps'
@@ -27,7 +27,7 @@ import { createSuggestionOverlay } from '../suggestions/suggestion-overlay'
 import type { SuggestionProvider } from '../suggestions/suggestion-provider'
 import { SuggestionSession } from '../suggestions/suggestion-session'
 import type { FaviconLoader } from '../tabs/favicon-loader'
-import { TabManager, tabForContents, type ClosedTab } from '../tabs/tab-manager'
+import { TabManager, tabForContents, type ClosedTab, type MovedTab } from '../tabs/tab-manager'
 
 /** Mirrors --surface-0 and --text-muted in src/renderer/ui/styles/theme.css. */
 const FRAME_COLOR = '#0b0b0d'
@@ -69,7 +69,8 @@ export interface MainWindowDeps {
   readonly tabManagers: Map<number, TabManager>
   /** Browser commands, run by keyboard shortcuts from the UI and every tab (D-030). */
   readonly commands: CommandRegistry
-  readonly history: VisitRecorder
+  /** Where visits are recorded; left out for private windows, which record none (D-051). */
+  readonly history?: VisitRecorder
   readonly bookmarks: Pick<BookmarkService, 'isBookmarked' | 'onChange'>
   /** "Ask where to save each file" (the context menu's Save Image label). */
   readonly askWhereToSave: () => boolean
@@ -93,7 +94,27 @@ export interface MainWindowDeps {
   readonly onClosing?: (isLast: boolean) => void
   /** A tab was closed by the user or its page: "reopen closed tab" keeps it. */
   readonly onTabClosed?: (closed: ClosedTab) => void
+  /**
+   * A private window (D-049): its tabs use `partition`, the caller leaves out history and
+   * passes a favicon loader that stores nothing, and the browser UI shows the private badge.
+   */
+  readonly kind?: WindowKind
+  /** The session partition of the window's tabs (default: the regular browsing session). */
+  readonly partition?: string
+  /** Hands a URL this window does not open itself to another window (`TabManager`). */
+  readonly openElsewhere?: (url: string) => boolean
+  /** "Move tab to new window": opens a window of the same kind adopting the tab (D-048). */
+  readonly openWindowWith?: (content: WindowContent) => void
+  /** Where the window goes, e.g. offset from the window it was opened from. */
+  readonly bounds?: Partial<Rectangle>
+  /** The window was focused (or opened): it becomes the most recent one. */
+  readonly onFocused?: (windowId: number) => void
+  /** The window closed (after its tabs were disposed). */
+  readonly onClosed?: (windowId: number) => void
 }
+
+/** The window title suffix of a private window (also shown in the Window menu). */
+export const PRIVATE_TITLE_SUFFIX = 'Private'
 
 /** Creates a browser window hosting the trusted browser UI. */
 export function createMainWindow({
@@ -117,10 +138,22 @@ export function createMainWindow({
   onTabsChanged,
   onClosing,
   onTabClosed,
+  kind = 'regular',
+  partition,
+  openElsewhere,
+  openWindowWith,
+  bounds,
+  onFocused,
+  onClosed,
 }: MainWindowDeps): BrowserWindow {
+  const isPrivate = kind === 'private'
+  /** Every logger of a private window hides page addresses and file names (D-051). */
+  const loggerFor = (scope: string): Logger =>
+    isPrivate ? privateLogger(createLogger(scope)) : createLogger(scope)
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
+    ...bounds,
     minWidth: 480,
     minHeight: 360,
     show: false,
@@ -144,10 +177,11 @@ export function createMainWindow({
     windowId: () => windowId,
   })
   // The browser UI's fields get an edit menu; the tab strip asks for its own over IPC.
-  const contextMenuLog = createLogger('context-menu')
+  const contextMenuLog = loggerFor('context-menu')
   const detachUiContextMenu = attachBrowserUiContextMenu(win.webContents, {
     window: win,
     searchEngine,
+    isPrivate,
     log: contextMenuLog,
   })
   /** The session-relevant state last reported, so other updates schedule no save. */
@@ -166,10 +200,13 @@ export function createMainWindow({
     registry,
     favicons,
     log,
-    appName: app.getName(),
+    appName: isPrivate ? `${app.getName()} (${PRIVATE_TITLE_SUFFIX})` : app.getName(),
+    isPrivate,
+    ...(partition !== undefined && { partition }),
+    ...(openElsewhere !== undefined && { openElsewhere }),
     externalApps,
     searchTemplate: () => searchEngine().template,
-    history,
+    ...(history !== undefined && { history }),
     isBookmarked: (url) => bookmarks.isBookmarked(url),
     focusBrowserUi: () => {
       if (!win.isDestroyed()) win.webContents.focus()
@@ -213,6 +250,7 @@ export function createMainWindow({
         },
         searchEngine,
         askWhereToSave,
+        isPrivate,
         // DevTools for pages in development runs only (docs/security.md).
         allowInspect: !app.isPackaged,
         print: (contentsId) => {
@@ -243,7 +281,7 @@ export function createMainWindow({
     router,
     url:
       devServerOrigin !== undefined ? `${devServerOrigin}/suggestions/index.html` : SUGGESTIONS_URL,
-    log: createLogger('suggestions'),
+    log: loggerFor('suggestions'),
   })
   const suggestionSession = new SuggestionSession({
     provider: suggestionProvider,
@@ -257,7 +295,7 @@ export function createMainWindow({
     onDismissed: () => {
       router.emit(win.webContents, { kind: 'chrome' }, 'suggestions:dismissed', {})
     },
-    log: createLogger('suggestions'),
+    log: loggerFor('suggestions'),
   })
   suggestions = suggestionSession
   raiseSuggestions = () => {
@@ -284,6 +322,10 @@ export function createMainWindow({
       reopenClosedTab: () => {
         commands.run('reopen-closed-tab', { windowId }, 'menu')
       },
+      moveToNewWindow: (moving) => {
+        const moved: MovedTab | undefined = tabs.release(moving)
+        if (moved !== undefined) openWindowWith?.({ moved })
+      },
       log: contextMenuLog,
     })
   })
@@ -291,10 +333,14 @@ export function createMainWindow({
   const stopWatchingBookmarks = bookmarks.onChange(() => {
     tabs.republish()
   })
-  // Before the tabs go away: the session can still save them (the last window closing).
+  // Before the tabs go away: the session can still save them (the last regular window
+  // closing; private windows are never saved).
   win.on('close', () => {
     const others = BrowserWindow.getAllWindows().filter(
-      (other) => other !== win && !other.isDestroyed() && tabManagers.has(other.webContents.id),
+      (other) =>
+        other !== win &&
+        !other.isDestroyed() &&
+        tabManagers.get(other.webContents.id)?.isPrivate === false,
     )
     onClosing?.(others.length === 0)
   })
@@ -303,6 +349,7 @@ export function createMainWindow({
     win.off('resize', dismissSuggestions)
     win.off('enter-full-screen', dismissSuggestions)
     win.off('leave-full-screen', dismissSuggestions)
+    win.off('focus', focused)
     suggestionSession.dispose()
     suggestionOverlay.dispose()
     suggestionSessions.delete(uiContentsId)
@@ -313,11 +360,22 @@ export function createMainWindow({
     tabMenus.delete(uiContentsId)
     tabs.dispose()
     onTabsChanged?.()
+    onClosed?.(windowId)
   })
 
   const emitState = () => {
-    router.emit(win.webContents, { kind: 'chrome' }, 'window:state-changed', windowStateOf(win))
+    router.emit(
+      win.webContents,
+      { kind: 'chrome' },
+      'window:state-changed',
+      windowStateOf(win, isPrivate),
+    )
   }
+  const focused = () => {
+    onFocused?.(windowId)
+  }
+  win.on('focus', focused)
+  onFocused?.(windowId)
   win.on('maximize', emitState)
   win.on('unmaximize', emitState)
   win.on('enter-full-screen', emitState)
@@ -347,6 +405,7 @@ export function createMainWindow({
 
   if (content === undefined) tabs.create()
   else if ('url' in content) tabs.create({ url: content.url })
+  else if ('moved' in content) tabs.adoptMoved(content.moved)
   else tabs.restoreSession(content.session)
   return win
 }

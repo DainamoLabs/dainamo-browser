@@ -1,5 +1,6 @@
 import { useId, useState } from 'react'
 import type { Settings } from '@shared/settings/schema'
+import { DefaultBrowserCard } from './DefaultBrowserCard'
 import { RadioRow, SettingsCard, SettingsSection, StatusLine } from './SettingsControls'
 
 type StartupBehavior = Settings['startup.behavior']
@@ -9,7 +10,10 @@ interface StartupSectionProps {
   readonly onChange: (behavior: StartupBehavior) => Promise<void>
 }
 
-/** What a launch opens: a new tab, or the tabs that were open when the browser quit. */
+/**
+ * What a launch opens (a new tab, or the tabs that were open when the browser quit), and
+ * whether links from other apps open in Dainamo.
+ */
 export function StartupSection({ behavior, onChange }: StartupSectionProps) {
   const name = useId()
   const [failed, setFailed] = useState(false)
@@ -52,6 +56,7 @@ export function StartupSection({ behavior, onChange }: StartupSectionProps) {
         </div>
         {failed && <StatusLine kind="error">The startup setting could not be saved.</StatusLine>}
       </SettingsCard>
+      <DefaultBrowserCard />
     </SettingsSection>
   )
 }

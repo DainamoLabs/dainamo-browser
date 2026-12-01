@@ -9,6 +9,12 @@
   }
 }
 
+/* A private window's frame is a shade cooler, so it reads apart at a glance (D-049). */
+:root[data-window='private'] {
+  --surface-0: #0c0b10;
+  --surface-1: #13121a;
+}
+
 @utility app-drag {
   -webkit-app-region: drag;
 }

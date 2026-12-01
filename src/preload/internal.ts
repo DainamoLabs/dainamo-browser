@@ -62,6 +62,7 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
     pages: Object.freeze({
       openUrl: (url: string, disposition: OpenDisposition) =>
         invoke('pages:open-url', { url, disposition }),
+      getWindowKind: () => invoke('pages:get-window-kind'),
     }),
     search: Object.freeze({
       getEngine: () => invoke('search:get-engine'),
@@ -103,6 +104,8 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         }),
       onChanged: (listener: (settings: Settings) => void) =>
         subscribe('settings:changed', listener),
+      getDefaultBrowser: () => invoke('default-browser:get-status'),
+      makeDefaultBrowser: () => invoke('default-browser:make-default'),
     }),
     permissions: Object.freeze({
       list: () => invoke('permissions:list'),

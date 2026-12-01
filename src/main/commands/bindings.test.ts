@@ -74,6 +74,8 @@ describe.each(PLATFORMS)('shortcuts on %s', (platform) => {
 
   it('covers the plan table', () => {
     expect(press(platform, 't', mod)).toBe('new-tab')
+    expect(press(platform, 'n', mod)).toBe('new-window')
+    expect(press(platform, 'N', { ...mod, shift: true })).toBe('new-private-window')
     expect(press(platform, 'w', mod)).toBe('close-tab')
     expect(press(platform, 'T', { ...mod, shift: true })).toBe('reopen-closed-tab')
     expect(press(platform, 'l', mod)).toBe('focus-address-bar')

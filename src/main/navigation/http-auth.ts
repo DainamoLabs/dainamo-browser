@@ -2,7 +2,7 @@ import type { App, AuthInfo, AuthenticationResponseDetails, Event, WebContents }
 import { evaluateAuthChallenge, MAX_AUTH_REALM_LENGTH } from '@shared/http-auth'
 import { isPermissionOrigin } from '@shared/permissions'
 import { untrustedLine } from '../context-menu/menu-text'
-import { urlForLog, type Logger } from '../logging'
+import { urlForLogFrom, type Logger } from '../logging'
 import type { AuthPromptContent, AuthResponder } from '../tabs/auth-prompts'
 import type { Tab } from '../tabs/tab'
 
@@ -35,7 +35,9 @@ export function createLoginHandler({ tabOf, log }: HttpAuthOptions) {
     event.preventDefault()
     const tab = contents === null ? undefined : tabOf(contents.id)
     if (tab === undefined) {
-      log.info('cancelled a sign-in request outside a tab', { url: urlForLog(details.url) })
+      log.info('cancelled a sign-in request outside a tab', {
+        url: urlForLogFrom(contents, details.url),
+      })
       respond()
       return
     }
@@ -49,7 +51,7 @@ export function createLoginHandler({ tabOf, log }: HttpAuthOptions) {
     if (decision.action === 'cancel') {
       log.info('cancelled a sign-in request without a prompt', {
         tabId: tab.id,
-        url: urlForLog(details.url),
+        url: urlForLogFrom(contents, details.url),
         reason: decision.reason,
       })
       respond()

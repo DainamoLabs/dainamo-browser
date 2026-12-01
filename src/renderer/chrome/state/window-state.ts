@@ -12,16 +12,24 @@ export const useWindowState = create<WindowStateStore>(() => ({
   isMaximized: false,
   isFullScreen: false,
   isFocused: true,
+  isPrivate: false,
 }))
+
+/** Private windows get a slightly different frame surface (chrome.css), set on the root. */
+function applyWindowKind(isPrivate: boolean): void {
+  document.documentElement.dataset.window = isPrivate ? 'private' : 'regular'
+}
 
 /** Mirrors the main process's window state into the store. Returns a cleanup function. */
 export function syncWindowState(): () => void {
   const unsubscribe = bridge.window.onStateChanged((state) => {
+    applyWindowKind(state.isPrivate)
     useWindowState.setState({ ...state, ready: true })
   })
   bridge.window
     .getState()
     .then((state) => {
+      applyWindowKind(state.isPrivate)
       useWindowState.setState({ ...state, ready: true })
     })
     .catch((error: unknown) => {

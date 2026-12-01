@@ -37,3 +37,15 @@ export function parseInternalUrl(url: string): InternalHost | null {
   const host = parsed.hostname.toLowerCase()
   return isInternalHost(host) ? host : null
 }
+
+/**
+ * The internal pages a private window shows itself (D-050). Settings, history and bookmarks
+ * are about the regular profile: a private window opens them in a regular window.
+ */
+export const PRIVATE_INTERNAL_HOSTS = ['newtab', 'downloads'] as const satisfies InternalHost[]
+
+/** Whether a private window opens `url` itself: anything but the internal pages above. */
+export function opensInPrivateWindow(url: string): boolean {
+  const host = parseInternalUrl(url)
+  return host === null || (PRIVATE_INTERNAL_HOSTS as readonly InternalHost[]).includes(host)
+}

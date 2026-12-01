@@ -43,6 +43,7 @@ const context = (overrides: Partial<ContextMenuContext> = {}): ContextMenuContex
   searchEngine: SEARCH_ENGINES.duckduckgo,
   askWhereToSave: false,
   allowInspect: false,
+  canLearnWords: true,
   canPrint: false,
   ...overrides,
 })
@@ -332,6 +333,15 @@ describe('buildContextMenu: editable fields', () => {
     })
   })
 
+  it('never offers to learn a word in a private window', () => {
+    const menu = buildContextMenu(
+      params({ isEditable: true, misspelledWord: 'wrold', dictionarySuggestions: ['world'] }),
+      context({ canLearnWords: false }),
+    )
+    expect(ids(menu).slice(0, 2)).toEqual(['suggestion-0', '-'])
+    expect(ids(menu)).not.toContain('add-to-dictionary')
+  })
+
   it('says when there are no suggestions', () => {
     const menu = buildContextMenu(params({ isEditable: true, misspelledWord: 'qzxv' }), context())
     expect(find(menu, 'no-suggestions').enabled).toBe(false)
@@ -403,12 +413,14 @@ describe('buildTabContextMenu', () => {
       'new-tab-to-right': true,
       reload: true,
       duplicate: true,
+      'move-to-new-window': false,
       close: true,
       'close-others': false,
       'close-to-right': false,
       'reopen-closed': false,
     })
     expect(enabled(buildTabContextMenu({ index: 1, count: 3, canReopen: true }))).toMatchObject({
+      'move-to-new-window': true,
       'close-others': true,
       'close-to-right': true,
       'reopen-closed': true,

@@ -167,12 +167,26 @@ describe('redact: strings', () => {
     )
   })
 
-  it('redacts sensitive query parameters and keeps the others', () => {
+  it('drops the query and fragment of every absolute URL in a string', () => {
+    expect(
+      redactString(
+        "ERR_NAME_NOT_RESOLVED (-105) loading 'https://clinic.example/search?q=diagnosis#top'",
+      ),
+    ).toBe("ERR_NAME_NOT_RESOLVED (-105) loading 'https://clinic.example/search'")
+    expect(redactString('see wss://a.example/s?id=1 and blob:https://b.example/u#x')).toBe(
+      'see wss://a.example/s and blob:https://b.example/u',
+    )
+    expect(redact(new Error("failed loading 'https://a.example/p?q=secret'"))).toMatchObject({
+      message: "failed loading 'https://a.example/p'",
+    })
+  })
+
+  it('redacts sensitive query parameters (outside absolute URLs) and keeps the others', () => {
     const url =
-      'https://api.example.com/v1/x?page=2&api_key=abc&token=def&key=ghi&password=jkl' +
+      '/v1/x?page=2&api_key=abc&token=def&key=ghi&password=jkl' +
       '&access_token=mno&auth=pqr&sig=stu&signature=vwx&lang=en#frag'
     expect(redactString(url)).toBe(
-      'https://api.example.com/v1/x?page=2' +
+      '/v1/x?page=2' +
         `&api_key=${REDACTED}&token=${REDACTED}&key=${REDACTED}&password=${REDACTED}` +
         `&access_token=${REDACTED}&auth=${REDACTED}&sig=${REDACTED}&signature=${REDACTED}` +
         '&lang=en#frag',
@@ -192,7 +206,7 @@ describe('redact: strings', () => {
   })
 
   it('leaves ordinary text alone', () => {
-    const text = 'Loaded https://example.com/search?q=dainamo&page=2 in 120ms (sk-short)'
+    const text = 'Loaded https://example.com/search in 120ms (sk-short), page=2'
     expect(redactString(text)).toBe(text)
   })
 
@@ -312,9 +326,7 @@ describe('security review regressions', () => {
   it.each(['code', 'sid', 'session', 'otp', 'ticket', 'api%5Fkey'])(
     'redacts the %s parameter',
     (name) => {
-      expect(redactString(`https://x.example/cb?${name}=SECRETVALUE&page=2`)).toBe(
-        `https://x.example/cb?${name}=[REDACTED]&page=2`,
-      )
+      expect(redactString(`/cb?${name}=SECRETVALUE&page=2`)).toBe(`/cb?${name}=[REDACTED]&page=2`)
     },
   )
 

@@ -29,12 +29,13 @@ describe('zoneIdentifier', () => {
 })
 
 describe('createDownloadMarker', () => {
-  const recorder = (platform: NodeJS.Platform) => {
+  const recorder = (platform: NodeJS.Platform, recordSource?: boolean) => {
     const runs: [string, readonly string[]][] = []
     const writes: [string, string][] = []
     const mark = createDownloadMarker({
       platform,
       agent: 'Dainamo',
+      ...(recordSource !== undefined && { recordSource }),
       now: () => 0,
       run: (file, args) => {
         runs.push([file, args])
@@ -69,6 +70,14 @@ describe('createDownloadMarker', () => {
         'C:\\Users\\me\\Downloads\\a.exe:Zone.Identifier',
         '[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.exe\r\n',
       ],
+    ])
+  })
+
+  it("never names the source of a private window's download", async () => {
+    const { mark, writes } = recorder('win32', false)
+    await mark('C:\\Users\\me\\Downloads\\a.exe', 'https://secret.example/a.exe?id=1')
+    expect(writes).toEqual([
+      ['C:\\Users\\me\\Downloads\\a.exe:Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n'],
     ])
   })
 

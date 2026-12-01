@@ -4,25 +4,37 @@ import type { IpcRouter } from '../ipc/router'
 import type { Logger } from '../logging'
 import type { SavedWindow } from '../storage/session-repository'
 import type { ClosedTabStack } from '../tabs/closed-tabs'
-import type { TabManager } from '../tabs/tab-manager'
+import type { MovedTab, TabManager } from '../tabs/tab-manager'
+import type { WindowOrder } from '../windows/window-order'
 import { TAB_NUMBERS, type TabNumber } from './bindings'
 import type { CommandContext, CommandHandlers } from './command-registry'
 
-/** What a new browser window opens with: one page, or saved tabs (restore, reopen). */
-export type WindowContent = { readonly url: string } | { readonly session: SavedWindow }
+/**
+ * What a new browser window opens with: one page, saved tabs (restore, reopen), or a tab
+ * moved from another window (D-048).
+ */
+export type WindowContent =
+  { readonly url: string } | { readonly session: SavedWindow } | { readonly moved: MovedTab }
+
+/** A regular window, or a private one (D-049). */
+export type WindowKind = 'regular' | 'private'
 
 export interface BrowserCommandDeps {
   readonly router: IpcRouter
   /** Tab managers by browser UI webContents id. */
   readonly tabManagers: ReadonlyMap<number, TabManager>
   readonly log: Logger
-  /** Tabs closed in this run, for "reopen closed tab". */
+  /** Regular tabs closed in this run, for "reopen closed tab". */
   readonly closedTabs: ClosedTabStack
+  /** The private session's closed tabs, while a private window is open (D-049). */
+  readonly privateClosedTabs: () => ClosedTabStack | undefined
   /**
-   * Opens a browser window with `content` (macOS keeps the app running with no window; a
-   * menu command then opens one), or a new-tab page without content.
+   * Opens a browser window of `kind` (regular by default) with `content` (macOS keeps the app
+   * running with no window; a menu command then opens one), or a new-tab page without content.
    */
-  readonly openWindow: (content?: WindowContent) => void
+  readonly openWindow: (content?: WindowContent, kind?: WindowKind) => void
+  /** Browser windows by recency: a command without a focused window acts on the latest. */
+  readonly windowOrder: Pick<WindowOrder, 'mostRecent'>
   /** Opens or closes the AI sidebar (every window shows the same state). */
   readonly toggleAiSidebar: () => void
 }
@@ -37,17 +49,22 @@ export function createBrowserCommands({
   tabManagers,
   log,
   closedTabs,
+  privateClosedTabs,
   openWindow,
+  windowOrder,
   toggleAiSidebar,
 }: BrowserCommandDeps): CommandHandlers {
-  /** The browser UI and tab manager of the window a command applies to. */
+  /**
+   * The browser UI and tab manager of the window a command applies to: the one it came
+   * from, else the focused one, else the most recently focused one.
+   */
   const targetOf = ({ windowId }: CommandContext) => {
-    const [first] = BrowserWindow.getAllWindows()
+    const recent = windowOrder.mostRecent()
     const candidate =
       (windowId === undefined ? null : BrowserWindow.fromId(windowId)) ??
       BrowserWindow.getFocusedWindow() ??
-      first
-    if (candidate === undefined || candidate.isDestroyed()) return undefined
+      (recent === undefined ? null : BrowserWindow.fromId(recent))
+    if (candidate === null || candidate.isDestroyed()) return undefined
     const ui = candidate.webContents
     const manager = tabManagers.get(ui.id)
     return manager === undefined ? undefined : { ui, manager }
@@ -116,13 +133,26 @@ export function createBrowserCommands({
       if (target === undefined) openWindow()
       else target.manager.create()
     },
+    'new-window': () => {
+      openWindow()
+    },
+    'new-private-window': () => {
+      openWindow(undefined, 'private')
+    },
     'close-tab': withActiveTab((manager, tabId) => {
       manager.close(tabId)
     }),
     'reopen-closed-tab': (context) => {
+      const target = targetOf(context)
+      // A private window reopens its own session's tabs, a regular one the profile's: a
+      // private tab never comes back in a regular window (D-049).
+      if (target?.manager.isPrivate === true) {
+        const closed = privateClosedTabs()?.pop()
+        if (closed !== undefined) target.manager.reopen(closed)
+        return
+      }
       const closed = closedTabs.pop()
       if (closed === undefined) return
-      const target = targetOf(context)
       // The tab's window may be gone (its last tab closed it, D-015): it opens in a new one.
       if (target === undefined) openWindow({ session: { tabs: [closed], activeIndex: 0 } })
       else target.manager.reopen(closed)

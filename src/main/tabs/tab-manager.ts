@@ -34,7 +34,7 @@ import { PrintGuard } from './print-guard'
 import { NavigationRefused } from './errors'
 import type { SavedTab, SavedWindow } from '../storage/session-repository'
 import { currentEntry, type HistoryRemoval } from './session-entries'
-import { Tab, type ExternalApps } from './tab'
+import { Tab, type ExternalApps, type TabHooks } from './tab'
 import { insertAt, insertionIndexForChild, moveTo, successorOf } from './tab-order'
 import { UnloadedTab } from './unloaded-tab'
 
@@ -76,8 +76,23 @@ export interface TabManagerOptions {
   readonly onTabContents?: (contents: WebContents) => (() => void) | undefined
   /** A tab's view was attached to the window (on top): views meant to float re-raise here. */
   readonly onViewAttached?: () => void
+  /** The session partition of the window's tabs (default: the regular browsing session). */
+  readonly partition?: string
+  /** A private window's tabs (D-049); the caller leaves out `history` for them. */
+  readonly isPrivate?: boolean
+  /**
+   * Hands a URL this window does not open itself to another window, e.g. a private window's
+   * settings page (D-050). True if it did; the URL is then not opened here.
+   */
+  readonly openElsewhere?: (url: string) => boolean
   readonly coalesceMs?: number
 }
+
+/** A tab taken out of its window to be adopted by another one (D-048). */
+export type MovedTab =
+  | { readonly kind: 'loaded'; readonly tab: Tab }
+  /** A restored tab that never loaded: only its saved state moves. */
+  | { readonly kind: 'unloaded'; readonly saved: SavedTab }
 
 /** A closed tab, as "reopen closed tab" brings it back. */
 export interface ClosedTab extends SavedTab {
@@ -167,6 +182,11 @@ export class TabManager {
     return this.activeId
   }
 
+  /** Whether this is a private window's manager (D-049). */
+  get isPrivate(): boolean {
+    return this.options.isPrivate === true
+  }
+
   get size(): number {
     return this.tabs.size
   }
@@ -185,10 +205,19 @@ export class TabManager {
     return this.tabs.has(id)
   }
 
-  /** Opens a tab. Throws for URLs the browser must not load (see isOpenableUrl). */
-  create({ url = NEW_TAB_URL, active = true, index, openerId }: CreateTabOptions = {}): TabId {
+  /**
+   * Opens a tab. Throws for URLs the browser must not load (see isOpenableUrl). Null if the
+   * URL opened in another window instead (`openElsewhere`).
+   */
+  create({
+    url = NEW_TAB_URL,
+    active = true,
+    index,
+    openerId,
+  }: CreateTabOptions = {}): TabId | null {
     if (!isOpenableUrl(url)) throw new Error(`refusing to open ${urlForLog(url)}`)
-    const tab = this.adopt(newTabView(), {
+    if (this.openedElsewhere(url)) return null
+    const tab = this.adopt(this.newTabView(), {
       index: index ?? this.order.length,
       active,
       openerId,
@@ -238,7 +267,7 @@ export class TabManager {
 
   /** Reopens a closed tab at its old position (clamped), with its back/forward list. */
   reopen(closed: ClosedTab): TabId {
-    const tab = this.adopt(newTabView(), {
+    const tab = this.adopt(this.newTabView(), {
       index: Math.min(closed.position, this.order.length),
       active: true,
       openerId: undefined,
@@ -405,7 +434,7 @@ export class TabManager {
     const tab = this.tabs.get(id)
     const session = tab?.sessionTab() ?? null
     if (tab === undefined || session === null) return false
-    const copy = this.adopt(newTabView(), {
+    const copy = this.adopt(this.newTabView(), {
       index: this.order.indexOf(id) + 1,
       active: true,
       openerId: id,
@@ -477,6 +506,7 @@ export class TabManager {
   openFromTab(contentsId: number, url: string, disposition: OpenDisposition): boolean {
     const tab = this.tabWithContents(contentsId)
     if (tab === undefined) return false
+    if (this.openedElsewhere(url)) return true
     if (disposition === 'current') tab.load(url)
     else this.openChild(tab.id, url, disposition === 'new-tab')
     return true
@@ -531,6 +561,7 @@ export class TabManager {
       return
     }
     if (!isOpenableUrl(target.url)) throw new NavigationRefused('this address cannot be opened')
+    if (this.openedElsewhere(target.url)) return
     tab.load(target.url, true)
     if (id === this.activeId) tab.focus()
   }
@@ -544,6 +575,7 @@ export class TabManager {
     const tab = this.loadedTab(id)
     if (tab === undefined) return false
     if (!isOpenableUrl(url)) throw new NavigationRefused('this address cannot be opened')
+    if (this.openedElsewhere(url)) return true
     tab.load(url, true)
     if (id === this.activeId) tab.focus()
     return true
@@ -558,6 +590,55 @@ export class TabManager {
   setInsets(insets: ContentInsets): void {
     this.insets = insets
     this.layout()
+  }
+
+  /**
+   * Takes tab `id` out of this window without closing it, for another window to adopt
+   * (D-048): its page keeps running. Undefined if there is no such tab or it is the window's
+   * only one (moving it would just close the window).
+   */
+  release(id: TabId): MovedTab | undefined {
+    const tab = this.tabs.get(id)
+    if (tab === undefined || this.tabs.size < 2) return undefined
+    if (this.activeId === id) {
+      const next = successorOf(this.order, id, this.returnTo)
+      this.returnTo = undefined
+      if (next !== null) this.setActive(next)
+    }
+    if (this.attachedId === id) this.detach()
+    this.order = this.order.filter((other) => other !== id)
+    this.tabs.delete(id)
+    this.openers.delete(id)
+    for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
+    this.popupBudgetOf.delete(id)
+    if (![...this.popupBudgetOf.values()].includes(id)) this.popups.forget(id)
+    this.printGuard.end(id)
+    this.detachContents(id)
+    this.schedulePublish()
+    if (tab instanceof UnloadedTab) {
+      tab.dispose()
+      return { kind: 'unloaded', saved: { ...tab.saved, title: tab.title } }
+    }
+    tabsByContents.delete(tab.contentsId)
+    managersByContents.delete(tab.contentsId)
+    return { kind: 'loaded', tab }
+  }
+
+  /**
+   * Adopts a tab another window released, as this window's last and active tab. A loaded
+   * tab keeps its page, back/forward list and state; a restored one loads here.
+   */
+  adoptMoved(moved: MovedTab): void {
+    if (moved.kind === 'unloaded') {
+      this.restoreSession({ tabs: [moved.saved], activeIndex: 0 })
+      return
+    }
+    const { tab } = moved
+    tab.setHooks(this.hooksFor(tab.id))
+    this.register(tab)
+    this.order = insertAt(this.order, tab.id, this.order.length)
+    this.setActive(tab.id)
+    this.schedulePublish()
   }
 
   /** Closes every tab without triggering onEmpty. Call when the window closes. */
@@ -631,8 +712,6 @@ export class TabManager {
     },
   ): Tab {
     this.options.registry.register(view.webContents, 'tab')
-    const detach = this.options.onTabContents?.(view.webContents)
-    if (detach !== undefined) this.contentsDetachers.set(id, detach)
     const tab = new Tab({
       id,
       view,
@@ -645,26 +724,60 @@ export class TabManager {
       log: this.options.log,
       ...(this.options.history !== undefined && { history: this.options.history }),
       ...(this.options.isBookmarked !== undefined && { isBookmarked: this.options.isBookmarked }),
-      hooks: {
-        onChange: (changed) => {
-          this.onTabChanged(changed)
-        },
-        onWindowOpen: (opener, details) => this.onWindowOpen(opener, details),
-        onAuthPrompt: (prompted, takeFocus) => {
-          // Only from the page (it had the focus): the prompt takes the typing it would get.
-          // Never from the address bar or another browser UI field (D-046).
-          if (takeFocus && prompted.id === this.activeId) this.options.focusBrowserUi?.()
-        },
-      },
+      hooks: this.hooksFor(id),
     })
+    this.register(tab)
+    return tab
+  }
+
+  /** This window's callbacks for tab `id`. */
+  private hooksFor(id: TabId): TabHooks {
+    return {
+      onChange: (changed) => {
+        this.onTabChanged(changed)
+      },
+      onWindowOpen: (opener, details) => this.onWindowOpen(opener, details),
+      onAuthPrompt: (prompted, takeFocus) => {
+        // Only from the page (it had the focus): the prompt takes the typing it would get.
+        // Never from the address bar or another browser UI field (D-046).
+        if (takeFocus && prompted.id === id && id === this.activeId) this.options.focusBrowserUi?.()
+      },
+    }
+  }
+
+  /** Makes `tab` one of this window's tabs (not placed in the strip). */
+  private register(tab: Tab): void {
+    const id = tab.id
+    const detach = this.options.onTabContents?.(tab.contents)
     // The tab can be destroyed from outside (e.g. window.close() in the page).
-    tab.contents.once('destroyed', () => {
-      if (this.tabs.has(id) && !this.disposed) this.close(id)
+    const onDestroyed = () => {
+      if (this.tabs.get(id) === tab && !this.disposed) this.close(id)
+    }
+    tab.contents.once('destroyed', onDestroyed)
+    // Removed when the tab leaves this window (closed, or moved to another one), so a moved
+    // tab's page holds no reference to the window it left.
+    this.contentsDetachers.set(id, () => {
+      tab.contents.off('destroyed', onDestroyed)
+      detach?.()
     })
     this.tabs.set(id, tab)
     tabsByContents.set(tab.contentsId, tab)
     managersByContents.set(tab.contentsId, this)
-    return tab
+  }
+
+  /** Whether `url` is not for this window and another one opened it (`openElsewhere`). */
+  private openedElsewhere(url: string): boolean {
+    return this.options.openElsewhere?.(url) === true
+  }
+
+  /** A view for a new tab: secure preferences, the internal preload, the window's session. */
+  private newTabView(): WebContentsView {
+    return new WebContentsView({
+      webPreferences: secureWebPreferences({
+        preload: buildPaths.preload.internal,
+        partition: this.options.partition ?? BROWSING_PARTITION,
+      }),
+    })
   }
 
   /** Detaches what `onTabContents` attached to tab `id`'s webContents. */
@@ -692,7 +805,7 @@ export class TabManager {
    * activation). Its id, position and openers are unchanged.
    */
   private load(unloaded: UnloadedTab): Tab {
-    const tab = this.makeTab(unloaded.id, newTabView(), {
+    const tab = this.makeTab(unloaded.id, this.newTabView(), {
       url: unloaded.url,
       title: unloaded.title,
       favicon: unloaded.favicon,
@@ -802,7 +915,8 @@ export class TabManager {
         try {
           if (guest === undefined) {
             // Browser-side opens (e.g. modifier-clicks) come without a Chromium guest.
-            const tab = this.loadedTab(this.openChild(opener.id, url, active))
+            const childId = this.openChild(opener.id, url, active)
+            const tab = childId === null ? undefined : this.loadedTab(childId)
             if (tab === undefined) throw new Error('popup tab vanished')
             this.popupBudgetOf.set(tab.id, budget)
             return tab.contents
@@ -826,7 +940,7 @@ export class TabManager {
   }
 
   /** Opens `url` in a new tab placed as a child of `openerId`. */
-  private openChild(openerId: TabId, url: string, active: boolean): TabId {
+  private openChild(openerId: TabId, url: string, active: boolean): TabId | null {
     return this.create({ url, active, index: this.childIndex(openerId), openerId })
   }
 
@@ -850,16 +964,6 @@ export class TabManager {
       if (!this.disposed) this.options.publish(this.snapshot())
     }, this.coalesceMs)
   }
-}
-
-/** A view for a new tab: secure preferences, the internal preload, the browsing session. */
-function newTabView(): WebContentsView {
-  return new WebContentsView({
-    webPreferences: secureWebPreferences({
-      preload: buildPaths.preload.internal,
-      partition: BROWSING_PARTITION,
-    }),
-  })
 }
 
 /**

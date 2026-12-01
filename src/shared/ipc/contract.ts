@@ -40,6 +40,24 @@ export const windowStateSchema = z.object({
   isMaximized: z.boolean(),
   isFullScreen: z.boolean(),
   isFocused: z.boolean(),
+  /** A private window (D-049): the browser UI shows its badge. Fixed for the window's life. */
+  isPrivate: z.boolean(),
+})
+
+/** Whether Dainamo opens web links from other apps (D-052). */
+export const defaultBrowserStatusSchema = z.object({
+  /**
+   * Registered as the system's handler for both http and https; null when the app cannot
+   * tell (Windows: the user's choice in Settings wins over what apps register).
+   */
+  isDefault: z.boolean().nullable(),
+  /**
+   * Whether "Make default" can work: false in development runs, which would register the
+   * development Electron binary (and in e2e tests).
+   */
+  canSetDefault: z.boolean(),
+  /** What "Make default" does: register (macOS, Linux) or open Windows' default-apps settings. */
+  action: z.enum(['register', 'system-settings']),
 })
 
 export const tabIdSchema = z.number().int().positive()
@@ -568,6 +586,12 @@ export const invokeContract = {
     response: noResponse,
     access: { chrome: true, internal: ['bookmarks'] },
   },
+  /** Whether the calling page is in a private window (the new-tab and downloads pages, D-050). */
+  'pages:get-window-kind': {
+    request: noRequest,
+    response: z.object({ isPrivate: z.boolean() }),
+    access: { internal: ['newtab', 'downloads'] },
+  },
   /**
    * Opens an http(s) link from an internal page (a history or bookmark entry) in the page's
    * own tab or a new one, so links never rely on raw hrefs (docs/security.md).
@@ -691,6 +715,20 @@ export const invokeContract = {
   'settings:clear-browsing-data': {
     request: clearBrowsingDataSchema,
     response: noResponse,
+    access: { internal: ['settings'] },
+  },
+  'default-browser:get-status': {
+    request: noRequest,
+    response: defaultBrowserStatusSchema,
+    access: { internal: ['settings'] },
+  },
+  /**
+   * Registers Dainamo for http and https links (macOS asks the user to confirm). Refused in
+   * development runs. Resolves to the status afterwards.
+   */
+  'default-browser:make-default': {
+    request: noRequest,
+    response: defaultBrowserStatusSchema,
     access: { internal: ['settings'] },
   },
   /** The downloads list, newest first (at most 500). */
@@ -920,6 +958,7 @@ export type EventPayload<C extends EventChannel> = z.output<(typeof eventContrac
 
 export type AppInfo = z.output<typeof appInfoSchema>
 export type WindowState = z.output<typeof windowStateSchema>
+export type DefaultBrowserStatus = z.output<typeof defaultBrowserStatusSchema>
 export type TabId = z.output<typeof tabIdSchema>
 export type TabState = z.output<typeof tabStateSchema>
 export type TabsSnapshot = z.output<typeof tabsSnapshotSchema>

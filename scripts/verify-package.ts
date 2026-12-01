@@ -85,6 +85,19 @@ async function checkMac(app: PackagedApp): Promise<string[]> {
     const text = plistString(plist, key) ?? ''
     if (!text.startsWith('Websites you allow')) failures.push(`Info.plist ${key} is not ours`)
   }
+  // Listed as a web browser (D-052), and the local network prompt says why.
+  if (
+    !/<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>http<\/string>\s*<string>https<\/string>/.test(
+      plist,
+    )
+  )
+    failures.push('Info.plist does not declare the http and https URL schemes')
+  if (!plist.includes('<string>public.html</string>'))
+    failures.push('Info.plist does not declare the HTML document type')
+  if (
+    !(plistString(plist, 'NSLocalNetworkUsageDescription') ?? '').startsWith('Websites you visit')
+  )
+    failures.push('Info.plist NSLocalNetworkUsageDescription is not ours')
   if (!plist.includes('<key>ElectronAsarIntegrity</key>'))
     failures.push('Info.plist lacks ElectronAsarIntegrity (asar integrity cannot be checked)')
   if (process.platform === 'darwin') {

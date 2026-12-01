@@ -66,6 +66,9 @@ export function installApplicationMenu(registry: CommandRegistry): void {
 
   const tabItems = [
     item('new-tab'),
+    item('new-window'),
+    item('new-private-window'),
+    separator,
     item('focus-address-bar'),
     separator,
     item('close-tab'),

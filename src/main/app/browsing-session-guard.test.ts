@@ -1,0 +1,65 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+/**
+ * Keeps every protection of the tabs' sessions in `setupBrowsingSession()` (D-049): a handler
+ * installed on the regular session anywhere else would silently miss private windows.
+ */
+const MAIN = join(import.meta.dirname, '..')
+
+function sources(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) return sources(path)
+    return entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') ? [path] : []
+  })
+}
+
+const files = sources(MAIN).map((path) => ({
+  name: relative(MAIN, path).split('\\').join('/'),
+  text: readFileSync(path, 'utf8'),
+}))
+
+const count = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].length
+
+describe('the tabs’ sessions are configured in one place', () => {
+  it('hands the regular session only to setupBrowsingSession', () => {
+    for (const { name, text } of files) {
+      if (name === 'app/sessions.ts') continue
+      const uses = count(text, /\bbrowsingSession\(\)/g)
+      const setups = count(text, /setupBrowsingSession\(\s*browsingSession\(\)/g)
+      expect({ name, uses }).toEqual({ name, uses: setups })
+    }
+  })
+
+  it('opens private partitions only to set them up or clear them', () => {
+    for (const { name, text } of files) {
+      if (name === 'app/sessions.ts') continue
+      const uses = count(text, /\bfromPartition\(/g)
+      const allowed =
+        count(text, /setupBrowsingSession\(\s*session\.fromPartition\(partition\)/g) +
+        count(text, /sessionOf: \(partition\) => session\.fromPartition\(partition\)/g)
+      expect({ name, uses }).toEqual({ name, uses: allowed })
+    }
+  })
+
+  it('installs session handlers only from the modules setupBrowsingSession uses', () => {
+    const installers = new Set([
+      'app/browsing-session-setup.ts',
+      'permissions/permission-handlers.ts',
+      'protocols/internal-protocol.ts',
+      'protocols/internal-request-gate.ts',
+      'security/spellcheck.ts',
+      // Denies everything to the browser UI's default session.
+      'security/permissions.ts',
+    ])
+    const sessionApi =
+      /\.(setPermissionRequestHandler|setPermissionCheckHandler|setDevicePermissionHandler|setUserAgent|setSpellCheckerLanguages|setSpellCheckerEnabled|setDisplayMediaRequestHandler|setCertificateVerifyProc|setProxy)\(|\.on\('will-download'|\bwebRequest\.on[A-Z]|\bprotocol\.handle\(/g
+    const offenders = files
+      .filter(({ name }) => !installers.has(name))
+      .filter(({ text }) => count(text, sessionApi) > 0)
+      .map(({ name }) => name)
+    expect(offenders).toEqual([])
+  })
+})

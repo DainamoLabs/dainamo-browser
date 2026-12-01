@@ -82,6 +82,15 @@ Note for existing checkouts: before M10, development runs used `Dainamo Browser`
 now the packaged app's directory. Delete or rename it if you do not want the packaged app to
 pick up your old development profile.
 
+**Default browser in development.** Settings → Startup → Default browser shows the status
+but its "Make default" button is disabled in unpackaged runs (`npm run dev`, e2e), and main
+refuses the request too (D-052): registering would send links from other apps to the
+development copy of Electron. Test it with a packaged build (`npm run dist:dir`). On
+Windows the button opens Settings → Default apps instead (untested). To undo
+it on macOS, choose another default browser in System Settings → Desktop & Dock. Links
+from other apps can be simulated in e2e with `app.emit('open-url', …)` and
+`app.emit('second-instance', …)` (`tests/e2e/default-browser.spec.ts`).
+
 A profile contains `profile/dainamo.db` (SQLite, WAL), `profile/wallpaper/`,
 `profile/downloads-pending/`, `logs/main.log` (JSON lines, secrets redacted) and Chromium's
 own data (cookies, cache, local storage) under the same directory.

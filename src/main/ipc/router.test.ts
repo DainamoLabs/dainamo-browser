@@ -120,7 +120,7 @@ describe('IPC router', () => {
   })
 
   describe('emit', () => {
-    const state = { isMaximized: false, isFullScreen: false, isFocused: true }
+    const state = { isMaximized: false, isFullScreen: false, isFocused: true, isPrivate: false }
     const target = (destroyed = false) => ({
       id: 7,
       isDestroyed: () => destroyed,

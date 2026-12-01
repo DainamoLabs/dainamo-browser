@@ -33,13 +33,21 @@ const fakeDownloads = () => ({
 
 let ipc: TestRouter
 let downloads: ReturnType<typeof fakeDownloads>
+/** A private window's downloads page (D-051): its own list. */
+let privateDownloads: ReturnType<typeof fakeDownloads>
+const PRIVATE_DOWNLOADS_PAGE = 66
 const showPage = vi.fn<DownloadHandlerDeps['showPage']>()
 
 beforeEach(() => {
   vi.clearAllMocks()
   ipc = createTestRouter()
   downloads = fakeDownloads()
-  registerDownloadHandlers(ipc.router, { downloads, showPage })
+  privateDownloads = fakeDownloads()
+  registerDownloadHandlers(ipc.router, {
+    downloadsFor: (senderId) =>
+      senderId === PRIVATE_DOWNLOADS_PAGE ? privateDownloads : downloads,
+    showPage,
+  })
 })
 
 const PAGE_CHANNELS = [
@@ -132,5 +140,14 @@ describe('downloads IPC handlers', () => {
       await expect(ipc.call('downloads:show-page', sender)).resolves.toMatchObject(forbidden)
     }
     expect(showPage).toHaveBeenCalledTimes(1)
+  })
+
+  it("acts on the sender window's own list", async () => {
+    // A private downloads page is a downloads page to the router; main picks its list.
+    await expect(ipc.call('downloads:list', SENDERS.downloads)).resolves.toMatchObject({
+      ok: true,
+    })
+    expect(downloads.list).toHaveBeenCalledTimes(1)
+    expect(privateDownloads.list).not.toHaveBeenCalled()
   })
 })

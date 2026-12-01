@@ -79,4 +79,43 @@ describe('download events', () => {
     expect(log.warn).toHaveBeenCalledTimes(1)
     dispose()
   })
+
+  it('leaves out the contents the events are not for (the other window kind)', () => {
+    const ui = contents(1, 'dainamo://ui/')
+    const privateUi = contents(2, 'dainamo://ui/')
+    const privatePage = contents(3, 'dainamo://downloads/')
+    let emit: (event: DownloadEvent) => void = () => undefined
+    const dispose = installDownloadEvents({
+      downloads: {
+        onEvent: (listener) => {
+          emit = listener
+          return () => undefined
+        },
+        summary: () => ({
+          active: 0,
+          receivedBytes: 0,
+          totalBytes: 0,
+          indeterminate: false,
+          started: 0,
+        }),
+      },
+      router: createIpcRouter({
+        ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
+        resolveSurface: () => null,
+        log: { warn: vi.fn(), error: vi.fn() },
+      }),
+      allContents: () => [ui, privateUi, privatePage],
+      resolveSurface: createSurfaceResolver({
+        roleOf: (id) => (id === 3 ? 'tab' : 'browser-ui'),
+        browserUiOrigin: 'dainamo://ui',
+      }),
+      includes: (id) => id !== 1,
+      log: testLogger(),
+    })
+    emit({ kind: 'removed', id: 1 })
+    expect(ui.sent).toEqual([])
+    expect(privateUi.sent).toHaveLength(1)
+    expect(privatePage.sent).toEqual([['downloads:changed', { kind: 'removed', id: 1 }]])
+    dispose()
+  })
 })

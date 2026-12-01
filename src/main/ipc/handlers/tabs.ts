@@ -34,10 +34,13 @@ export function registerTabHandlers(
     if (url !== undefined && !isOpenableUrl(url)) {
       throw new IpcRejection('invalid-request', 'this URL cannot be opened in a tab')
     }
-    return managerFor(senderId).create({
+    const id = managerFor(senderId).create({
       ...(url !== undefined && { url }),
       ...(request?.active !== undefined && { active: request.active }),
     })
+    // A private window opens the regular profile's pages in a regular window (D-050).
+    if (id === null) throw new IpcRejection('invalid-request', 'this page opened in another window')
+    return id
   })
 
   router.handle('tabs:activate', ({ tabId }, { senderId }) => {

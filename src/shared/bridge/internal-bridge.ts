@@ -2,6 +2,7 @@ import type {
   AppInfo,
   Bookmark,
   ClearBrowsingDataRequest,
+  DefaultBrowserStatus,
   Download,
   DownloadDirectoryOutcome,
   DownloadEvent,
@@ -56,6 +57,8 @@ export interface InternalBridge {
   /** Opens a web link from this page (history and bookmark entries, shortcuts). */
   readonly pages: {
     openUrl(url: string, disposition: OpenDisposition): Promise<void>
+    /** The new-tab and downloads pages: whether this tab is in a private window (D-050). */
+    getWindowKind(): Promise<{ readonly isPrivate: boolean }>
   }
   /** The configured search engine (the new-tab page's Enter hint). */
   readonly search: {
@@ -99,6 +102,10 @@ export interface InternalBridge {
     clearBrowsingData(request: ClearBrowsingDataRequest): Promise<void>
     /** Settings changed anywhere. Returns an unsubscribe function. */
     onChanged(listener: (settings: Settings) => void): () => void
+    /** Whether Dainamo opens web links from other apps, and whether it can be made to (D-052). */
+    getDefaultBrowser(): Promise<DefaultBrowserStatus>
+    /** Registers Dainamo for http and https links; rejected in development runs. */
+    makeDefaultBrowser(): Promise<DefaultBrowserStatus>
   }
   /** dainamo://settings only: remembered answers to site permission prompts. */
   readonly permissions: {

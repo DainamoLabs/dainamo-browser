@@ -55,6 +55,11 @@ export interface ContextMenuContext {
   readonly allowInspect: boolean
   /** The page can be printed (not the new-tab page, an error or a crash panel; D-045). */
   readonly canPrint: boolean
+  /**
+   * "Add to Dictionary" is offered. Never in a private window (D-051): the word would be
+   * written to the profile's dictionary (and, on macOS, the user's system dictionary).
+   */
+  readonly canLearnWords: boolean
 }
 
 export type EditCommand =
@@ -211,7 +216,9 @@ export function buildContextMenu(
               word: suggestion,
             }),
           )),
-      item('add-to-dictionary', 'Add to Dictionary', { kind: 'add-to-dictionary', word }),
+      ...(context.canLearnWords
+        ? [item('add-to-dictionary', 'Add to Dictionary', { kind: 'add-to-dictionary', word })]
+        : []),
     ])
   }
 
@@ -326,6 +333,7 @@ export type TabMenuAction =
   | 'new-tab-to-right'
   | 'reload'
   | 'duplicate'
+  | 'move-to-new-window'
   | 'close'
   | 'close-others'
   | 'close-to-right'
@@ -360,6 +368,7 @@ export function buildTabContextMenu({
     { type: 'separator' },
     entry('reload', 'Reload'),
     entry('duplicate', 'Duplicate'),
+    entry('move-to-new-window', 'Move Tab to New Window', count > 1),
     { type: 'separator' },
     entry('close', 'Close Tab'),
     entry('close-others', 'Close Other Tabs', count > 1),

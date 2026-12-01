@@ -6,7 +6,7 @@ import {
 } from 'electron'
 import { evaluateNavigation, evaluateRedirect } from '@shared/security/navigation-policy'
 import type { ContentsRole } from '../app/contents-registry'
-import { urlForLog, type Logger } from '../logging'
+import { urlForLogFrom, type Logger } from '../logging'
 
 export interface HardeningOptions {
   readonly roleOf: (webContentsId: number) => ContentsRole | undefined
@@ -27,17 +27,17 @@ export function installSecurityHardening(options: HardeningOptions): void {
   const { log } = options
   // Certificate errors are never bypassed (docs/security.md, "TLS"). This is Electron's
   // default; handling it explicitly documents and logs it. The tab shows the error panel.
-  app.on('certificate-error', (event, _contents, url, error, _certificate, callback) => {
+  app.on('certificate-error', (event, contents, url, error, _certificate, callback) => {
     event.preventDefault()
-    log.warn('rejected invalid certificate', { url: urlForLog(url), error })
+    log.warn('rejected invalid certificate', { url: urlForLogFrom(contents, url), error })
     callback(false)
   })
 
   // Electron's default picks the first certificate in the store, silently handing the
   // user's identity to any site that requests mutual TLS. Until there is a picker, send none.
-  app.on('select-client-certificate', (event, _contents, url, _list, callback) => {
+  app.on('select-client-certificate', (event, contents, url, _list, callback) => {
     event.preventDefault()
-    log.info('declined TLS client certificate request', { url: urlForLog(url) })
+    log.info('declined TLS client certificate request', { url: urlForLogFrom(contents, url) })
     callback()
   })
 
@@ -48,7 +48,10 @@ export function installSecurityHardening(options: HardeningOptions): void {
     })
 
     contents.setWindowOpenHandler(({ url }) => {
-      log.info('blocked window.open', { contentsId: contents.id, url: urlForLog(url) })
+      log.info('blocked window.open', {
+        contentsId: contents.id,
+        url: urlForLogFrom(contents, url),
+      })
       return { action: 'deny' }
     })
 
@@ -65,7 +68,10 @@ export function installSecurityHardening(options: HardeningOptions): void {
       const decision = evaluateRedirect(details.url)
       if (decision.action === 'allow') return
       details.preventDefault()
-      log.warn('blocked redirect', { url: urlForLog(details.url), contentsId: contents.id })
+      log.warn('blocked redirect', {
+        url: urlForLogFrom(contents, details.url),
+        contentsId: contents.id,
+      })
     })
   })
 }
@@ -78,7 +84,7 @@ function guardNavigation(
   const role = roleOf(contents.id)
   if (role === 'browser-ui' || role === 'suggestions') {
     details.preventDefault()
-    log.warn('blocked browser UI navigation', { url: urlForLog(details.url), role })
+    log.warn('blocked browser UI navigation', { url: urlForLogFrom(contents, details.url), role })
     return
   }
   if (role === undefined && contents.getURL().startsWith('devtools://')) return
@@ -97,6 +103,10 @@ function guardNavigation(
     if (role === 'tab') onExternalNavigation(contents, decision.url, details.initiator?.url ?? '')
     else log.info('external protocol navigation refused', { scheme: decision.url.split(':')[0] })
   } else {
-    log.warn('blocked navigation', { url: urlForLog(details.url), reason: decision.reason, role })
+    log.warn('blocked navigation', {
+      url: urlForLogFrom(contents, details.url),
+      reason: decision.reason,
+      role,
+    })
   }
 }

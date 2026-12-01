@@ -115,11 +115,20 @@ const PARAM_PATTERN = /(^|[?#&;\s])([A-Za-z0-9_.%[\]-]+)=([^&#\s]*)/g
 /** `"name": "value"` pairs inside serialized JSON. */
 const JSON_PAIR_PATTERN = /"([^"\\]{1,100})"(\s*:\s*)"(?:[^"\\]|\\.)*"/g
 
+/**
+ * A URL inside free text (an error message, a stack, a value): `scheme://` up to the next
+ * space, quote or bracket. Its query and fragment are dropped (`QUERY_IN_URL`), so the
+ * personal data they often carry never reaches a log file, whoever logged the string
+ * (Electron's load errors quote the full URL in their message, D-051).
+ */
+const QUERY_IN_URL = /\b([a-z][a-z0-9+.-]*:\/\/[^\s?#'"`<>()[\]{}]*)[?#][^\s'"`<>()[\]{}]*/gi
+
 function scrub(text: string): string {
   let result = text
   for (const [pattern, replacement] of SECRET_PATTERNS) {
     result = result.replace(pattern, replacement)
   }
+  result = result.replace(QUERY_IN_URL, '$1')
   result = result.replace(
     PARAM_PATTERN,
     (match: string, lead: string, name: string, value: string) =>
@@ -271,7 +280,8 @@ function walkContainer(object: object, depth: number, state: Walk): Json {
  * Returns a deep, JSON-safe copy of `value` with secrets removed:
  * - values under secret-looking keys become `'[REDACTED]'`;
  * - secret-looking substrings (bearer tokens, API keys, JWTs, URL credentials, sensitive
- *   query parameters, …) are replaced inside every string;
+ *   query parameters, …) are replaced inside every string, and URLs in strings lose their
+ *   query and fragment;
  * - Errors become `{ name, message, stack, …ownProps, cause? }`;
  * - cycles become `'[Circular]'`, nesting deeper than `MAX_DEPTH` becomes `'[MaxDepth]'`,
  *   and strings are truncated to `MAX_STRING_LENGTH` characters.

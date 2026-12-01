@@ -47,12 +47,16 @@ or smaller.
 - **PDF viewer checks by hand.** A real (pointer) click on the viewer's Download button,
   twice, was not automated (D-047); the PDF's title comes from its URL, not a
   `Content-Disposition` file name.
-- **Multiple windows and private windows.** The UI opens only one window, though the
-  architecture supports more. There is no private or incognito window, which would need an
-  in-memory session partition.
-- **Default-browser registration and opening links from other apps.** There is no
-  `setAsDefaultProtocolClient` and no `open-url` / `second-instance` URL handling, so links
-  clicked in other apps don't open in Dainamo.
+- **Multiple and private windows, default browser: leftovers (D4).** Shipped in D4
+  (D-048 to D-052), with gaps: window positions and sizes are not restored; tabs cannot be
+  dragged between windows; Windows and Linux have no window list in the Window menu; local
+  HTML files opened from other apps are refused. On Windows the default-browser card cannot
+  tell whether Dainamo is the default (it opens Settings → Default apps instead), and on
+  Linux it reads the status once per run (Electron calls xdg tools synchronously). Windows'
+  "Default apps" registration, the private Mark-of-the-Web without `HostUrl` and the Linux
+  desktop entry's MIME types are **unverified** (never run there), as are multiple
+  windows, private windows and incoming links on Windows and Linux in general. The OS may
+  still page a private window's memory to disk.
 - **Importing from other browsers.** No bookmark, history or password import from Chrome,
   Safari or Firefox, and no bookmark HTML import.
 - **Bookmark folders.** The bookmarks list is flat, with no folder UI.
@@ -63,9 +67,9 @@ or smaller.
   to find devices on local network" when a web page reaches the local network, e.g.
   WebRTC, a page loading from `192.168.x.x` or `router.local`, or a script probing the
   LAN. Seen during development on 2026-11-30, raised by web content: Dainamo's own code
-  does no local discovery. Two gaps:
-  - The packaged app's `Info.plist` has no `NSLocalNetworkUsageDescription` (add it in
-    `extendInfo`, `electron-builder.config.ts`), so the prompt can't say why.
+  does no local discovery. Status:
+  - The packaged app's `Info.plist` now has an `NSLocalNetworkUsageDescription` (D4), so
+    the prompt says why; the prompt itself still comes from the OS, not from Dainamo.
   - There is no policy for public websites reaching private-network addresses. Chrome's
     Private Network Access work makes sites ask first. Decide whether pages may reach
     local addresses at all, ask per site (like other permissions, D-032), or allow only

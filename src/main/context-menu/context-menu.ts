@@ -42,6 +42,8 @@ export interface PageContextMenuDeps {
   readonly allowInspect: boolean
   /** Prints the page of the tab with webContents `contentsId` (D-045). */
   readonly print: (contentsId: number) => void
+  /** A private window: words are never added to the dictionary (D-051). */
+  readonly isPrivate: boolean
   readonly log: Logger
 }
 
@@ -99,7 +101,12 @@ function edit(contents: WebContents, command: Extract<ContextAction, { kind: 'ed
 }
 
 /** Actions both kinds of menu share; false for the ones only a tab's page can run. */
-function runCommon(contents: WebContents, action: ContextAction, log: Logger): boolean {
+function runCommon(
+  contents: WebContents,
+  action: ContextAction,
+  log: Logger,
+  canLearnWords: boolean,
+): boolean {
   switch (action.kind) {
     case 'copy-text':
       clipboard.writeText(action.text).catch((error: unknown) => {
@@ -113,6 +120,10 @@ function runCommon(contents: WebContents, action: ContextAction, log: Logger): b
       contents.replaceMisspelling(action.word)
       return true
     case 'add-to-dictionary':
+      if (!canLearnWords) {
+        log.warn('refused to add a word to the dictionary from a private window')
+        return true
+      }
       // Electron writes the word to the profile's custom dictionary and, on macOS, to the
       // user's system dictionary too (D-038).
       if (!contents.session.addWordToSpellCheckerDictionary(action.word)) {
@@ -141,6 +152,7 @@ export function attachPageContextMenu(
       askWhereToSave: deps.askWhereToSave(),
       allowInspect: deps.allowInspect,
       canPrint: state.error === null && !state.isCrashed && isPrintablePage(state.url),
+      canLearnWords: !deps.isPrivate,
     }
     const document = tab.document
     popup(buildContextMenu(params, context), deps.window, (action) => {
@@ -176,7 +188,7 @@ function runPageAction(
   action: ContextAction,
   deps: PageContextMenuDeps,
 ): void {
-  if (runCommon(contents, action, deps.log)) return
+  if (runCommon(contents, action, deps.log, !deps.isPrivate)) return
   switch (action.kind) {
     case 'open-in-background':
       deps.openInBackground(contents.id, action.url)
@@ -209,6 +221,8 @@ function runPageAction(
 export interface BrowserUiContextMenuDeps {
   readonly window: BrowserWindow
   readonly searchEngine: () => SearchEngine
+  /** A private window: words typed there are never added to the dictionary (D-051). */
+  readonly isPrivate: boolean
   readonly log: Logger
 }
 
@@ -230,11 +244,12 @@ export function attachBrowserUiContextMenu(
       askWhereToSave: false,
       allowInspect: false,
       canPrint: false,
+      canLearnWords: !deps.isPrivate,
     }
     popup(buildContextMenu(params, context), deps.window, (action) => {
       if (contents.isDestroyed()) return
       try {
-        if (!runCommon(contents, action, deps.log)) {
+        if (!runCommon(contents, action, deps.log, !deps.isPrivate)) {
           deps.log.warn('ignored a page-only context menu item in the browser UI', {
             action: action.kind,
           })
@@ -257,6 +272,8 @@ export interface TabContextMenuDeps {
   readonly canReopen: () => boolean
   /** Runs "reopen closed tab" in this window (the command registry). */
   readonly reopenClosedTab: () => void
+  /** Moves the tab to a new window of the same kind, keeping its page (D-048). */
+  readonly moveToNewWindow: (tabId: TabId) => void
   readonly log: Logger
 }
 
@@ -282,6 +299,9 @@ export function showTabContextMenu(tabId: TabId, deps: TabContextMenuDeps): void
         return
       case 'duplicate':
         manager.duplicate(tabId)
+        return
+      case 'move-to-new-window':
+        deps.moveToNewWindow(tabId)
         return
       case 'close':
         manager.close(tabId)

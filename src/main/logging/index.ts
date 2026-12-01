@@ -9,3 +9,5 @@ export type {
   LogThreshold,
 } from './logger'
 export { isSensitiveKey, redact, redactString, REDACTED, urlForLog } from './redact'
+export { PRIVATE_URL, privateLogger, urlForLogFrom } from './private-logger'
+export type { SessionOwner } from './private-logger'

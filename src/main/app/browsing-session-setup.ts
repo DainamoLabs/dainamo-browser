@@ -1,0 +1,79 @@
+import type { DownloadItem, Event as ElectronEvent, Session, WebContents } from 'electron'
+import { PRIVATE_INTERNAL_HOSTS } from '@shared/internal-url'
+import type { Platform } from '@shared/platform'
+import type { DownloadManager } from '../downloads/download-manager'
+import type { Logger } from '../logging'
+import {
+  installWebPermissions,
+  type PermissionHandlerDeps,
+} from '../permissions/permission-handlers'
+import { installInternalRequestGate } from '../protocols/internal-request-gate'
+import { serveInternalProtocol, type ServeOptions } from '../protocols/internal-protocol'
+import { configureSpellcheck } from '../security/spellcheck'
+
+/** Which tabs a session serves: the regular profile's, or private windows' (D-049). */
+export type BrowsingSessionKind = 'regular' | 'private'
+
+export interface BrowsingSessionDeps {
+  readonly kind: BrowsingSessionKind
+  /** Site permission prompts and the decisions they remember (on disk, or in memory). */
+  readonly permissions: PermissionHandlerDeps
+  /** The Chrome-compatible user agent (`browserUserAgent()`). */
+  readonly userAgent: string
+  readonly platform: Platform | NodeJS.Platform
+  /** dainamo:// pages for tabs (the `pages` zone). */
+  readonly protocol: Omit<ServeOptions, 'hosts'>
+  /** Downloads started in the session's tabs. */
+  readonly downloads: Pick<DownloadManager, 'handle'>
+  readonly log: Logger
+}
+
+/**
+ * Everything a tabs' session needs, applied the same way to the regular browsing session and
+ * to every private one (D-049), so a private window never misses a protection:
+ * - site permission request, check and device handlers (D-032);
+ * - the Chrome-compatible user agent;
+ * - spell checking policy (D-038; also applied on `session-created`);
+ * - internal pages (`pages` zone; a private session serves only newtab and downloads, D-050)
+ *   and the gate that keeps web pages from loading internal resources;
+ * - downloads through the download manager (save path, budget D-028, quarantine).
+ *
+ * App-wide protections cover every session without per-session setup: certificate errors
+ * and client certificates (`hardening.ts`), HTTP authentication (`http-auth.ts`), the
+ * navigation and window-open guards (`web-contents-created`), and the PDF viewer, which
+ * Electron provides in every session. Returns a function that removes what it installed.
+ */
+export function setupBrowsingSession(target: Session, deps: BrowsingSessionDeps): () => void {
+  const disposers: (() => void)[] = []
+  disposers.push(installWebPermissions(target, deps.permissions))
+  target.setUserAgent(deps.userAgent)
+  configureSpellcheck(target, deps.platform)
+  disposers.push(
+    serveInternalProtocol(target, 'pages', {
+      ...deps.protocol,
+      ...(deps.kind === 'private' && { hosts: PRIVATE_INTERNAL_HOSTS }),
+    }),
+  )
+  disposers.push(installInternalRequestGate(target, deps.log))
+  const onWillDownload = (
+    event: ElectronEvent,
+    item: DownloadItem,
+    contents: WebContents | undefined,
+  ) => {
+    // Refused downloads are cancelled before Chromium writes anything.
+    if (!deps.downloads.handle(item, contents?.id)) event.preventDefault()
+  }
+  target.on('will-download', onWillDownload)
+  disposers.push(() => {
+    target.off('will-download', onWillDownload)
+  })
+  return () => {
+    for (const dispose of disposers.reverse()) {
+      try {
+        dispose()
+      } catch (error) {
+        deps.log.error('could not remove a session handler', { kind: deps.kind, error })
+      }
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import { net, protocol, type Session } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { INTERNAL_SCHEME } from '@shared/internal-url'
+import { INTERNAL_SCHEME, parseInternalUrl, type InternalHost } from '@shared/internal-url'
 import { PRODUCTION_CSP } from '@shared/security/csp'
 import type { Logger } from '../logging'
 import type { WallpaperStore } from '../services/wallpaper'
@@ -45,6 +45,11 @@ export interface ServeOptions {
   readonly favicons: Pick<FaviconStore, 'iconForPage'>
   /** Serves `/_wallpaper` on dainamo://newtab. */
   readonly wallpaper: Pick<WallpaperStore, 'read'>
+  /**
+   * The `pages` zone serves only these hosts when set: a private window's session has the
+   * new-tab and downloads pages and nothing else (D-050).
+   */
+  readonly hosts?: readonly InternalHost[]
 }
 
 /**
@@ -68,6 +73,7 @@ export function serveInternalProtocol(
   target.protocol.handle(INTERNAL_SCHEME, async (request) => {
     if (request.method !== 'GET' && request.method !== 'HEAD')
       return plain(405, 'Method not allowed')
+    if (zone === 'pages' && !servesHost(request.url, options.hosts)) return plain(404, 'Not found')
 
     const faviconPage = resolveFaviconRequest(request.url, zone)
     if (faviconPage !== null) return serveFavicon(faviconPage, request.method, options)
@@ -159,6 +165,13 @@ async function serveWallpaper(request: Request, options: ServeOptions): Promise<
       },
     },
   )
+}
+
+/** Whether a `pages` zone limited to `hosts` (if it is) serves `url`'s host. */
+export function servesHost(url: string, hosts: readonly InternalHost[] | undefined): boolean {
+  if (hosts === undefined) return true
+  const host = parseInternalUrl(url)
+  return host !== null && hosts.includes(host)
 }
 
 function isNotFound(error: unknown): boolean {

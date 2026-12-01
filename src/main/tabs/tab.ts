@@ -158,10 +158,13 @@ export class Tab {
    * (copy, paste, …) only run if the page has not changed since the menu opened.
    */
   private documentGeneration = 0
+  /** The owning window's callbacks; replaced when the tab moves to another window. */
+  private hooks: TabHooks
 
   constructor(private readonly options: TabOptions) {
     this.id = options.id
     this.view = options.view
+    this.hooks = options.hooks
     this.auth = new AuthPrompts({
       tabId: options.id,
       log: options.log,
@@ -173,7 +176,7 @@ export class Tab {
         if (!this.contents.isDestroyed()) this.contents.reload()
       },
       shown: (takeFocus) => {
-        options.hooks.onAuthPrompt?.(this, takeFocus)
+        this.hooks.onAuthPrompt?.(this, takeFocus)
       },
     })
     this.contents = options.view.webContents
@@ -538,6 +541,11 @@ export class Tab {
     return this.finder.isOpen && (this.finder.state?.query ?? '') !== ''
   }
 
+  /** The tab moved to another window (D-048): that window's manager gets its events now. */
+  setHooks(hooks: TabHooks): void {
+    this.hooks = hooks
+  }
+
   /** Destroys the webContents. Safe to call more than once. */
   dispose(): void {
     if (this.disposed) return
@@ -558,7 +566,7 @@ export class Tab {
     )
     if (!changed) return
     this.state = next
-    this.options.hooks.onChange(this)
+    this.hooks.onChange(this)
   }
 
   private navigationState(): Partial<MutableState> {
@@ -595,7 +603,7 @@ export class Tab {
     const contents = this.contents
 
     // Replaces the deny-all handler installed by the global hardening for this webContents.
-    contents.setWindowOpenHandler((details) => this.options.hooks.onWindowOpen(this, details))
+    contents.setWindowOpenHandler((details) => this.hooks.onWindowOpen(this, details))
 
     contents.on('did-start-loading', () => {
       this.update({ isLoading: true, isCrashed: false })

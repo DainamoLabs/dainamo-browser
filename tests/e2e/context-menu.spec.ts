@@ -403,6 +403,7 @@ test('the browser UI: an edit menu for its fields, and the tab strip menu', asyn
     '-',
     'reload',
     'duplicate',
+    'move-to-new-window',
     '-',
     'close',
     'close-others',

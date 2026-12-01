@@ -1355,3 +1355,169 @@ gap).
 
 **Not done:** the viewer's annotation saving and its "open with" menus were not exercised;
 Windows and Linux never run. Check by hand: click the viewer's Download button twice.
+
+### D-048 — Multiple windows: commands act on their own window, the most recent one otherwise; tabs move without reloading (2026-11-30)
+
+**Context:** Phase 1 opened one window, though every window already had its own
+`TabManager`. A daily-driver browser needs more than one window.
+
+**Decision:**
+
+- Cmd/Ctrl+N and File → New Window open a regular window with a new tab. New windows
+  cascade 24 px from the most recent window, kept inside that display's work area.
+- **Which window a command acts on:** the window whose page or browser UI sent it, then the
+  focused window, then the most recently focused one (`WindowOrder`). A menu click with no
+  focused window (macOS) therefore acts on the window the user last used.
+- **Move Tab to New Window** (tab context menu, enabled with more than one tab) hands the
+  tab's live `WebContentsView` to a new window: `TabManager.release` detaches it and
+  `adoptMoved` registers it with the new window's hooks (`Tab.setHooks`). The page is not
+  reloaded and keeps its state. The window it left removes its listeners on the page, so it
+  keeps no reference to it. An unloaded (restored, never activated) tab moves as its
+  saved entries. A window's only tab cannot be moved.
+- **Session restore** saves and restores every regular window (as before, one saved window
+  per ordinal). **Window bounds are not saved**: storing them needs a migration, and D5
+  owns the next one. Restored windows open at the default size, cascaded.
+- **Last window:** on macOS, closing the last window keeps the app running and `activate`
+  opens a window; on Windows and Linux closing the last window quits (unchanged). Private
+  windows never count as the window that keeps the session: closing the last _regular_
+  window saves the session as it was.
+- **Window menu:** on macOS the Window menu (`role: 'windowMenu'`) lists open windows;
+  private ones carry "(Private)" in their title. Windows and Linux have no window list in
+  the menu: the taskbar lists windows there.
+
+**Rejected:** dragging tabs between windows (later); recreating the moved tab from its
+history (it would reload and lose page state).
+
+**Not done:** window bounds; tab drag between windows; Windows and Linux never run.
+
+### D-049 — Private windows: one in-memory partition per private session, set up by the same function as regular browsing (2026-11-30)
+
+**Context:** A private window needs storage that never reaches disk and protections that
+can never drift from the regular session's.
+
+**Decision:**
+
+- Private tabs use `session.fromPartition('dainamo-private-<n>')` (no `persist:` prefix:
+  in memory). All private windows open at the same time share one partition (as in Chrome).
+  When the last private window closes, the session ends: its partition is cleared
+  (`clearData`, `clearStorageData`, `clearCache`, `clearCodeCaches`, `clearAuthCache`,
+  `clearHostResolverCache`) and the next private window uses `dainamo-private-<n+1>`.
+  Rotating matters because Electron cannot clear everything a session holds (zoom levels,
+  HSTS state); a fresh partition starts empty. The old, cleared in-memory session object
+  stays in memory until the app quits (Electron cannot destroy a session).
+- **One setup function:** `setupBrowsingSession()` (`src/main/app/browsing-session-setup.ts`)
+  installs, on the regular and on each private session, the permission request, check and
+  device handlers, the user agent, spell-check settings, the `dainamo://` page protocol,
+  the internal request gate and the `will-download` handler. Its unit test asserts that
+  both kinds install the same set, and a source-scanning test
+  (`browsing-session-guard.test.ts`) fails if any other module hands the regular session
+  to anything but `setupBrowsingSession`, opens a partition for anything but setting it up
+  or clearing it, or installs session handlers (permissions, `will-download`,
+  `webRequest`, protocols, user agent, spell check) outside the modules it uses. App-wide
+  protections (`certificate-error`, client
+  certificates, HTTP authentication, the navigation and window-open guards,
+  `secureWebPreferences()`) already cover every session.
+- Each private session gets its own download manager (memory repository), in-memory
+  permission store and favicon loader, all dropped with the session.
+
+**Rejected:** one private partition for the app's lifetime (zoom/HSTS would leak between
+private sessions); a partition per private window (Chrome shares one across windows).
+
+### D-050 — A private window shows only the new-tab and downloads pages; other internal pages open in a regular window (2026-11-30)
+
+**Context:** Settings, history and bookmarks show and change the regular profile. Showing
+them in a private window would mix the two, and history would show regular browsing in a
+window the user thinks of as separate.
+
+**Decision:** the private session's `dainamo://` handler serves only `newtab` and
+`downloads` (`PRIVATE_INTERNAL_HOSTS`); any other host returns 404 there, whatever asks.
+Opening settings, history or bookmarks from a private window (menu, shortcut, typed
+address, link) opens it in the most recent regular window, creating one if needed; Show
+Settings switches to that window's settings tab if it has one. The
+private new-tab page explains what private mode does and does not do, and has no
+customisation or AI controls. The private downloads page lists only that session's
+downloads, with a note that the list is forgotten.
+
+### D-051 — Nothing from a private window reaches disk, except downloaded files and bookmarks the user adds (2026-11-30)
+
+**Decision:**
+
+- **History, typed counts:** private windows get no history service at all (the guard is
+  in the wiring, `index.ts`).
+- **Favicons:** each private session has its own favicon loader with no store
+  (`store: null`): it neither writes nor reads the profile's icon store, since serving a
+  stored icon without fetching it would tell the site the visitor has been there before.
+  Its memory (icons that failed) is dropped when the session ends.
+- **Session restore:** private windows are never saved or restored. Their closed tabs go
+  to a separate in-memory stack: reopen in a regular window never restores a private tab,
+  and the stack is dropped with the private session.
+- **Permissions:** decisions live in memory for the private session only; regular
+  decisions are not inherited (a private window asks again).
+- **Downloads:** the file is saved where the user chose (that is the point of a download);
+  the list is in memory. A partial file left by a crash mid-download stays on disk. The
+  file is still marked as downloaded from the internet, without its source: on Windows the
+  Mark-of-the-Web keeps `ZoneId=3` and omits `HostUrl` (untested there); on macOS the
+  quarantine attribute holds no URL and no "where from" is written (checked in e2e).
+- **Suggestions:** from bookmarks and the window's own tabs, never history.
+- **Bookmarks:** adding one from a private window is allowed and saved (the user asked).
+- **Spelling:** "Add to Dictionary" is not offered in private windows (pages or the browser
+  UI), and main refuses it there: it writes to the profile's dictionary and, on macOS, the
+  user's system dictionary.
+- **Logging:** the log file is on disk, so logs about private windows show `[private]`
+  instead of page addresses and file names. Every logger a private window uses (tabs,
+  window, suggestions, context menu, permissions, downloads, favicons) is wrapped in
+  `privateLogger()`, which replaces values under address- and file-like keys at any depth,
+  URLs and quoted file paths inside any string (the message and error messages included),
+  and reduces Errors to name, scrubbed message and codes (Electron's load errors quote the
+  full URL in their message and carry a `url` field). The app-wide certificate, sign-in and
+  navigation-guard handlers use `urlForLogFrom()` (an in-memory session means private).
+  For every window, the shared redaction now drops the query and fragment of any URL in a
+  logged string, so the "logs never contain query strings" rule also holds for error
+  messages (it did not before D4). The e2e test reads the log file after failed loads in
+  both kinds of window.
+- A visible "Private" badge in the toolbar, a darker surface and "(Private)" in the window
+  title.
+
+**Not done:** Chromium's own caches in memory are cleared, but the OS may page memory to
+disk; nothing protects against that.
+
+### D-052 — Default browser and links from other apps: http(s) only, into the most recent regular window (2026-11-30)
+
+**Decision:**
+
+- **Settings → Startup → Default browser** shows whether Dainamo is the default and a
+  button. Channels `default-browser:get-status` / `make-default`, `internal:['settings']`
+  only. By platform:
+  - **macOS:** `isDefaultProtocolClient('http')` and `'https'`, read each time; "Make
+    default" calls `setAsDefaultProtocolClient` for both.
+  - **Windows (untested):** those calls use the user's `Software\Classes` keys, which
+    Windows 10 and 11 ignore in favour of the choice in Settings, so they could report
+    "default" while another browser opens links. The status is shown as unknown and the
+    button, "Open Windows Settings", opens the fixed URL `ms-settings:defaultapps` with
+    `shell.openExternal`; nothing is registered.
+  - **Linux (untested):** Electron runs `xdg-settings`/`xdg-mime` synchronously on the
+    main thread, so the status is read once and again only after "Make default"; a change
+    made in the desktop's settings shows after a restart.
+    Unpackaged runs (dev, e2e) never register: the button is disabled with an explanation
+    and the handler refuses (registering would hand the user's links to a development copy
+    of Electron). The OS may ask the user to confirm (macOS does), so the status is read
+    again when the page becomes visible.
+- **Packaging:** macOS `CFBundleURLTypes` (http, https) and `CFBundleDocumentTypes`
+  (`public.html`, `public.xhtml`, role Viewer, rank Alternate: never takes HTML files
+  over), which is what makes macOS list Dainamo as a browser; Linux desktop entry
+  `MimeType=x-scheme-handler/http;x-scheme-handler/https`; `NSLocalNetworkUsageDescription`
+  for the local network prompt. `npm run test:packaged` checks the macOS keys. Windows
+  (NSIS registry entries) and Linux are **unverified**.
+- **Incoming URLs:** `open-url` (macOS) is registered before `ready` and queued until the
+  first window can open; command-line URLs at startup and in `second-instance` (Windows,
+  Linux; listened to from the start, so a link sent while the app starts waits in the same
+  queue) are read from argv (only arguments starting with `http://` or `https://`). Each
+  event accepts at most 20 URLs, each at most 8192 characters, http(s) only, without
+  credentials, and through the navigation policy; refusals are logged at debug with the
+  reason only, never the URL. Accepted URLs open as new tabs in the most recent regular
+  window (never a private one), or in a new window, which comes to the front.
+- **`open-file`** (an HTML file opened with Dainamo on macOS) is refused and logged with
+  the file extension only: tabs never load `file:` URLs.
+
+**Not done:** Windows "Default apps" registration (NSIS registry capabilities) beyond what
+electron-builder writes; opening local HTML files; Windows and Linux never run.

@@ -48,7 +48,13 @@ const run = (
   })
   const event = { preventDefault: vi.fn() }
   const respond = vi.fn()
-  const contents = contentsId === null ? null : ({ id: contentsId } as unknown as WebContents)
+  const contents =
+    contentsId === null
+      ? null
+      : ({
+          id: contentsId,
+          session: { isPersistent: () => true },
+        } as unknown as WebContents)
   handler(event as unknown as Event, contents, details, authInfo, respond)
   return { event, respond }
 }

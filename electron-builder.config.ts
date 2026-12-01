@@ -30,6 +30,27 @@ const MAC_USAGE_DESCRIPTIONS = {
   // Screen and audio capture (getDisplayMedia) is not promptable and has no handler (D-032).
   NSAudioCaptureUsageDescription:
     'Dainamo Browser does not let websites record audio from other apps.',
+  // macOS 15+ asks before a web page reaches the local network (MISSING_FEATURES.md, "Local
+  // network access"); this is what the prompt says.
+  NSLocalNetworkUsageDescription:
+    'Websites you visit can connect to devices on your local network, such as a router.',
+} as const
+
+/**
+ * What makes macOS list Dainamo as a web browser (D-052): it opens http and https links, and
+ * can view HTML documents. The document type ranks as Alternate, so installing Dainamo never
+ * takes HTML files over; opening a local file is refused (file: URLs are not openable).
+ */
+const MAC_BROWSER_TYPES = {
+  CFBundleURLTypes: [{ CFBundleURLName: 'Web site URL', CFBundleURLSchemes: ['http', 'https'] }],
+  CFBundleDocumentTypes: [
+    {
+      CFBundleTypeName: 'HTML document',
+      CFBundleTypeRole: 'Viewer',
+      LSHandlerRank: 'Alternate',
+      LSItemContentTypes: ['public.html', 'public.xhtml'],
+    },
+  ],
 } as const
 
 /** The Electron binary inside the unpacked app, where the fuses live. */
@@ -92,7 +113,7 @@ const config: Configuration = {
     entitlementsInherit: 'build/entitlements.mac.plist',
     // Notarizes only when signing and Apple credentials (APPLE_*) are set.
     notarize: signing,
-    extendInfo: MAC_USAGE_DESCRIPTIONS,
+    extendInfo: { ...MAC_USAGE_DESCRIPTIONS, ...MAC_BROWSER_TYPES },
   },
   dmg: { writeUpdateInfo: false },
 
@@ -116,6 +137,8 @@ const config: Configuration = {
     category: 'Network',
     synopsis: 'An open-source, AI-first desktop web browser',
     maintainer: 'Dainamo Labs',
+    // The desktop entry's MimeType: web links (D-052). Unverified: the deb was never installed.
+    mimeTypes: ['x-scheme-handler/http', 'x-scheme-handler/https'],
   },
 }
 

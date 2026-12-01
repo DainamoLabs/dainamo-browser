@@ -26,7 +26,11 @@ export type FaviconFetch = (
 
 export interface FaviconLoaderOptions {
   readonly log: Logger
-  readonly store: FaviconStore
+  /**
+   * The profile's icon store, or null for a private browsing session (D-051): then nothing
+   * is read from or written to it, and icons live only in the tabs that show them.
+   */
+  readonly store: FaviconStore | null
   readonly maxBytes?: number
   readonly timeoutMs?: number
   /** Size of the in-memory cache of URLs that yielded no icon. */
@@ -127,6 +131,7 @@ export function createFaviconLoader(options: FaviconLoaderOptions): FaviconLoade
 
   /** Saves new bytes (if any) and links the page to the icon, within the write budget. */
   async function persist(url: string, found: Found, pageUrl: string): Promise<void> {
+    if (store === null) return
     const newBytes = found.save ? found.image.data.byteLength : 0
     if (!spend(newBytes)) return
     if (found.save) await guarded('write', () => store.saveIcon(url, found.image), undefined)
@@ -143,14 +148,14 @@ export function createFaviconLoader(options: FaviconLoaderOptions): FaviconLoade
       const image = parseImageDataUrl(url, maxBytes)
       if (image === null) return null
       // Keyed by content hash: if it is stored, it is identical.
-      const stored = await guarded('read', () => store.iconByUrl(url), null)
+      const stored = store === null ? null : await guarded('read', () => store.iconByUrl(url), null)
       return { image, save: stored === null }
     }
     if (!url.startsWith('https://') && !url.startsWith('http://')) return null
     if (isPrivateHost(url) && !isPrivateHost(request.pageUrl)) return null
     if (noIcon.has(url)) return null
 
-    const stored = await guarded('read', () => store.iconByUrl(url), null)
+    const stored = store === null ? null : await guarded('read', () => store.iconByUrl(url), null)
     if (stored !== null && now() - stored.fetchedAt < maxAgeMs)
       return { image: stored, save: false }
 
@@ -193,7 +198,8 @@ export function createFaviconLoader(options: FaviconLoaderOptions): FaviconLoade
     },
 
     async storedIcon(pageUrl) {
-      const stored = await guarded('read', () => store.iconForPage(pageUrl), null)
+      const stored =
+        store === null ? null : await guarded('read', () => store.iconForPage(pageUrl), null)
       return stored === null ? null : toDataUrl(stored)
     },
   }

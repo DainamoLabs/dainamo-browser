@@ -885,6 +885,7 @@ All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public 
 | Action                              | Shortcut                                                                         |
 | ----------------------------------- | -------------------------------------------------------------------------------- |
 | New tab / close tab / reopen closed | ⌘T / ⌘W / ⌘⇧T                                                                    |
+| New window / new private window     | ⌘N / ⌘⇧N (D4)                                                                    |
 | Focus address bar                   | ⌘L, F6, Alt+D (Win/Linux)                                                        |
 | Reload / hard reload / stop         | ⌘R, F5 / ⌘⇧R / Esc                                                               |
 | Back / forward                      | ⌘[ / ⌘], Alt+← / Alt+→ (Win/Linux)                                               |
@@ -1116,10 +1117,83 @@ over a 401 page reached by POST re-submits it (D-046). The PDF title comes from 
 not a `Content-Disposition` name. Not built: print preview, saving HTTP credentials,
 NTLM/Kerberos testing.
 
+### D4 — Multiple windows, private windows and default browser
+
+- Multiple windows: Cmd/Ctrl+N and File → New Window; commands act on the window they come
+  from, then the focused one, then the most recent one; session restore covers every
+  regular window (window bounds are not saved: that needs a migration); Move Tab to New
+  Window keeps the page running; macOS keeps running with no window and `activate` opens
+  one, Windows/Linux quit with the last window; the macOS Window menu lists windows (D-048).
+- Private windows: Cmd/Ctrl+Shift+N and File → New Private Window; one in-memory partition
+  per private session, cleared and rotated when the last private window closes, set up by
+  the same `setupBrowsingSession()` as regular browsing (D-049); only the new-tab and
+  downloads pages are served there, other internal pages open in a regular window (D-050);
+  no history, favicons, session, permission decisions or downloads list on disk, no reads
+  of the profile's icon store, no "Add to Dictionary", downloads marked without their
+  source, page addresses and file names in logs replaced by `[private]` (at any depth and
+  in error messages), a Private badge and an explanatory new-tab page (D-051).
+- Logs for every window: URLs inside logged strings lose their query and fragment.
+- Default browser and links from other apps: a Settings card with the status and "Make
+  default" (disabled in development runs; on Windows "Open Windows Settings" with the
+  status unknown; on Linux the status read once); http/https URL types, HTML document types,
+  Linux MIME types and `NSLocalNetworkUsageDescription` in packaging; `open-url`,
+  startup argv and `second-instance` URLs checked (http(s), at most 20 per event) and
+  opened in the most recent regular window; `open-file` refused (D-052).
+
+**Status: done (2026-11-30).** Verified results (macOS arm64): `npm run check` passes with
+1,352 unit tests in 118 files (new: the shared session setup (both kinds install the
+same handlers; private serves only `newtab`/`downloads`), a source-scanning guard that
+session handlers are installed only through it, private session lifecycle and clearing
+(each session its own favicon loader), memory permissions and download repository, incoming-URL checks and queue,
+default-browser status and refusal when unpackaged (Windows opens Settings and reports
+unknown, Linux asks the system once), the default-browser and window-kind channels (valid,
+invalid, forbidden surface), window order, the private logger (errors, nested values,
+messages) and `urlForLogFrom`, query stripping in all logged strings, the store-less
+favicon loader, no "Add to Dictionary" in private windows, the private Mark-of-the-Web
+without `HostUrl`, bindings and the tab menu item).
+`npm run test:e2e` passes with 155 tests (new: 4 windows, 7 private, 4 default-browser):
+a new window and Cmd/Ctrl+N, shortcuts acting on their own window, a menu command acting
+on the most recent window, Move Tab to New Window without a new request, with page
+state kept and no listener left behind by the old window, restore of two regular windows with a private one never saved; private
+cookie isolation both ways, the badge and explainer, no history/favicon/session/download/
+permission rows in the profile while the downloaded file is saved (on macOS quarantined
+with no source URL), a log file without the private window's host, path, query or file
+name and without the regular window's query after failed loads in both, the private window
+fetching an icon the profile had stored, a permission asked and
+not stored, certificate errors refused, the partition's cookies gone after the last
+private window closes and a new private window starting empty, reopen never crossing
+kinds, settings/history from a private window opening in a regular one (and one created
+when none is left), the private session answering 404 for them; the default-browser
+button disabled in development and its channel refusing; `open-url` and
+`second-instance` URLs opening in the regular window, never the private one, and
+non-http(s), credentialed and oversized URLs refused; macOS opening a window for a link
+when none is open. `npm run dist:dir && npm run test:packaged` passes and checks the new
+Info.plist keys (`CFBundleURLTypes` http/https, `public.html`,
+`NSLocalNetworkUsageDescription`). Mutation checks: skipping the request gate for private
+sessions in `setupBrowsingSession` fails its unit test; giving private windows the history
+service fails the "nothing reaches the profile" e2e test (a second history row); letting
+the private favicon loader persist fails the same test; giving the private loader the
+profile's store fails that test and the icon test; passing Errors through `privateLogger`
+unchanged fails 2 unit tests and the log check (host in the log); keeping URL queries in
+logged strings fails a unit test and the log check (the regular query in the log); a
+module installing a `will-download` handler on `browsingSession()` fails 2 guard tests; collecting private windows into
+the saved session failed the restore e2e test (found and fixed during D4).
+
+Limitations: **Windows and Linux were never run**: their last-window behavior, argv and
+`second-instance` handling were only emulated, and NSIS/deb registration as a browser is
+unverified. Window positions and sizes are not restored. The Window menu lists windows
+only on macOS. Old private partitions are cleared but stay in memory until quit. A partial
+download interrupted by a crash in a private window stays on disk. Real default-browser
+registration (and the macOS confirmation dialog) was not exercised: only packaged builds
+can register. On Windows the status is always "unknown" and the button only opens
+Settings; on Linux a change made outside Dainamo shows after a restart. Local HTML files
+opened from other apps are refused. "Add to Dictionary" in private windows was checked in
+unit tests only.
+
 ## Out of scope for Phase 1 (tracked)
 
 - Bookmark folders UI and bookmark import.
-- Multiple windows. The architecture supports them; the UI only opens one.
+- Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)
 - Tab discarding under memory pressure.
 - A light theme.
 - All real AI functionality.

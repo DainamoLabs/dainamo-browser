@@ -280,6 +280,40 @@ Deny by default (D-032; details in architecture.md, "Permissions").
   reputation checks. Chromium's own checks in Electron are not relied on. Executables are
   saved like any other file (never run).
 
+### Private windows (D4)
+
+- A private window's tabs use an in-memory partition (`dainamo-private-<n>`), cleared and
+  replaced when the last private window closes (D-049). It is set up by the same
+  `setupBrowsingSession()` as the regular session, so permission handling, the request
+  gate, the page protocol and downloads cannot differ; its unit test asserts both kinds
+  install the same handlers, and `browsing-session-guard.test.ts` fails if session
+  handlers are installed anywhere else. Everything app-wide (TLS, client certificates, HTTP auth,
+  navigation and window-open guards, `secureWebPreferences()`) applies unchanged.
+- Nothing about private browsing is written to the profile: no history, typed counts or
+  favicons, no saved session, no permission decisions, no downloads list (D-051). Only
+  downloaded files and bookmarks the user adds reach disk; a downloaded file's
+  internet mark names no source (no Windows `HostUrl`, no macOS "where from"). "Add to
+  Dictionary" is not offered. Private closed tabs never reopen in a regular window.
+- Private windows never read the profile either where a site could notice: their favicon
+  loader has no store, so a stored icon can never be served without asking the site.
+- Logs about private windows show `[private]` instead of page addresses and file names,
+  at any depth and inside error messages (see "Logging URLs").
+- The private session serves only `dainamo://newtab` and `dainamo://downloads` (D-050).
+  Pages that show or change the profile open in a regular window.
+- Private mode does not hide the user from websites, their network or their ISP; the
+  private new-tab page says so.
+
+### Links from other apps (D4)
+
+- URLs from `open-url`, the command line and `second-instance` are untrusted input: at
+  most 20 per event, each at most 8192 characters, http(s) only, no credentials, and
+  through the navigation policy. Refusals are logged at debug with the reason, never the
+  URL. Accepted URLs open in a regular window, never a private one (D-052).
+- `open-file` is refused: tabs never load `file:` URLs.
+- Only packaged builds can register as the default browser; development and e2e runs
+  refuse in main, not only in the UI. On Windows nothing is registered: the button opens
+  the fixed `ms-settings:defaultapps` page, the only non-web URL main hands to the system.
+
 ### Session restore
 
 The saved session (only kept while "Continue where you left off" is chosen) stores each
@@ -503,6 +537,11 @@ Browser UI, DevTools) exists only in unpackaged builds.
 Logs record URLs via `urlForLog()`, which keeps only origin and path, never query strings
 or fragments. Redaction (`src/main/logging/redact.ts`) also scrubs tokens from free text,
 including OAuth `#access_token=` fragments and `code`, `session` and `otp` parameters.
+The redaction also drops the query and fragment of every URL inside any logged string, so
+error messages that quote a URL (Electron's load errors do) carry no query either. Logs
+about private windows show `[private]` instead of page addresses and file names, at any
+depth, inside messages and error messages; Errors from private windows keep only their
+name, scrubbed message and codes (`privateLogger()`, `urlForLogFrom()`, D-051).
 
 ### Packaged builds
 

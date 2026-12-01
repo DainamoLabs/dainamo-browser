@@ -8,10 +8,27 @@ const openFromTab = vi.fn<OpenFromTab>(() => true)
 beforeEach(() => {
   vi.clearAllMocks()
   ipc = createTestRouter()
-  registerPageHandlers(ipc.router, openFromTab)
+  registerPageHandlers(ipc.router, openFromTab, (id) => id === SENDERS.downloads)
 })
 
 describe('page IPC handlers', () => {
+  it('tells the new-tab and downloads pages whether their window is private', async () => {
+    await expect(ipc.call('pages:get-window-kind', SENDERS.newtab)).resolves.toEqual({
+      ok: true,
+      value: { isPrivate: false },
+    })
+    await expect(ipc.call('pages:get-window-kind', SENDERS.downloads)).resolves.toEqual({
+      ok: true,
+      value: { isPrivate: true },
+    })
+    await expect(
+      ipc.call('pages:get-window-kind', SENDERS.newtab, { tab: 1 }),
+    ).resolves.toMatchObject(invalid)
+    for (const sender of [SENDERS.chrome, SENDERS.settings, SENDERS.history, SENDERS.unknown]) {
+      await expect(ipc.call('pages:get-window-kind', sender)).resolves.toMatchObject(forbidden)
+    }
+  })
+
   it('opens web links from the history, bookmarks, new-tab and settings pages', async () => {
     await expect(
       ipc.call('pages:open-url', SENDERS.history, {

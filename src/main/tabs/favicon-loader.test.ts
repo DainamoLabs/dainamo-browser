@@ -172,6 +172,33 @@ describe('favicon loader', () => {
     expect(offline).toHaveBeenCalledTimes(1)
   })
 
+  it('without a store (a private session), keeps nothing and forgets with the loader', async () => {
+    const fetchIcon = vi.fn<FaviconFetch>(() => Promise.resolve(respond(png, 'image/png')))
+    const loader = createFaviconLoader({ log, store: null })
+    await expect(loader.load(['https://a.example/i.png'], request(fetchIcon))).resolves.toMatch(
+      /^data:image\/png;base64,/,
+    )
+    await expect(
+      loader.load(['data:image/png;base64,iVBORw0KGgo='], request(fetchIcon)),
+    ).resolves.toMatch(/^data:image\/png/)
+    // Nothing to read back: the page's icon is not remembered anywhere.
+    expect(await loader.storedIcon(PAGE)).toBeNull()
+    // Fetched again (no stored copy to reuse, so no link to anything stored before).
+    await loader.load(['https://a.example/i.png'], request(fetchIcon))
+    expect(fetchIcon).toHaveBeenCalledTimes(2)
+
+    // "No icon" answers stay with the loader: the next private session's loader asks again.
+    const missing = vi.fn<FaviconFetch>(() => Promise.resolve(new Response('', { status: 404 })))
+    await loader.load(['https://b.example/none.png'], request(missing))
+    await loader.load(['https://b.example/none.png'], request(missing))
+    expect(missing).toHaveBeenCalledTimes(1)
+    await createFaviconLoader({ log, store: null }).load(
+      ['https://b.example/none.png'],
+      request(missing),
+    )
+    expect(missing).toHaveBeenCalledTimes(2)
+  })
+
   it('stores inline icons by hash', async () => {
     const store = newStore()
     const dataUrl = 'data:image/png;base64,iVBORw0KGgo='

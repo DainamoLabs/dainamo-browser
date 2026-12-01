@@ -11,6 +11,11 @@ export interface DownloadEventsOptions {
   /** Every live webContents (Electron's `webContents.getAllWebContents()`). */
   readonly allContents: () => readonly BroadcastTarget[]
   readonly resolveSurface: (event: IpcSenderInfo) => Surface | null
+  /**
+   * Whether `contentsId` shows these downloads: private windows see only their private
+   * session's, regular windows only the profile's (D-051). All by default.
+   */
+  readonly includes?: (contentsId: number) => boolean
   readonly log: Logger
 }
 
@@ -26,6 +31,7 @@ export function installDownloadEvents(options: DownloadEventsOptions): () => voi
     for (const contents of options.allContents()) {
       try {
         if (contents.isDestroyed()) continue
+        if (options.includes !== undefined && !options.includes(contents.id)) continue
         const frame = contents.mainFrame
         const surface = options.resolveSurface({
           sender: { id: contents.id, mainFrame: frame },

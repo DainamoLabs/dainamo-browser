@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, RotateCw, Sparkles, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, HatGlasses, RotateCw, Sparkles, X } from 'lucide-react'
 import type { TabState } from '@shared/ipc/contract'
 import { IconButton } from '../../ui/components/IconButton'
 import { cx } from '../../ui/cx'
@@ -6,6 +6,7 @@ import { bridge } from '../bridge'
 import { setSidebarOpen, useSidebar } from '../state/sidebar'
 import { goBack, goForward, reloadTab, stopTab } from '../state/tab-actions'
 import { selectActiveTab, useTabs } from '../state/tabs'
+import { useWindowState } from '../state/window-state'
 import { AddressBar } from './AddressBar'
 import { DownloadsButton } from './DownloadsButton'
 
@@ -48,9 +49,27 @@ export function Toolbar() {
       <div className="ml-1.5 flex min-w-0 flex-1">
         <AddressBar />
       </div>
+      <PrivateBadge />
       <DownloadsButton />
       <AiSidebarButton />
     </nav>
+  )
+}
+
+/** Marks a private window (D-049); its new-tab page explains what that means. */
+function PrivateBadge() {
+  const isPrivate = useWindowState((s) => s.isPrivate)
+  if (!isPrivate) return null
+  return (
+    <div
+      data-testid="private-badge"
+      role="note"
+      title="Private window: history, cookies and site data are not kept after you close all private windows"
+      className="ml-1.5 flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 text-[12px] font-medium text-text-muted"
+    >
+      <HatGlasses size={14} strokeWidth={1.75} aria-hidden />
+      Private
+    </div>
   )
 }
 
