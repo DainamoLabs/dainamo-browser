@@ -226,8 +226,9 @@ Deny by default (D-032; details in architecture.md, "Permissions").
   characters) are `dainamo://settings` only. Unit and e2e tests cover allowed and refused
   surfaces; removing the cross-origin frame check fails the policy unit tests and the
   iframe e2e test.
-- **Not done:** macOS camera/microphone/location usage descriptions (`Info.plist`, M10);
-  the OS may refuse access the user allowed here.
+- **macOS:** the packaged app's `Info.plist` has camera, microphone and location usage
+  descriptions (M10); without them macOS would refuse devices the user allowed here.
+  Whether macOS then prompts and grants was not exercised (no e2e media device).
 
 ### Keyboard shortcuts
 
@@ -353,24 +354,66 @@ Logs record URLs via `urlForLog()`, which keeps only origin and path, never quer
 or fragments. Redaction (`src/main/logging/redact.ts`) also scrubs tokens from free text,
 including OAuth `#access_token=` fragments and `code`, `session` and `otp` parameters.
 
-### Packaged builds (applied in M10, not yet implemented)
+### Packaged builds
 
-`@electron/fuses` settings:
+Fuses are bits in the Electron binary, flipped at packaging time (`afterPack` in
+`electron-builder.config.ts`, table in `scripts/packaging/fuses.ts`, D-035). The app, its
+environment and its command line cannot change them.
 
-| Fuse                                    | Setting |
-| --------------------------------------- | ------- |
-| `RunAsNode`                             | off     |
-| `EnableNodeOptionsEnvironmentVariable`  | off     |
-| `EnableNodeCliInspectArguments`         | off     |
-| `EnableEmbeddedAsarIntegrityValidation` | on      |
-| `OnlyLoadAppFromAsar`                   | on      |
-| `EnableCookieEncryption`                | on      |
+| Fuse                                    | Setting                                            |
+| --------------------------------------- | -------------------------------------------------- |
+| `RunAsNode`                             | off                                                |
+| `EnableCookieEncryption`                | on                                                 |
+| `EnableNodeOptionsEnvironmentVariable`  | off                                                |
+| `EnableNodeCliInspectArguments`         | off                                                |
+| `EnableEmbeddedAsarIntegrityValidation` | on (macOS, Windows; Electron has no Linux support) |
+| `OnlyLoadAppFromAsar`                   | on                                                 |
+| `LoadBrowserProcessSpecificV8Snapshot`  | off                                                |
+| `GrantFileProtocolExtraPrivileges`      | off                                                |
+| `WasmTrapHandlers`                      | on (Electron's default)                            |
+
+- Flipping runs in strict mode: an Electron upgrade that adds a fuse fails the build until
+  the table sets it. A unit test pins the security-relevant values.
+- **The sandbox is never off in a packaged build (D-036).** Main checks the command line
+  before anything else: with `--no-sandbox`, `--no-zygote-sandbox`, `--disable-gpu-sandbox`
+  or `--disable-seccomp-filter-sandbox` it shows an error and exits (unit-tested; the smoke
+  test starts the packaged app with `--no-sandbox` and the UI never loads; disabling the
+  guard fails both). The check must stay ahead of `app.enableSandbox()`: called after it, it
+  did not see `--no-sandbox` (observed on macOS). No AppImage is built, because
+  electron-builder's AppImage launcher adds `--no-sandbox` itself; Linux ships as a deb.
+- `scripts/verify-package.ts` (run by every `npm run dist*`) reads the fuses back from the
+  built binary and checks the archive: only `out/**` (no source maps) and `package.json`,
+  no `node_modules` (every library is bundled, D-036); nothing unpacked outside the
+  `sqlite-vec` pattern; on macOS the bundle id, usage descriptions, asar integrity entry and
+  a valid signature (the Windows exe's integrity hash is not checked). It fails on any
+  AppImage, and on a `.deb` whose desktop entry or install scripts pass a
+  sandbox-disabling switch.
+- `scripts/smoke-packaged.ts` also launches the packaged app with `ELECTRON_RUN_AS_NODE`,
+  `NODE_OPTIONS`, `--inspect` and `ELECTRON_RENDERER_URL` set; it must start normally,
+  open no debugger and load its UI from the archive. Turning the RunAsNode or inspect fuse
+  back on, or honouring the dev-server URL when packaged, fails it (mutation-checked).
+- The packaged app ignores the dev-server variable and has no Develop menu
+  (`app.isPackaged`). No test hook exists in the app; the smoke test reads only the log
+  file, the app's console output and the profile database.
+- Unsigned builds are ad-hoc signed after the fuses flip (Apple silicon requires a valid
+  signature). Signing with a Developer ID, the hardened runtime and notarization (and
+  Windows signing, off via `win.signExecutable: false`) are prepared but opt-in
+  (`DAINAMO_SIGN=1`) and not yet exercised.
+- `Info.plist` carries camera, microphone and location usage descriptions, and replaces
+  Electron's generic Bluetooth and audio-capture texts with ones saying websites get no
+  access (no Web Bluetooth chooser exists, so Electron cancels every request; screen and
+  audio capture are not promptable); the hardened runtime entitlements
+  (`build/entitlements.mac.plist`) allow JIT and those three devices only.
+- Development runs use a separate profile directory (D-034), so a packaged build's
+  encrypted cookies never meet an unpackaged Electron.
 
 ### Containers
 
 Production protections are never disabled for development convenience. No `--no-sandbox`
-in code or scripts. See `docs/development.md` (added in Milestone 10) for running in Docker
-with a proper seccomp profile.
+in code or scripts, and never run the app as root. See
+[development.md, "Linux e2e in Docker"](development.md#linux-e2e-in-docker-unverified) for
+running in Docker with a seccomp profile that allows the sandbox's namespace syscalls
+(unverified: no Docker host yet).
 
 ## AI and agent rules (Phase 2+)
 

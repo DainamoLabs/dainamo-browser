@@ -76,7 +76,7 @@ dainamo-browser/
 ├── docs/                       architecture, security, roadmap, plans, decisions
 ├── resources/
 │   ├── brand/                  logo source PNG + parametric SVGs (mark, mono, app icon)
-│   └── icons/                  generated app icons (icns/ico/png)
+│   └── icons/                  generated app icons (PNG; electron-builder converts them)
 ├── src/
 │   ├── main/                   Electron main process
 │   │   ├── index.ts            bootstrap only — wires modules together
@@ -105,7 +105,11 @@ dainamo-browser/
 │   │   └── settings/           settings schema + defaults
 │   └── core/                   Electron-free domain logic for later phases
 │       └── ai/                 provider-agnostic AI types (Phase 1: interfaces only)
-├── scripts/                    build checks (verify-build.ts), brand asset generators
+├── electron-builder.config.ts  packaging (targets, fuses in afterPack, signing opt-in)
+├── build/                      packaging resources (macOS entitlements)
+├── docker/                     Linux e2e image (unverified)
+├── scripts/                    build and package checks (verify-build.ts, verify-package.ts,
+│                               smoke-packaged.ts, packaging/), brand asset generators
 └── tests/
     ├── e2e/                    Playwright `_electron` tests
     └── fixtures/               local HTTP fixture server and pages
@@ -703,6 +707,10 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   ships with Electron. No native addon has to be rebuilt for each platform. Verified on
   Electron 45.5 (Node 24.22.3, SQLite 3.54.1), including loading `sqlite-vec` v0.1.9 and
   running a KNN query.
+- **Profile directory (`<userData>`):** Electron's default for the product name
+  (`~/Library/Application Support/Dainamo Browser` on macOS) in packaged builds;
+  unpackaged runs use `Dainamo Browser Dev` next to it (D-034,
+  `src/main/app/profile-location.ts`); `--user-data-dir` overrides both.
 - **File:** `<userData>/profile/dainamo.db`, WAL mode, `synchronous = NORMAL`,
   `foreign_keys = ON`. Opened once at startup (`src/main/storage/profile.ts`) and closed as
   the last shutdown step.
@@ -811,6 +819,39 @@ uses each tab's `webContents.debugger` (Chrome DevTools Protocol attached in-pro
 **No remote debugging port is ever opened.** Page content is untrusted data and never
 becomes instructions. Sensitive actions need explicit user approval (see
 [security.md](security.md)).
+
+## Packaging (M10)
+
+- **Tool:** electron-builder with one TypeScript config, `electron-builder.config.ts`
+  (D-035). `npm run dist*` builds `out/`, then `scripts/dist.ts` runs electron-builder
+  (forwarding extra arguments) and `scripts/verify-package.ts`. Targets: macOS dmg + zip
+  (host architecture), Windows NSIS (x64), Linux deb only (no AppImage, D-036). Only macOS
+  arm64 has been built and run; arm64 and x64 debs were built on macOS and inspected, not
+  run.
+- **Contents:** `app.asar` holds `out/**` without source maps and `package.json`: every
+  library, `zod` included, is bundled by Vite and listed in `devDependencies`, so no
+  `node_modules` ship (D-036; `scripts/verify-build.ts` checks the main bundle imports only
+  `electron` and `node:` modules). The
+  main process, preloads and renderer files all load from inside the archive:
+  `buildPaths` resolves from `import.meta.dirname`, and the `dainamo://` handler reads
+  renderer files with `fs.readFile`, which Electron serves from asar. Migrations are
+  inlined into `out/main/index.js` (`?raw`), and the LICENSE text into the internal pages'
+  bundle. `asarUnpack` covers `node_modules/sqlite-vec*/**` for Phase 5's loadable library
+  (no such dependency yet). `npmRebuild` is off: there are no native addons.
+- **Fuses** are flipped in `afterPack` with the project's `@electron/fuses` (strict), before
+  any signing; on macOS the bundle is then ad-hoc re-signed. See
+  [security.md, "Packaged builds"](security.md#packaged-builds).
+- **Identity:** the app id `com.dainamolabs.browser` (an unconfirmed placeholder) is
+  `APP_ID` in `src/shared/project.ts`, used by the builder config and, in packaged Windows
+  builds, by `app.setAppUserModelId`.
+- **Signing:** unsigned by default (`mac.identity: null`, `win.signExecutable: false`);
+  `DAINAMO_SIGN=1` enables
+  electron-builder's normal signing and notarization (see
+  [development.md](development.md#signing-and-notarization-prepared-not-exercised)).
+- **Packaged-only behavior:** refuses to start with a sandbox-disabling switch
+  (`src/main/security/sandbox-guard.ts`, the first thing `index.ts` runs; D-036), no
+  Develop menu, `ELECTRON_RENDERER_URL` ignored. The browser UI logs `browser UI loaded`
+  once its document has loaded (read by the packaged smoke test).
 
 ## Design system
 

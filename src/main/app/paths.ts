@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import { join } from 'node:path'
 import { originOf } from '@shared/url-origin'
+import { developmentUserDataDir } from './profile-location'
 
 /** Build output layout produced by electron-vite (see electron.vite.config.ts). */
 const outDir = join(import.meta.dirname, '..')
@@ -22,4 +23,18 @@ export function devServerOrigin(): string | undefined {
   const url = process.env.ELECTRON_RENDERER_URL
   if (url === undefined || url === '') return undefined
   return originOf(url) ?? undefined
+}
+
+/**
+ * Moves unpackaged runs to their own profile directory (D-034). Must run before the app is
+ * ready and before the single-instance lock, which lives in the profile directory.
+ */
+export function separateDevelopmentProfile(): void {
+  const directory = developmentUserDataDir({
+    isPackaged: app.isPackaged,
+    hasUserDataDirSwitch: app.commandLine.hasSwitch('user-data-dir'),
+    appDataDir: app.getPath('appData'),
+    appName: app.getName(),
+  })
+  if (directory !== undefined) app.setPath('userData', directory)
 }

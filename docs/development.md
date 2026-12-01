@@ -1,0 +1,334 @@
+# Development guide
+
+How to set up a machine, run and test Dainamo Browser, build installers and fix the usual
+problems. Rules for changing code are in [AGENTS.md](../AGENTS.md); the design is in
+[architecture.md](architecture.md) and the security rules in [security.md](security.md).
+
+What has been verified where: development and every test run happen on **macOS (Apple
+silicon)**. Windows and Linux builds, the Linux e2e Docker image and code signing are
+written but **not verified**; this guide says so wherever it matters.
+
+## Host setup
+
+All platforms:
+
+- **Node.js 22.18 or newer** (scripts run TypeScript directly through Node's type
+  stripping) and **npm 11** (`npm install -g npm@11`). npm 11 enforces the `allowScripts`
+  list in `package.json`: install scripts are denied unless approved there (D-008).
+- `npm install`. Electron downloads its binary the first time it runs, not at install time.
+  Behind a proxy or offline, see [Troubleshooting](#electron-binary-download).
+
+macOS (verified): Xcode Command Line Tools (`xcode-select --install`) for `codesign`,
+`hdiutil` and `ditto`, which packaging uses.
+
+Windows (untested): a normal Node.js install should do; building the NSIS installer needs
+no extra tools. Windows long paths may need enabling for `node_modules`.
+
+Linux (untested on a host; see [Docker](#linux-e2e-in-docker-unverified)): Electron's
+runtime libraries (GTK 3, NSS, libgbm, ALSA, libsecret …) and, for headless runs, Xvfb.
+Chromium's sandbox must work: see [Linux sandbox errors](#linux-sandbox-errors).
+
+## Everyday commands
+
+| Command                 | What it does                                                               |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `npm run dev`           | launches with HMR (renderer) and rebuild-on-change (main, preloads)        |
+| `npm run check`         | typecheck (5 environments) + lint + format check + unit tests              |
+| `npm test`              | unit tests (Vitest)                                                        |
+| `npm run test:e2e`      | builds `out/`, then runs the Playwright `_electron` tests against it       |
+| `npm run build`         | production bundles in `out/` + `scripts/verify-build.ts`                   |
+| `npm run dist:dir`      | build + unpacked app in `dist/` (fastest packaging check)                  |
+| `npm run dist`          | build + installers for the host platform, then `scripts/verify-package.ts` |
+| `npm run dist:mac`      | … macOS dmg + zip (host architecture; `npm run dist:mac -- --universal`)   |
+| `npm run dist:win`      | … Windows NSIS installer (x64) — untested                                  |
+| `npm run dist:linux`    | … Linux deb (host architecture; `-- --x64`) — never installed or run       |
+| `npm run test:packaged` | checks the packaged app in `dist/` and smoke-tests it (needs `dist:dir`)   |
+| `npm run brand:icons`   | re-renders `resources/icons` from `resources/brand/dainamo-app-icon.svg`   |
+
+The `dist*` scripts run `scripts/dist.ts`, which passes any extra arguments after `--` to
+electron-builder (`--universal`, `--x64`, `--arm64`, `--dir`, …; `--publish` is refused)
+and then runs `scripts/verify-package.ts`.
+
+Project layout: see [architecture.md, "Directory structure"](architecture.md#directory-structure).
+Packaging lives in `electron-builder.config.ts`, `build/` (entitlements) and
+`scripts/packaging/`.
+
+## Profiles (user data directories)
+
+| Run                                      | Profile directory (macOS)                           |
+| ---------------------------------------- | --------------------------------------------------- |
+| packaged app                             | `~/Library/Application Support/Dainamo Browser`     |
+| unpackaged (`npm run dev`, `electron .`) | `~/Library/Application Support/Dainamo Browser Dev` |
+| anything with `--user-data-dir=<dir>`    | `<dir>` (e2e tests, smoke test, throwaway profiles) |
+
+On Windows the parent is `%APPDATA%`, on Linux `$XDG_CONFIG_HOME` or `~/.config`.
+
+Development runs use their own profile (D-034) because a packaged build and a development
+build must not share one:
+
+- The packaged app has the **EnableCookieEncryption** fuse on, so it encrypts cookies with a
+  key from the OS keychain ("Dainamo Browser Safe Storage" on macOS). Unpackaged Electron
+  has the fuse off. Once the packaged app has encrypted a profile's cookies, an unpackaged
+  run cannot read them, so pointing both at one profile loses sign-ins.
+- A development branch may add migrations; the installed version then refuses that profile
+  as "created by a newer version" (D-018).
+
+The profiles are separate, but the macOS Keychain item holding the cookie key ("Dainamo
+Browser Safe Storage") is shared by every build with that app name. A rebuilt, ad-hoc
+signed app counts as a different program, so macOS may ask whether it may use the item; the
+packaged smoke test passes `--use-mock-keychain` to avoid that prompt.
+
+Note for existing checkouts: before M10, development runs used `Dainamo Browser`, which is
+now the packaged app's directory. Delete or rename it if you do not want the packaged app to
+pick up your old development profile.
+
+A profile contains `profile/dainamo.db` (SQLite, WAL), `profile/wallpaper/`,
+`profile/downloads-pending/`, `logs/main.log` (JSON lines, secrets redacted) and Chromium's
+own data (cookies, cache, local storage) under the same directory.
+
+## Testing
+
+### Unit tests
+
+`npm test` runs every `*.test.ts` next to its code in `src/`, plus `scripts/**/*.test.ts`
+(packaging rules). Storage tests use `openTestDatabase()` and `testLogger()` from
+`src/main/storage/testing.ts`. Modules that import `electron` are not unit-tested directly;
+keep logic in pure functions next to them and test those.
+
+### e2e tests
+
+`npm run test:e2e` builds `out/` and runs `tests/e2e/*.spec.ts` with Playwright's
+`_electron` against the **unpackaged** build, one worker, serially.
+
+- Each test launches the app with `--user-data-dir=<temp dir>` (`launchApp()` in
+  `tests/e2e/support/launch.ts`), so tests never touch your profiles. Pass
+  `launchApp({ userDataDir })` to relaunch with the same profile.
+- Tests never use the internet. `tests/e2e/support/fixture-server.ts` serves pages from
+  `127.0.0.1` (and https with a self-signed certificate where needed), records requests
+  and can delay responses.
+- The window may not have OS focus while tests run, so check `document.activeElement`
+  instead of `toBeFocused`. Use `browserUi()` for the browser UI page: Playwright also lists
+  every tab's webContents as a page.
+- Flakes: fix the cause. Wait on state (`expect.poll`, `tabsState`), not on timeouts. Close
+  apps in `afterEach` so a failure does not leak a running app into the next test.
+- Failure traces land in `test-results/` (`npx playwright show-trace <trace.zip>`).
+
+### Packaged-app tests
+
+Playwright cannot drive a packaged build: it attaches through the Node inspector, which the
+EnableNodeCliInspectArguments fuse disables. After `npm run dist:dir` (or `dist`):
+
+- `scripts/verify-package.ts` (also run by every `dist*` script) checks each unpacked app
+  in `dist/` by reading files: the fuses and the `app.asar` file list (entry points present;
+  only `out/**` and `package.json`, so no sources, tests, docs, source maps or
+  `node_modules`; nothing unpacked outside the `sqlite-vec` pattern). On macOS it also
+  checks the bundle id, the usage descriptions, the asar integrity entry and
+  `codesign --verify --deep --strict`. For Windows apps it checks fuses and the archive only
+  (not the integrity hash embedded in the exe). It unpacks every `.deb` with `ar` and `tar`
+  and fails if a desktop entry or install script passes a sandbox-disabling switch, and it
+  fails on any AppImage (D-036).
+- `scripts/smoke-packaged.ts` launches the host's packaged app three times with a
+  throwaway profile and `--use-mock-keychain` (so a rebuilt, differently signed app never
+  waits on a keychain prompt for its cookie key). First: it must log "browser UI loaded",
+  migrate the database to the latest schema, stay up for 5 s, quit with exit code 0 on
+  SIGTERM and log no warnings or errors. Second: with `ELECTRON_RUN_AS_NODE`,
+  `NODE_OPTIONS`, `--inspect` and a dev-server URL set, which the app must ignore. Third:
+  with `--no-sandbox`, which it must refuse (on macOS an error dialog appears briefly; the
+  test kills the app once the refusal is logged). POSIX only; verified on macOS.
+
+Run both with `npm run test:packaged`.
+
+## Building and packaging
+
+`electron-builder.config.ts` is the single packaging config (TypeScript, loaded by
+electron-builder through jiti; D-035). `npm run dist*` runs `npm run build` first, so the
+package always contains a fresh `out/`.
+
+- **Contents:** `app.asar` holds `out/**` (no source maps) and `package.json`, 11 files.
+  Every library, `zod` included, is bundled into `out/` by Vite and listed in
+  `devDependencies`, so no `node_modules` ship (D-036); `scripts/verify-build.ts` fails if
+  the main bundle imports anything but `electron` and `node:` modules. `asarUnpack` is set
+  up for `sqlite-vec`'s loadable library, which is not a dependency yet (Phase 5), so
+  nothing is unpacked today.
+- **Fuses** are flipped in the `afterPack` hook from the table in
+  `scripts/packaging/fuses.ts` (see [security.md, "Packaged builds"](security.md#packaged-builds)).
+  Read them back with `npx @electron/fuses read --app "dist/mac-arm64/Dainamo Browser.app"`.
+- **App id:** `com.dainamolabs.browser`, from `APP_ID` in `src/shared/project.ts`. It is an
+  **unconfirmed placeholder**; confirm it before the first public build.
+- **Output:** `dist/` (git-ignored): `dainamo-browser-<version>-<os>-<arch>.<ext>` plus the
+  unpacked app (`mac-arm64/`, `win-unpacked/`, `linux-unpacked/`). Nothing is published
+  (`publish: null`, `--publish never`).
+
+### macOS
+
+Targets: dmg and zip for the host architecture (arm64 on Apple silicon). Builds are
+**unsigned**: `mac.identity` is `null`, so electron-builder does not pick up a development
+certificate from your keychain. Flipping fuses edits the binary, and Apple silicon refuses to
+run code without a valid signature, so the fuse step re-signs the bundle **ad hoc**
+(`codesign --sign -`). The result runs on the machine that built it.
+
+Downloaded copies carry the quarantine attribute, and Gatekeeper blocks unsigned apps
+("damaged" or "cannot be opened"). Testers can allow it in System Settings → Privacy &
+Security → Open Anyway, or remove the attribute (`xattr -dr com.apple.quarantine
+"/Applications/Dainamo Browser.app"`). Real distribution needs signing and notarization.
+
+`Info.plist` gets usage descriptions for camera, microphone and location (shown by macOS
+when a site the user allowed first asks). Without them macOS refuses those devices even
+after the user allowed the site.
+
+### Signing and notarization (prepared, not exercised)
+
+Signing is opt-in on macOS and Windows: without `DAINAMO_SIGN=1` the config sets
+`mac.identity: null` and `win.signExecutable: false`, so electron-builder signs nothing even
+if it finds a certificate. Set `DAINAMO_SIGN=1` together with electron-builder's own
+variables; `forceCodeSigning` then makes a build fail rather than silently produce an
+unsigned app. Linux packages are not signed.
+
+- **macOS:** a "Developer ID Application" certificate, from the keychain (`CSC_NAME`) or a
+  `.p12` (`CSC_LINK` + `CSC_KEY_PASSWORD`). The hardened runtime is on, with the
+  entitlements in `build/entitlements.mac.plist` (JIT, camera, microphone, location).
+  Notarization runs when one of these sets is present: `APPLE_API_KEY`, `APPLE_API_KEY_ID`
+  and `APPLE_API_ISSUER` (preferred), or `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and
+  `APPLE_TEAM_ID`.
+
+  ```bash
+  DAINAMO_SIGN=1 CSC_NAME="Developer ID Application: …" \
+    APPLE_API_KEY=… APPLE_API_KEY_ID=… APPLE_API_ISSUER=… npm run dist:mac
+  ```
+
+- **Windows:** `CSC_LINK` + `CSC_KEY_PASSWORD` (or Azure Trusted Signing configured in the
+  `win` section).
+
+Untested: whether the entitlements are sufficient (for example for loading `sqlite-vec`
+under library validation in Phase 5) and the notarization round trip.
+
+### Windows (untested)
+
+Target: NSIS installer (x64), per-user, one-click. Packaged builds set the AppUserModelID
+to the app id (`app.setAppUserModelId` at startup), as Windows needs for notifications;
+unpackaged runs keep Electron's default so they never pose as the installed app. The Squirrel
+installer is not used, so `electron-winstaller`'s install script stays denied (D-008).
+
+### Linux (untested)
+
+Target: deb only (`dainamo-browser`, category Network), for the host architecture unless
+`-- --x64` or `-- --arm64` is passed. Debs built on macOS (arm64 and x64) were unpacked and
+inspected: its desktop entry runs
+`"/opt/Dainamo Browser/dainamo-browser" %U` and it contains the AppArmor profile below. It
+has never been installed or run.
+
+**No AppImage (D-036).** electron-builder 26 writes `Exec=AppRun --no-sandbox %U` into an
+AppImage's desktop entry and generates an `AppRun` that adds `--no-sandbox` whenever user
+namespaces are unavailable, so on Ubuntu 24.04 the app would run unsandboxed. AppImage
+returns once it can be built without that fallback. Independently, a packaged build refuses
+to start when its command line has `--no-sandbox` (or another sandbox-disabling switch) and
+shows an error instead.
+
+Chromium's sandbox needs unprivileged user namespaces, or a SUID-root `chrome-sandbox`.
+Ubuntu 23.10+ restricts user namespaces through AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns=1`):
+
+- **deb:** electron-builder's post-install script installs an AppArmor profile for
+  the binary under `/opt` (when the system's AppArmor supports it) and makes
+  `chrome-sandbox` SUID root only on systems without working user namespaces.
+  The app must never be started with `--no-sandbox`, and no script or code path adds it.
+
+## Linux e2e in Docker (UNVERIFIED)
+
+Docker is not installed on the development machine, so `docker/e2e.Dockerfile` has never
+been built or run. It is a starting point: Debian bookworm with Node 24, npm 11, Electron's
+libraries and Xvfb, running `npm run test:e2e` as the unprivileged `node` user under
+`xvfb-run`.
+
+Chromium's sandbox inside a container: Docker's default seccomp profile only lets processes
+with `CAP_SYS_ADMIN` create namespaces (`clone` with namespace flags, `unshare`, `setns`),
+which the sandbox needs. Options, best first:
+
+1. **A seccomp profile that also allows those syscalls** (recommended). Take Docker's
+   default profile for your Docker version (`profiles/seccomp/default.json` in the moby
+   repository) and add one rule:
+
+   ```bash
+   jq '.syscalls += [{"names": ["clone", "unshare", "setns"], "action": "SCMP_ACT_ALLOW"}]' \
+     default.json > docker/seccomp-chromium.json
+   docker build -f docker/e2e.Dockerfile -t dainamo-e2e .
+   docker run --rm --security-opt seccomp=docker/seccomp-chromium.json dainamo-e2e
+   ```
+
+   The host must allow unprivileged user namespaces too (on Ubuntu 23.10+ hosts, the
+   AppArmor restriction above can apply to container processes).
+
+2. **`--cap-add=SYS_ADMIN`.** Works with the default profile, but gives the container broad
+   kernel privileges (mounts, namespaces, many admin operations). Acceptable only for a
+   throwaway CI container that runs trusted code; never for a long-lived or shared one.
+
+3. **SUID `chrome-sandbox`** (`chown root` + `chmod 4755` in the image). Docker drops
+   `CAP_SYS_ADMIN` from the bounding set, so the setuid helper still cannot create its
+   namespaces under the default profile; it does not avoid option 1 or 2.
+
+Never "fix" a container by adding `--no-sandbox` or running as root.
+
+## Troubleshooting
+
+### Linux sandbox errors
+
+`The SUID sandbox helper binary was found, but is not configured correctly` or `No usable
+sandbox!`: user namespaces are unavailable. Check `sysctl kernel.unprivileged_userns_clone`
+(Debian) and `kernel.apparmor_restrict_unprivileged_userns` (Ubuntu 23.10+). Fix with an
+AppArmor profile for the binary, or make `chrome-sandbox` SUID root
+(`sudo chown root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 …` for
+development). In containers, see the Docker section. Do not use `--no-sandbox`.
+
+### AppArmor (Ubuntu 23.10+)
+
+A minimal profile that lets the binary create user namespaces, in
+`/etc/apparmor.d/dainamo-browser` (adjust the path), then `sudo apparmor_parser -r` it:
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+
+profile dainamo-browser /path/to/dainamo-browser flags=(unconfined) {
+  userns,
+  include if exists <local/dainamo-browser>
+}
+```
+
+The deb package installs an equivalent profile itself.
+
+### Stale `out/`
+
+e2e tests and packaging use `out/`, and `npm run test:e2e` and `npm run dist*` rebuild it.
+If you run Playwright directly (`npx playwright test`) after changing code, run
+`npm run build` first. `npm run dev` writes the same `out/main` and `out/preload`, so a
+build is also needed after a dev session before testing.
+
+### Electron binary download
+
+Electron fetches its binary on first run (and electron-builder fetches the platform zip
+when packaging), into the cache (`~/Library/Caches/electron` on macOS). Behind a proxy set
+`HTTPS_PROXY`; for a mirror set `ELECTRON_MIRROR`. A corrupt download: delete the cache
+entry and `node_modules/electron/dist`, then run again.
+
+### SQLite profile problems
+
+- **`dainamo.db.corrupt-<timestamp>` files** next to `profile/dainamo.db`: the database was
+  unreadable at startup, so it was moved aside (with its `-wal`/`-shm` files) and a fresh
+  one created (D-018). The old file is kept for manual recovery (`sqlite3` can often
+  `.recover` it). Delete them when you no longer need them.
+- **"This profile was created by a newer version of Dainamo Browser"**: the database's
+  schema is newer than this build knows, usually after running a newer branch with the same
+  profile. The app quits without touching it. Use the newer build, or start with another
+  profile (`--user-data-dir`). Development runs have their own profile for this reason.
+- **"database is locked"**: two instances on one profile. The single-instance lock normally
+  prevents it; check for a leftover process.
+- Logs: `<profile>/logs/main.log`.
+
+### Packaged app does not start (macOS)
+
+- "is damaged and can't be opened": quarantine on an unsigned build (see macOS above).
+- Killed at launch with no window: the signature is invalid, usually because the bundle was
+  modified after packaging. `codesign --verify --deep --strict "<app>"` should pass;
+  rebuild with `npm run dist:dir`.
+- Nothing in `logs/main.log`: run the binary from a terminal
+  (`"dist/mac-arm64/Dainamo Browser.app/Contents/MacOS/Dainamo Browser"`) to see stderr.

@@ -11,3 +11,6 @@ playwright-report/
 .env.*
 !.env.example
 .claude/settings.local.json
+
+# Generated locally from Docker's default seccomp profile (docs/development.md)
+docker/seccomp-chromium.json

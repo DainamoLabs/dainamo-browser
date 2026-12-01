@@ -10,8 +10,11 @@ built around these principles:
   providers.
 - **No mandatory accounts, subscriptions or backend.**
 
-> **Status: pre-alpha.** Phase 1 (browser foundation) is planned and not yet usable.
-> See the [roadmap](docs/roadmap.md).
+> **Status: pre-alpha.** Phase 1 (browser foundation) is complete on macOS: tabs,
+> navigation, history, bookmarks, a new-tab page, settings, session restore, downloads,
+> site permissions, keyboard shortcuts and a placeholder AI sidebar. AI features arrive in
+> later phases (see the [roadmap](docs/roadmap.md)). Windows and Linux builds are configured
+> but untested, and builds are unsigned.
 
 ## Documentation
 
@@ -19,6 +22,7 @@ built around these principles:
 - [Security model](docs/security.md)
 - [Phase 1 plan](docs/phase-1-plan.md)
 - [Decision log](docs/decisions.md)
+- [Development guide](docs/development.md) (setup, testing, packaging, troubleshooting)
 - [Contributor and agent guide](AGENTS.md)
 
 ## Getting started
@@ -30,8 +34,9 @@ npm install
 npm run dev
 ```
 
-See [AGENTS.md](AGENTS.md#commands) for all commands. Full setup instructions, including
-Linux/Docker, will be in `docs/development.md` (Phase 1, M10).
+Build an unsigned app for your platform with `npm run dist` (output in `dist/`; on macOS a
+dmg and a zip). See the [development guide](docs/development.md) for testing, packaging,
+signing and Linux/Docker notes, and [AGENTS.md](AGENTS.md#commands) for all commands.
 
 ## License
 

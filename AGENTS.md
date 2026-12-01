@@ -24,6 +24,7 @@ calls, agents, semantic memory) unless asked. Leave clean interfaces for them in
 | [docs/security.md](docs/security.md)         | before touching webContents, IPC, navigation, permissions or secrets. **Its invariants are non-negotiable.** |
 | [docs/decisions.md](docs/decisions.md)       | before reversing a design choice. Add a new entry when you make one.                                         |
 | [docs/phase-1-plan.md](docs/phase-1-plan.md) | to see milestone scope and status                                                                            |
+| [docs/development.md](docs/development.md)   | to set up a machine, run tests, build installers or debug a failing setup                                    |
 
 ## Stack
 
@@ -45,13 +46,19 @@ npm run lint         # eslint (type-aware, includes import-boundary rules)
 npm test             # vitest unit tests
 npm run test:e2e     # builds, then runs Playwright against the built app
 npm run build        # production bundles in out/ + build invariant checks
+npm run dist:dir     # build + unpacked app in dist/ + package checks (fastest)
+npm run dist         # build + installers for this platform (dist:mac|win|linux)
+npm run test:packaged  # package checks + smoke test of the packaged app (after dist:dir)
 npm run brand:icons  # re-render resources/icons from the app-icon SVG
 ```
 
-`npm run dist` (installers) arrives in M10.
+Setup, testing, packaging, signing, Docker and troubleshooting:
+[docs/development.md](docs/development.md).
 
 Before calling a change done, run `npm run check`. Also run `npm run test:e2e` if the
-change touches windows, tabs, navigation, IPC, preloads or internal pages.
+change touches windows, tabs, navigation, IPC, preloads or internal pages, and
+`npm run dist:dir && npm run test:packaged` if it touches packaging, fuses, startup paths
+or how files are loaded from the app bundle.
 
 ### Toolchain notes
 
@@ -64,7 +71,11 @@ change touches windows, tabs, navigation, IPC, preloads or internal pages.
   Electron downloads its binary on first run, so it needs no install script. Approve a new
   dependency's script only with a stated reason.
 - **e2e tests** launch the app with `--user-data-dir=<temp dir>`, so they never touch your
-  real profile.
+  real profile. Unpackaged runs otherwise use a separate `Dainamo Browser Dev` profile
+  (D-034).
+- **Packaging** is configured in `electron-builder.config.ts`; fuses in
+  `scripts/packaging/fuses.ts`. Builds are unsigned unless `DAINAMO_SIGN=1`. Never add
+  `--no-sandbox` or weaken a fuse to make packaging or a container work.
 
 ## Architecture rules
 

@@ -23,7 +23,7 @@ milestone's status line, record "done" only for work that is implemented and tes
 | @playwright/test                | 1.65.x     | uses `_electron`                                                    |
 | eslint + typescript-eslint      | 10.x / 8.x |                                                                     |
 | prettier                        | 3.x        |                                                                     |
-| sqlite-vec                      | 0.1.9      | installed in Phase 1 so packaging is proven; not used until Phase 5 |
+| sqlite-vec                      | 0.1.9      | spiked only (D-004); not installed yet, `asarUnpack` prepared (M10) |
 
 Package manager: **npm**.
 
@@ -773,6 +773,112 @@ Limitations:
 - **Validate:** an unsigned macOS build launches and passes a smoke test. Run
   `npm audit --omit=dev`.
 
+**Status: done (2026-11-30).** Verified results:
+
+- `npm run check` passes (1014 unit tests in 91 files) and `npm run test:e2e` passes (101
+  tests), on macOS arm64.
+- **Packaging** (`electron-builder.config.ts`, D-035, D-036): `npm run dist` built
+  `dainamo-browser-0.1.0-mac-arm64.dmg` and `.zip` (about 120 MB each) with
+  electron-builder 26.18.0 and Electron 45.5.0, unsigned. The app inside the dmg and the
+  unzipped app both passed `codesign --verify --deep --strict` (ad-hoc signature, re-applied
+  after the fuses flip). Extra arguments reach electron-builder through `scripts/dist.ts`
+  (`npm run dist:mac -- --dir` produced only the unpacked app, `npm run dist:linux -- --x64`
+  an x64 deb). Bundle id
+  `com.dainamolabs.browser` is **an unconfirmed placeholder** (`APP_ID` in
+  `src/shared/project.ts`, the only place it is defined).
+- **Fuses** read back from the built binary with `npx @electron/fuses read --app`:
+  RunAsNode Disabled, EnableCookieEncryption Enabled, EnableNodeOptionsEnvironmentVariable
+  Disabled, EnableNodeCliInspectArguments Disabled, EnableEmbeddedAsarIntegrityValidation
+  Enabled, OnlyLoadAppFromAsar Enabled, LoadBrowserProcessSpecificV8Snapshot Disabled,
+  GrantFileProtocolExtraPrivileges Disabled, WasmTrapHandlers Enabled.
+- **`scripts/verify-package.ts`** (runs after every `dist*`): fuses read back; `app.asar`
+  holds 11 files (`out/**` without source maps, and `package.json`) and no
+  `node_modules`, since zod is now bundled into the main process (D-036); nothing unpacked;
+  `Info.plist` has the bundle id, our camera, microphone and location descriptions, accurate
+  Bluetooth and audio-capture texts, and `ElectronAsarIntegrity`.
+- **Linux deb** (`npm run dist:linux`, arm64, and `-- --x64`, built on macOS): unpacked and
+  inspected. Its
+  desktop entry runs `"/opt/Dainamo Browser/dainamo-browser" %U` with no extra switches, it
+  ships the AppArmor profile, and `verify-package.ts` passed it. No AppImage is built
+  (D-036): electron-builder's AppImage adds `--no-sandbox` to its desktop entry and
+  launcher. `verify-package.ts` fails on a dropped-in AppImage and on a desktop entry with
+  `--no-sandbox` (checked).
+- **Smoke test** (`npm run test:packaged`, `scripts/smoke-packaged.ts`, with a temporary
+  `--user-data-dir` and `--use-mock-keychain`):
+  - the packaged binary logs "browser UI loaded" (served from the archive by the
+    `dainamo://` handler), migrates a fresh database to schema 6 with `node:sqlite`, stays
+    up 5 s, quits with exit code 0 on SIGTERM after logging its shutdown, and logs no
+    warning or error
+  - with `ELECTRON_RUN_AS_NODE=1`, `NODE_OPTIONS=--require …`, `--inspect` and
+    `ELECTRON_RENDERER_URL` set it starts normally, runs no injected code and opens no
+    debugger
+  - with `--no-sandbox` it logs its refusal, shows an error and never loads the UI
+- **Mutation-checked:**
+  - flipping RunAsNode or EnableNodeCliInspectArguments back on in the built app fails the
+    smoke test and `verify-package.ts`; NODE_OPTIONS on fails `verify-package.ts` only
+    (Electron filters NODE_OPTIONS in packaged apps anyway)
+  - honouring `ELECTRON_RENDERER_URL` when packaged fails the smoke test
+  - setting RunAsNode on in the fuse table fails 4 unit tests
+  - a sandbox guard that never refuses fails 2 unit tests and the `--no-sandbox` smoke
+    launch (the UI then loaded); with the guard placed after `app.enableSandbox()` the
+    switch went unseen, so it now runs first
+  - externalizing zod again fails `scripts/verify-build.ts`
+- **Packaged archive renders:** the same `app.asar` run under stock Electron 45.5.0 with
+  Playwright shows the new-tab page and Settings → About (Electron, Chromium, Node
+  versions; the license text is bundled into the internal pages). Screenshots taken.
+- **Profiles** (D-034): an unpackaged run without `--user-data-dir` wrote its log to
+  `~/Library/Application Support/Dainamo Browser Dev`. Packaged builds keep Electron's
+  default (`…/Dainamo Browser`, derived from the product name). The packaged app was not
+  launched without `--user-data-dir`, to leave the real profile alone.
+- **`npm audit --omit=dev`:** found 0 vulnerabilities. Since D-036 the app has no
+  production dependencies, so this covers nothing; the bundled libraries are in the full
+  `npm audit`, which reports only 6 moderate findings in electron-builder's build-time tree
+  (`minimatch` ReDoS via `app-builder-lib`, `@electron/universal`, `dmg-builder`). None of
+  that ships in the app, and the only "fix" offered is a downgrade to electron-builder 25.
+- **Unit tests added:** fuse table and comparison, asar index parsing, archive rules (no
+  `src/`, `tests/`, `docs/`, scripts, configs, source maps, development packages; only
+  `sqlite-vec` unpacked), Linux launch files, the sandbox switch guard, development profile
+  location.
+- `docs/development.md` written (host setup, profiles, testing, packaging, signing,
+  Linux/AppArmor, Docker, troubleshooting).
+
+Limitations:
+
+- **The fused binary's window was not screenshotted:** the terminal has no Screen
+  Recording permission, so screenshots come from the same archive under stock Electron;
+  the fused build's UI load is shown by its log only.
+- **Unsigned:** Gatekeeper blocks downloaded copies (documented workaround). Signing
+  (macOS and Windows, off unless `DAINAMO_SIGN=1`), hardened runtime entitlements and
+  notarization are configured but never run.
+- **The Windows installer was never built, and the deb never installed or run.** The deb's
+  AppArmor profile and conditional SUID `chrome-sandbox` come from electron-builder's
+  scripts and are unverified. AppImage is dropped for Phase 1 (D-036). electron-builder
+  warns that `desktopName` is unset (window association on some Linux desktops).
+- **`docker/e2e.Dockerfile` is unverified** (no Docker on the development machine).
+- **The packaged Develop menu's absence** rests on `app.isPackaged` and was not observed
+  in the packaged app (Playwright cannot attach to it).
+- The smoke test is POSIX only; on macOS its `--no-sandbox` launch briefly shows the error
+  dialog. `sqlite-vec` is still not a dependency (the target-versions table planned it for
+  Phase 1); the `asarUnpack` pattern for it is in place but untested.
+
+## Phase 1 summary
+
+All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public release:
+
+- **Bundle/app id** `com.dainamolabs.browser` is a placeholder (`src/shared/project.ts`).
+- **Project URL** `https://github.com/dainamolabs/dainamo-browser` (Settings → About, and
+  the deb's Homepage field) is a placeholder (`src/shared/project.ts`).
+- **Title bar logo:** whether to restore the Dainamo logo in the title bar (removed in M2;
+  a one-line change in `src/renderer/chrome/components/TitleBar.tsx`).
+- **Signing and notarization** (macOS Developer ID, Windows certificate): prepared, never
+  run.
+- **Windows and Linux:** nothing has been verified at run time (title bars, shortcuts,
+  downloads, installers, the Linux sandbox), and the Docker e2e image is unverified.
+- **Linux AppImage:** dropped until electron-builder can build one without its
+  `--no-sandbox` fallback (D-036); Linux ships as a deb.
+- Known gaps carried from milestones: real key presses (menu accelerators) not automated,
+  camera/microphone prompts not exercised end to end, `sqlite-vec` not yet installed.
+
 ## Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere)
 
 | Action                              | Shortcut                                                             |
@@ -805,14 +911,18 @@ Limitations:
 - **Chrome extensions**: Electron's extension support is partial. Not planned for Phase 1.
 - **Linux packaging**: Ubuntu 23.10+ restricts unprivileged user namespaces through
   AppArmor, which breaks Chromium's sandbox in AppImages. Packages need an AppArmor profile
-  or a SUID `chrome-sandbox`. Address in M10 / Phase 6, never with `--no-sandbox`.
+  or a SUID `chrome-sandbox`. Address in M10 / Phase 6, never with `--no-sandbox`. M10:
+  the deb's post-install script installs an AppArmor profile (and makes `chrome-sandbox`
+  SUID only without user namespaces). The AppImage is dropped because electron-builder's
+  launcher falls back to `--no-sandbox` (D-036). Untested.
 - **Testing coverage in this environment**: development and testing happen on macOS
   (arm64). Windows and Linux behavior, including title-bar overlay support on Linux, is
   untested until CI or hosts are available.
 
 ## Open items
 
-- **Bundle/app ID:** `com.dainamolabs.browser` is a placeholder. Confirm before the first
-  distributable build (M10).
+- **Bundle/app ID:** `com.dainamolabs.browser` is a placeholder, used by the M10 builds
+  (`APP_ID` in `src/shared/project.ts`). Confirm before the first public build.
 - **Project URL:** `https://github.com/dainamolabs/dainamo-browser` (shown and linked in
-  Settings → About, `src/shared/project.ts`) is a placeholder. Confirm it before M10.
+  Settings → About, `src/shared/project.ts`) is a placeholder. Confirm it before the first
+  public build.

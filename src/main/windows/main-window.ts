@@ -194,9 +194,15 @@ export function createMainWindow({
 
   const url =
     devServerOrigin !== undefined ? `${devServerOrigin}/chrome/index.html` : BROWSER_UI_URL
-  win.loadURL(url).catch((error: unknown) => {
-    log.error('failed to load browser UI', { url, error })
-  })
+  win
+    .loadURL(url)
+    .then(() => {
+      // Read by the packaged-build smoke test (scripts/smoke-packaged.ts).
+      log.info('browser UI loaded')
+    })
+    .catch((error: unknown) => {
+      log.error('failed to load browser UI', { url, error })
+    })
 
   if (content === undefined) tabs.create()
   else if ('url' in content) tabs.create({ url: content.url })

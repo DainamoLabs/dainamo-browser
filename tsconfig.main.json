@@ -2,7 +2,9 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2024"],
-    "types": ["node"]
+    "types": ["node"],
+    // Scripts run directly with Node's type stripping, which needs `.ts` import specifiers.
+    "allowImportingTsExtensions": true
   },
   "include": [
     "src/main/**/*.ts",

@@ -23,12 +23,16 @@
     "test:watch": "vitest",
     "test:e2e": "npm run build && playwright test",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
+    "dist": "npm run build && node scripts/dist.ts",
+    "dist:dir": "npm run build && node scripts/dist.ts --dir",
+    "dist:mac": "npm run build && node scripts/dist.ts --mac",
+    "dist:win": "npm run build && node scripts/dist.ts --win",
+    "dist:linux": "npm run build && node scripts/dist.ts --linux",
+    "test:packaged": "node scripts/verify-package.ts && node scripts/smoke-packaged.ts",
     "brand:icons": "electron scripts/brand/render-icons.mjs"
   },
-  "dependencies": {
-    "zod": "^4.6.7"
-  },
   "devDependencies": {
+    "@electron/fuses": "^2.1.3",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.5",
@@ -37,6 +41,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
@@ -50,9 +55,11 @@
     "typescript-eslint": "^8.74.0",
     "vite": "^8.4.0",
     "vitest": "^5.1.2",
+    "zod": "^4.6.7",
     "zustand": "^5.1.0"
   },
   "allowScripts": {
-    "fsevents": false
+    "fsevents": false,
+    "electron-winstaller": false
   }
 }

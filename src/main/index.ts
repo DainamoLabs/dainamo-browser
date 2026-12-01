@@ -13,6 +13,7 @@ import {
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { internalUrl } from '@shared/internal-url'
+import { APP_ID } from '@shared/project'
 import { resolveSearchEngine } from '@shared/settings/schema'
 import { parsePlatform } from '@shared/platform'
 import { originOf } from '@shared/url-origin'
@@ -21,7 +22,7 @@ import { createBrowserCommands, type WindowContent } from './commands/browser-co
 import { createCommandRegistry } from './commands/command-registry'
 import { installApplicationMenu } from './commands/menu'
 import { installShutdownSequence, onShutdown } from './app/lifecycle'
-import { buildPaths, devServerOrigin } from './app/paths'
+import { buildPaths, devServerOrigin, separateDevelopmentProfile } from './app/paths'
 import { browsingSession } from './app/sessions'
 import { registerAppHandlers } from './ipc/handlers/app'
 import { createDownloadManager, discardInterruptedDownloads } from './downloads/download-manager'
@@ -47,6 +48,7 @@ import { registerInternalScheme, serveInternalProtocol } from './protocols/inter
 import { BROWSER_UI_URL } from './protocols/internal-routes'
 import { applyUserAgent } from './navigation/user-agent'
 import { installSecurityHardening } from './security/hardening'
+import { enforceSandbox } from './security/sandbox-guard'
 import { installWebPermissions } from './permissions/permission-handlers'
 import { denyAllPermissions } from './security/permissions'
 import { createBrowsingDataCleaner } from './services/browsing-data'
@@ -62,15 +64,24 @@ import { createMainWindow } from './windows/main-window'
 
 const log = createLogger('app')
 
-// Both must happen before the app is ready.
-registerInternalScheme()
-// Force the Chromium sandbox for every renderer, including ones created by future code paths.
-app.enableSandbox()
-
-if (!app.requestSingleInstanceLock()) {
-  app.quit()
+// Checked before anything else: a packaged build never runs with its sandbox off (D-036).
+if (!enforceSandbox(log)) {
+  // The user was told, and the app is exiting.
 } else {
-  start()
+  // These must happen before the app is ready.
+  registerInternalScheme()
+  // Force the Chromium sandbox for every renderer, including ones created by future code paths.
+  app.enableSandbox()
+  // Development runs never share a profile with an installed build (D-034).
+  separateDevelopmentProfile()
+  // Windows ties notifications and taskbar grouping to the id the installer registers.
+  if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId(APP_ID)
+
+  if (!app.requestSingleInstanceLock()) {
+    app.quit()
+  } else {
+    start()
+  }
 }
 
 function start(): void {

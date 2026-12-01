@@ -710,3 +710,107 @@ typed stays in the page until a real assistant exists.
 **Rejected:** per-window state (multiple windows are not exposed in Phase 1); a sidebar in
 its own `WebContentsView` (not needed until it renders untrusted model output, which can
 then move without changing the insets).
+
+---
+
+### D-034 — Development runs use their own profile directory (2026-11-30)
+
+**Decision:** unpackaged runs (`npm run dev`, `electron .`) store their profile in
+`<appData>/Dainamo Browser Dev` instead of Electron's default `<appData>/Dainamo Browser`,
+which packaged builds keep. An explicit `--user-data-dir` always wins (e2e and smoke tests).
+The switch happens before the single-instance lock, so a development run and an installed
+app can also run side by side.
+
+**Why:** the packaged app encrypts cookies (EnableCookieEncryption fuse) and unpackaged
+Electron does not, so a shared profile loses cookies once the packaged app has written them;
+and a development branch's migrations would make the installed version refuse the profile
+as "newer" (D-018).
+
+**Consequence:** existing checkouts' development profile (`Dainamo Browser`) becomes the
+packaged app's profile; development.md tells developers to delete or rename it.
+
+**Rejected:** a different `productName` for development builds (it would also change the
+app name shown in menus and the Keychain item name); documenting the risk only.
+
+---
+
+### D-035 — Packaging: one TypeScript electron-builder config, fuses in afterPack, unsigned by default (2026-11-30)
+
+**Decision:**
+
+- `electron-builder` (26.x) and `@electron/fuses` (2.x) are devDependencies: the
+  packaging tool and the library that flips and reads fuses. The app's runtime
+  dependencies are unchanged (`zod` only).
+- The config is `electron-builder.config.ts` (passed with `--config`), so it is
+  typechecked and linted like other config files, can import `APP_ID` and the fuse table,
+  and can choose signing from the environment.
+- Fuses are flipped in `afterPack` with the project's own `@electron/fuses` in strict mode
+  (every fuse must be set), not with electron-builder's `electronFuses` option: that uses
+  an older bundled copy (1.8) and cannot vary a fuse per platform. The asar integrity fuse
+  (`EnableEmbeddedAsarIntegrityValidation`) is on for macOS and Windows only, where
+  Electron implements it.
+- Builds are unsigned unless `DAINAMO_SIGN=1`. Unsigned macOS builds set
+  `mac.identity: null` (so a developer certificate in the keychain is never picked up
+  silently) and are ad-hoc re-signed by the fuse step, which Apple silicon requires.
+  With `DAINAMO_SIGN=1`, `forceCodeSigning` is on, the hardened runtime uses
+  `build/entitlements.mac.plist`, and notarization runs when Apple credentials are set.
+- `publish: null` and `--publish never`: nothing is uploaded.
+- `electron-winstaller`'s install script (pulled in by electron-builder for the unused
+  Squirrel.Windows target) stays denied in `allowScripts` (D-008); NSIS does not need it.
+- The packaged app is smoke-tested by launching the real binary
+  (`scripts/smoke-packaged.ts`), because the fuses disable the inspector Playwright needs.
+  The only app change for it is an info log line, "browser UI loaded"; there is no test
+  hook or environment switch in the app.
+
+**Rejected:** `electron-builder.yml` (cannot express env-driven signing or share the fuse
+table); Electron Forge (D-001 already chose electron-vite; Forge would duplicate the
+build); signing ad hoc through electron-builder (`identity: "-"`), which with the hardened
+runtime needs `disable-library-validation` for little benefit on unsigned builds.
+
+**Open:** the bundle id is a placeholder; Windows and Linux packages and the signing path
+are untested.
+
+---
+
+### D-036 — Never run unsandboxed: no AppImage, a startup guard; no node_modules in the package (2026-11-30)
+
+**Context:** an independent review of M10 found that electron-builder 26.18's AppImage
+target writes `Exec=AppRun --no-sandbox %U` into the desktop entry (unless
+`toolsets.appimage` or `executableArgs` are set) and generates an `AppRun` that adds
+`--no-sandbox` whenever `unshare -Ur true` fails, an intentional fallback. On Ubuntu 24.04
+the AppImage would have started with Chromium's sandbox off.
+
+**Decision:**
+
+- **Linux ships as a deb only** in Phase 1. Its desktop entry runs the binary without
+  extra switches, and its post-install script installs an AppArmor profile (or makes
+  `chrome-sandbox` SUID only where user namespaces are missing). AppImage returns once it
+  can be built without the `--no-sandbox` fallback.
+- **A packaged build refuses to start** when its command line has `--no-sandbox`,
+  `--no-zygote-sandbox`, `--disable-gpu-sandbox` or `--disable-seccomp-filter-sandbox`,
+  whoever added it: it logs, shows an error dialog and exits with code 1. The check is the
+  first thing `src/main/index.ts` does; placed after `app.enableSandbox()` it did not see
+  `--no-sandbox` (observed on macOS). Switches that only choose a sandbox mechanism
+  (`--disable-setuid-sandbox`, `--disable-namespace-sandbox`) are allowed. Unpackaged runs
+  are not checked.
+- `scripts/verify-package.ts` fails on any AppImage and on a `.deb` whose desktop entry or
+  install scripts carry a sandbox-disabling switch.
+- **No `node_modules` in the package:** the main bundle includes its libraries
+  (`externalizeDeps: false`, as the preloads already did), and `zod` moves to
+  `devDependencies` like React and the other bundled libraries; it is still the runtime
+  validation library of D-005, only shipped inside `out/`. `app.asar` drops from 726 files
+  (zod's sources and tests included) to 11. `scripts/verify-build.ts` fails if the main
+  bundle imports anything but `electron` and `node:` modules. This supersedes D-035's "the
+  app's runtime dependencies are unchanged (`zod` only)". Consequence: `npm audit
+--omit=dev` now covers nothing; bundled libraries are audited with the full `npm audit`.
+
+Also from the review: `npm run dist:*` now go through `scripts/dist.ts`, which forwards extra
+arguments to electron-builder (they used to land on the verification script); Windows
+signing is off unless `DAINAMO_SIGN=1` (`win.signExecutable`), matching macOS; the
+AppUserModelID is set in packaged builds only; Electron's generic Bluetooth and
+audio-capture usage texts are replaced with accurate ones; the smoke test passes
+`--use-mock-keychain`.
+
+**Rejected:** keeping the AppImage with `executableArgs: []` (the generated `AppRun` would
+still add `--no-sandbox` on its own); a guard that also applies to development runs (not
+needed to protect users, and it would get in the way of diagnosing sandbox problems).

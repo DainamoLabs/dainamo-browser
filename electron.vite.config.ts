@@ -43,6 +43,9 @@ export default defineConfig({
   main: {
     resolve: { alias },
     build: {
+      // Bundle zod and any other library into the main bundle, so the packaged app ships
+      // no node_modules (D-036). scripts/verify-build.ts checks the result.
+      externalizeDeps: false,
       rolldownOptions: {
         input: { index: resolve(root, 'src/main/index.ts') },
       },

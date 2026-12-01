@@ -1,0 +1,15 @@
+node_modules
+out
+dist
+release
+coverage
+test-results
+playwright-report
+.git
+*.log
+.env
+.env.*
+.claude
+.idea
+.vscode
+.DS_Store

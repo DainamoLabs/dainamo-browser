@@ -50,6 +50,23 @@ for (const page of ['chrome', 'internal']) {
   }
 }
 
+// 4. The packaged app ships no node_modules (D-036): the main bundle may import only
+//    Electron and Node built-ins; libraries must be bundled into it.
+const mainCode = await readFile(join(out, 'main', 'index.js'), 'utf8')
+const mainImports = [
+  ...mainCode.matchAll(
+    /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm,
+  ),
+].map((m) => m[1] ?? '')
+const external = mainImports.filter(
+  (id) => !id.startsWith('.') && id !== 'electron' && !id.startsWith('node:'),
+)
+if (external.length > 0) {
+  failures.push(
+    `main/index.js imports ${[...new Set(external)].join(', ')}; bundle it (externalizeDeps) or use a node: specifier`,
+  )
+}
+
 if (failures.length > 0) {
   console.error('Build verification failed:\n' + failures.map((f) => `  - ${f}`).join('\n'))
   process.exit(1)

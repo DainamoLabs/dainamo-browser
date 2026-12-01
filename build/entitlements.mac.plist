@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements, used only when signing is enabled (DAINAMO_SIGN=1; see
+  docs/development.md, "Signing and notarization"). Unsigned builds are ad-hoc signed without
+  the hardened runtime and ignore this file. Not yet exercised with a real identity.
+-->
+<plist version="1.0">
+  <dict>
+    <!-- V8 generates code at run time. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <!-- Websites the user allows (docs/security.md, "Permissions") may use these. The
+         matching usage descriptions are in Info.plist (electron-builder.config.ts). -->
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.personal-information.location</key>
+    <true/>
+  </dict>
+</plist>
