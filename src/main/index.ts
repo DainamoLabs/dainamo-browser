@@ -52,6 +52,8 @@ import { registerPermissionHandlers } from './ipc/handlers/permissions'
 import { registerSettingsHandlers } from './ipc/handlers/settings'
 import { registerShortcutHandlers } from './ipc/handlers/shortcuts'
 import { registerSidebarHandlers } from './ipc/handlers/sidebar'
+import { registerMutedSiteHandlers } from './ipc/handlers/muted-sites'
+import { registerTabDragHandlers } from './ipc/handlers/tab-drag'
 import { registerTabHandlers } from './ipc/handlers/tabs'
 import { registerFindHandlers } from './ipc/handlers/find'
 import { registerSuggestionHandlers } from './ipc/handlers/suggestions'
@@ -84,11 +86,15 @@ import { createFaviconLoader } from './tabs/favicon-loader'
 import { tabForContents, tabManagerForContents, type TabManager } from './tabs/tab-manager'
 import { chooseDirectory, chooseImageFile, chooseSavePath } from './windows/file-dialogs'
 import { createMainWindow, type MainWindowDeps } from './windows/main-window'
+import { createTabDragController, type DragWindow } from './windows/tab-drag'
+import { createTabDiscarder } from './tabs/tab-discarder'
+import { createPrivateMutedSites, type MutedSites } from './services/muted-sites'
 import { createWindowOrder } from './windows/window-order'
 import {
   cascadeBounds,
   clampToDisplays,
   placementOf,
+  type Rect,
   watchPlacement,
 } from './windows/window-placement'
 
@@ -231,6 +237,8 @@ function start(): void {
       )
       /** Each window's tab strip menu, by browser UI webContents id. */
       const tabMenus = new Map<number, (tabId: number) => void>()
+      /** Each window's group chip menu, by browser UI webContents id (D-064). */
+      const groupMenus = new Map<number, (groupId: number) => void>()
       /** The browser UI webContents id of the window holding the tab `contentsId` (dialogs). */
       const windowUiOf = (contentsId: number) => {
         const manager = tabManagerForContents(contentsId)
@@ -258,7 +266,35 @@ function start(): void {
         (uiId, tabId) => {
           tabMenus.get(uiId)?.(tabId)
         },
+        (uiId, groupId) => {
+          groupMenus.get(uiId)?.(groupId)
+        },
       )
+      // Per-site mute (D-067): regular windows follow the profile's list; private windows
+      // their session's in-memory overlay (below).
+      registerMutedSiteHandlers(router, storage.mutedSites)
+      const applySiteMute = (isPrivate: boolean) => (origin: string, muted: boolean) => {
+        for (const manager of tabManagers.values()) {
+          if (manager.isPrivate === isPrivate) manager.applySiteMute(origin, muted)
+        }
+      }
+      onShutdown('muted-sites', storage.mutedSites.onChange(applySiteMute(false)))
+      /** Each private browsing session's muted sites, by its generation. */
+      const privateMutedSites = new Map<number, MutedSites & { dispose(): void }>()
+      const mutedSitesOfPrivate = (generation: number) => {
+        let overlay = privateMutedSites.get(generation)
+        if (overlay === undefined) {
+          const created = createPrivateMutedSites(storage.mutedSites)
+          created.onChange(applySiteMute(true))
+          privateMutedSites.set(generation, created)
+          overlay = created
+        }
+        return overlay
+      }
+      onShutdown('muted-sites:private', () => {
+        for (const overlay of privateMutedSites.values()) overlay.dispose()
+        privateMutedSites.clear()
+      })
       registerFindHandlers(router, (id) => tabManagers.get(id))
       registerAuthHandlers(router, (id) => tabManagers.get(id))
 
@@ -635,8 +671,74 @@ function start(): void {
         if (target !== undefined) bringToFront(target.win)
       }
 
+      // Dragging tabs between windows (D-065): main follows the pointer once a tab leaves its
+      // strip. `screen.getCursorScreenPoint` is looked up on each call (e2e tests stub it).
+      const dragWindowOf = (windowId: number): DragWindow | undefined => {
+        const win = BrowserWindow.fromId(windowId)
+        if (win === null || win.isDestroyed()) return undefined
+        const ui = win.webContents
+        const manager = tabManagers.get(ui.id)
+        if (manager === undefined) return undefined
+        return {
+          uiId: ui.id,
+          kind: manager.isPrivate ? 'private' : 'regular',
+          manager,
+          contentBounds: () => win.getContentBounds(),
+          bounds: () => win.getBounds(),
+          showMarker: (x) => {
+            if (!ui.isDestroyed()) router.emit(ui, { kind: 'chrome' }, 'tabs:drag-marker', { x })
+          },
+          dragEnded: () => {
+            if (!ui.isDestroyed()) router.emit(ui, { kind: 'chrome' }, 'tabs:drag-ended', {})
+          },
+          setPosition: (x, y) => {
+            if (!win.isDestroyed()) win.setPosition(x, y)
+          },
+          focus: () => {
+            if (!win.isDestroyed()) bringToFront(win)
+          },
+          isMinimized: () => win.isMinimized(),
+        }
+      }
+      const tabDrags = createTabDragController({
+        windows: () => windowOrder.list().flatMap((id) => dragWindowOf(id) ?? []),
+        cursor: () => screen.getCursorScreenPoint(),
+        openWindow: (moved, kind, bounds) => {
+          openWindow({ moved }, kind, bounds)
+        },
+        log: createLogger('tab-drag'),
+      })
+      onShutdown('tab-drag', () => {
+        tabDrags.dispose()
+      })
+      registerTabDragHandlers(router, tabDrags, (contentsId) => tabManagers.has(contentsId))
+
+      // Tab discarding under memory pressure (D-066).
+      const discarder = createTabDiscarder({
+        targets: () => tabManagers.values(),
+        memory: () => process.getSystemMemoryInfo(),
+        enabled: () => storage.settings.get('performance.discardTabs'),
+        log: createLogger('tab-discard'),
+      })
+      onShutdown('tab-discard', () => {
+        discarder.dispose()
+      })
+      // For e2e tests of unpackaged builds only (reached through app.evaluate in main, never
+      // IPC): runs a memory check now instead of waiting for the timer, optionally as if at
+      // a later time (tabs must have been in the background for a while).
+      if (!app.isPackaged) {
+        Object.defineProperty(globalThis, '__dainamoTabDiscarder', {
+          value: Object.freeze({ check: (at?: number) => discarder.check(at) }),
+          configurable: true,
+        })
+      }
+
       const windowsLog = createLogger('window')
-      const openWindow = (content?: WindowContent, kind: WindowKind = 'regular'): BrowserWindow => {
+      const openWindow = (
+        content?: WindowContent,
+        kind: WindowKind = 'regular',
+        bounds?: Rect,
+      ): BrowserWindow => {
         const common = {
           registry,
           router,
@@ -647,9 +749,16 @@ function start(): void {
           bookmarks: storage.bookmarks,
           askWhereToSave: () => storage.settings.get('downloads.askWhereToSave'),
           tabMenus,
+          groupMenus,
           suggestionSessions,
+          onActivity: () => {
+            discarder.nudge()
+          },
           ...(content !== undefined && { content }),
-          ...placementFor(content, windowOrder.mostRecent()),
+          // A window a drag opens goes at the pointer, kept on a display (D-063, D-065).
+          ...(bounds === undefined
+            ? placementFor(content, windowOrder.mostRecent())
+            : { bounds: clampToDisplays(bounds, screen.getAllDisplays()) }),
           openWindowWith: (moved: WindowContent) => {
             openWindow(moved, kind)
           },
@@ -657,10 +766,14 @@ function start(): void {
             windowOrder.touch(windowId)
             applicationMenu.refresh()
           },
+          onUiGone: (uiId: number) => {
+            tabDrags.windowClosed(uiId)
+          },
         } satisfies Partial<MainWindowDeps>
         if (kind === 'private') {
           const key = nextPrivateWindowKey++
           const privateSession = privateBrowsing.open(key)
+          const generation = privateSession.generation
           // Nothing of a private window reaches the profile: no history recorder, a favicon
           // loader that stores nothing, no session saving, its own closed-tab stack (D-051).
           return createMainWindow({
@@ -671,6 +784,7 @@ function start(): void {
             favicons: privateSession.favicons,
             suggestionProvider: privateSuggestionProvider,
             deleteHistoryUrl: () => Promise.resolve(false),
+            mutedSites: mutedSitesOfPrivate(generation),
             canReopenClosedTab: () => privateSession.closedTabs.size > 0,
             onTabClosed: (closed) => {
               privateSession.closedTabs.push(closed)
@@ -684,10 +798,16 @@ function start(): void {
             onTabsChanged: () => {
               applicationMenu.refresh()
             },
-            onClosed: (windowId) => {
+            onClosed: (windowId, uiId) => {
               windowOrder.remove(windowId)
               applicationMenu.refresh()
-              void privateBrowsing.close(key)
+              tabDrags.windowClosed(uiId)
+              void privateBrowsing.close(key).finally(() => {
+                // The session ended with its last window: so do its muted sites.
+                if (privateBrowsing.current?.generation === generation) return
+                privateMutedSites.get(generation)?.dispose()
+                privateMutedSites.delete(generation)
+              })
             },
           })
         }
@@ -699,6 +819,7 @@ function start(): void {
           history: storage.history,
           suggestionProvider,
           deleteHistoryUrl: (url) => history.deleteUrl(url),
+          mutedSites: storage.mutedSites,
           canReopenClosedTab: () => closedTabs.size > 0,
           onTabsChanged: () => {
             sessions.schedule()
@@ -712,10 +833,11 @@ function start(): void {
           onTabClosed: (closed) => {
             closedTabs.push(closed)
           },
-          onClosed: (windowId) => {
+          onClosed: (windowId, uiId) => {
             windowOrder.remove(windowId)
             applicationMenu.refresh()
             stopWatchingPlacement()
+            tabDrags.windowClosed(uiId)
           },
         })
         // Moving or resizing the window saves the session too (D-063).

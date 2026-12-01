@@ -1,128 +1,154 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import { Plus } from 'lucide-react'
-import type { TabId, TabState } from '@shared/ipc/contract'
+import type { TabDragSubject, TabId, TabStripLayout, TabState } from '@shared/ipc/contract'
+import {
+  groupDropAt,
+  groupMarkerX,
+  insertionAt,
+  markerX,
+  tabDropAt,
+  type DropItem,
+} from '@shared/tab-drop'
 import { bridge } from '../bridge'
 import { activateTab, createTab } from '../state/tab-actions'
 import { useTabs } from '../state/tabs'
 import { useWindowState } from '../state/window-state'
 import { PINNED_TAB_WIDTH, Tab, TAB_MAX_WIDTH } from './Tab'
+import { TabGroupChip } from './TabGroupChip'
 import {
-  computeDragOffset,
-  computeDropIndex,
-  dragGroup,
   exceedsDragThreshold,
-  moveItem,
-  type TabSlot,
+  isDetached,
+  snapshotFacts,
+  stripItems,
+  type StripItem,
 } from './tab-drag'
 
 /** Gap between tabs, in CSS px (matches `gap-0.5`). */
 const TAB_GAP = 2
-const REORDER_ANIMATION_MS = 150
+/** A chip's width for the strip's size estimate (it sizes itself). */
+const CHIP_ESTIMATE = 72
 
-/** A primary-button press on a tab that may turn into a drag. Lives in a ref, not state. */
+/** A press on a tab or chip that may become a drag. Lives in a ref, not state. */
 interface Press {
   readonly pointerId: number
-  readonly tabId: TabId
-  /** Displayed tab order when the press started. */
-  readonly order: readonly TabId[]
-  readonly fromIndex: number
+  readonly subject: TabDragSubject
   readonly startX: number
   readonly startY: number
-  /** The run of tabs it can move within (pinned or not, D-055); `end` is exclusive. */
-  readonly group: { readonly start: number; readonly end: number }
-  /** Measured when the press crosses the drag threshold: the group's tabs only. */
-  slots: TabSlot[] | null
-  toIndex: number
+  /** Measured when the press becomes a drag: the other items, and the dragged extent. */
+  drag: {
+    readonly items: readonly DropItem[]
+    readonly from: { readonly left: number; readonly right: number }
+    readonly strip: DOMRect
+  } | null
+  /** The drag left the strip: main follows the pointer (D-065). */
+  detached: boolean
 }
 
 /** What the strip renders while a drag is in progress. */
-interface DragPreview {
-  readonly tabId: TabId
-  readonly order: readonly TabId[]
-  readonly fromIndex: number
-  readonly toIndex: number
+interface DragView {
+  readonly subject: TabDragSubject
+  /** How far the dragged item is drawn from its place (0 once detached). */
   readonly offset: number
+  /** Where the insertion marker is, in px from the strip's container; null: none. */
+  readonly marker: number | null
+  readonly detached: boolean
+}
+
+const keyOf = (subject: TabDragSubject) =>
+  subject.kind === 'tab' ? `tab:${String(subject.tabId)}` : `group:${String(subject.groupId)}`
+const itemKey = (item: StripItem) =>
+  item.kind === 'tab' ? `tab:${String(item.tab.id)}` : `group:${String(item.group.id)}`
+
+function report(action: string, details: object) {
+  return (error: unknown) => {
+    console.error(`[tabs] ${action} failed`, details, error)
+  }
 }
 
 /**
- * The order shown after a drop until the main process's snapshot reflects the move, so the
- * tab doesn't flash back to its old place. It is ignored once a newer snapshot arrives after
- * the move was acknowledged, or if the set of tabs changes.
+ * Tells main where the strip draws its tabs and chips (client CSS px), so drags from other
+ * windows can drop here (D-065). Only a changed layout is sent.
  */
-interface PendingOrder {
-  readonly order: readonly TabId[]
-  readonly settled: boolean
-  /** The snapshot's tab list when the move was acknowledged. */
-  readonly tabsAtSettle: readonly TabState[] | null
-}
-
-/** Where a released tab was drawn, so it can glide into its slot instead of jumping. */
-interface Settle {
-  readonly tabId: TabId
-  readonly left: number
-}
-
-function settleFrom(elements: ReadonlyMap<TabId, HTMLElement>, current: Press): Settle | null {
-  const element = elements.get(current.tabId)
-  if (current.slots === null || element === undefined) return null
-  return { tabId: current.tabId, left: element.getBoundingClientRect().left }
-}
-
-function isSameSet(a: readonly TabId[], b: readonly TabId[]): boolean {
-  if (a.length !== b.length) return false
-  const ids = new Set(a)
-  return b.every((id) => ids.has(id))
-}
-
-function prefersReducedMotion(): boolean {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+function reportLayout(
+  strip: HTMLElement | null,
+  container: HTMLElement | null,
+  last: { current: string },
+): void {
+  if (strip === null || container === null) return
+  const stripRect = strip.getBoundingClientRect()
+  const items: TabStripLayout['items'][number][] = []
+  for (const element of strip.querySelectorAll<HTMLElement>('[data-strip-item]')) {
+    const [kind, id] = (element.dataset.stripItem ?? '').split(':')
+    const rect = element.getBoundingClientRect()
+    items.push({
+      kind: kind === 'group' ? 'group' : 'tab',
+      id: Number(id),
+      left: rect.left,
+      width: rect.width,
+    })
+  }
+  const layout: TabStripLayout = {
+    left: stripRect.left,
+    top: stripRect.top,
+    right: container.getBoundingClientRect().right,
+    bottom: stripRect.bottom,
+    items,
+  }
+  const serialized = JSON.stringify(layout)
+  if (serialized === last.current) return
+  last.current = serialized
+  bridge.tabs.setStripLayout(layout).catch(report('report strip layout', {}))
 }
 
 /**
- * The tab strip in the title bar: tabs plus the new-tab button. It renders the main
- * process's snapshot and sends intents; the only local state is the drag preview.
- * Empty space in and around the strip stays part of the window drag region.
+ * The tab strip in the title bar: group chips, tabs and the new-tab button. It renders the
+ * main process's snapshot and sends intents; the only local state is a drag in progress and
+ * the group name being edited. Empty space in and around the strip stays part of the window
+ * drag region.
+ *
+ * Dragging (D-064, D-065): a tab or a group's chip follows the pointer along the strip and a
+ * marker shows where it would land; dropping asks main to move it there (main decides pinning
+ * and groups by the shared rules of `@shared/tab-drop`). Dragged away from the strip, it
+ * leaves it: main follows the pointer over every window and the drop lands in the strip under
+ * it, or in a new window. Esc cancels.
  */
 export function TabStrip() {
   const tabs = useTabs((s) => s.tabs)
+  const groups = useTabs((s) => s.groups)
   const activeTabId = useTabs((s) => s.activeTabId)
   const isWindowFocused = useWindowState((s) => s.isFocused)
 
+  const containerRef = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
-  const tabElements = useRef(new Map<TabId, HTMLDivElement>())
+  const elements = useRef(new Map<string, HTMLElement>())
   const press = useRef<Press | null>(null)
-  /** Where a dropped or cancelled tab was drawn, so it can glide into its slot. */
-  const settle = useRef<Settle | null>(null)
-  const [drag, setDrag] = useState<DragPreview | null>(null)
-  const [pending, setPending] = useState<PendingOrder | null>(null)
+  const [drag, setDrag] = useState<DragView | null>(null)
+  /** Where main shows a drag from anywhere would drop here (px from the container). */
+  const [remoteMarker, setRemoteMarker] = useState<number | null>(null)
+  const [editingGroup, setEditingGroup] = useState<number | null>(null)
 
-  const snapshotOrder = tabs.map((tab) => tab.id)
-  const pendingApplies =
-    pending !== null &&
-    isSameSet(pending.order, snapshotOrder) &&
-    (!pending.settled || pending.tabsAtSettle === tabs)
-  const baseOrder = pendingApplies ? pending.order : snapshotOrder
-  // A drag is only shown while the same tabs exist; a tab opening or closing mid-drag
-  // drops the preview (and the drop is then ignored).
-  const activeDrag = drag !== null && isSameSet(drag.order, snapshotOrder) ? drag : null
-  const displayOrder =
-    activeDrag === null
-      ? baseOrder
-      : moveItem(activeDrag.order, activeDrag.fromIndex, activeDrag.toIndex)
-  const tabsById = new Map(tabs.map((tab) => [tab.id, tab]))
-  const displayTabs = displayOrder.flatMap((id) => tabsById.get(id) ?? [])
+  const items = stripItems(tabs, groups)
+  const visibleTabs = items.flatMap((item) => (item.kind === 'tab' ? [item.tab] : []))
+  const visibleOrder = visibleTabs.map((tab) => tab.id)
 
-  const cancelDrag = useCallback(() => {
+  const containerLeft = () => containerRef.current?.getBoundingClientRect().left ?? 0
+
+  const endPress = useCallback(() => {
     const current = press.current
     press.current = null
-    if (current !== null) settle.current = settleFrom(tabElements.current, current)
     setDrag(null)
     const strip = stripRef.current
     if (current !== null && strip?.hasPointerCapture(current.pointerId) === true) {
       strip.releasePointerCapture(current.pointerId)
     }
+    return current
   }, [])
+
+  const cancelDrag = useCallback(() => {
+    const current = endPress()
+    if (current?.detached === true) bridge.tabs.dragCancel().catch(report('cancel drag', {}))
+  }, [endPress])
 
   const isDragging = drag !== null
   useEffect(() => {
@@ -139,149 +165,201 @@ export function TabStrip() {
     }
   }, [isDragging, cancelDrag])
 
+  // Main's side of drags between windows, and the chip menu's "Rename".
+  useEffect(() => {
+    const stopMarker = bridge.tabs.onDragMarker((x) => {
+      setRemoteMarker(x === null ? null : x - containerLeft())
+    })
+    const stopEnded = bridge.tabs.onDragEnded(() => {
+      endPress()
+      setRemoteMarker(null)
+    })
+    const stopEdit = bridge.tabGroups.onEdit((groupId) => {
+      setEditingGroup(groupId)
+    })
+    return () => {
+      stopMarker()
+      stopEnded()
+      stopEdit()
+    }
+  }, [endPress])
+
   // Keep the active tab visible when the strip overflows.
   useEffect(() => {
     if (activeTabId === null) return
-    tabElements.current.get(activeTabId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    elements.current
+      .get(`tab:${String(activeTabId)}`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [activeTabId])
 
-  // While dragging, slide the tabs that make room instead of letting them jump (FLIP).
-  const lastLefts = useRef(new Map<TabId, number>())
-  const displayKey = displayOrder.join(',')
-  const draggedId = activeDrag?.tabId ?? null
+  // Tell main where the strip draws what, so drags from other windows can drop here.
+  const lastLayout = useRef('')
   useLayoutEffect(() => {
-    const lefts = lastLefts.current
-    const animate = !prefersReducedMotion()
-    if (draggedId === null) {
-      lefts.clear()
-      const settling = settle.current
-      settle.current = null
-      const element = settling === null ? undefined : tabElements.current.get(settling.tabId)
-      if (settling === null || element === undefined || !animate) return
-      const delta = settling.left - element.getBoundingClientRect().left
-      if (Math.abs(delta) > 0.5) {
-        element.animate([{ transform: `translateX(${delta}px)` }, { transform: 'translateX(0)' }], {
-          duration: REORDER_ANIMATION_MS,
-          easing: 'cubic-bezier(0.2, 0, 0, 1)',
-        })
-      }
-      return
-    }
-    for (const [id, element] of tabElements.current) {
-      if (id === draggedId) continue
-      for (const animation of element.getAnimations()) animation.cancel()
-      const left = element.getBoundingClientRect().left
-      const previous = lefts.get(id)
-      lefts.set(id, left)
-      if (animate && previous !== undefined && Math.abs(previous - left) > 0.5) {
-        element.animate(
-          [{ transform: `translateX(${previous - left}px)` }, { transform: 'translateX(0)' }],
-          { duration: REORDER_ANIMATION_MS, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
-        )
-      }
-    }
-  }, [displayKey, draggedId])
-
-  const handleTabPointerDown = (tab: TabState, event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || press.current !== null) return
-    if (tab.id !== activeTabId) activateTab(tab.id)
+    reportLayout(stripRef.current, containerRef.current, lastLayout)
+  })
+  useEffect(() => {
     const strip = stripRef.current
     if (strip === null) return
-    // Capture on the strip, which never moves, so the preview can reorder the tab nodes.
-    strip.setPointerCapture(event.pointerId)
-    const fromIndex = displayOrder.indexOf(tab.id)
+    const update = () => {
+      reportLayout(strip, containerRef.current, lastLayout)
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(strip)
+    strip.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('resize', update)
+    return () => {
+      observer.disconnect()
+      strip.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [])
+
+  const startPress = (
+    subject: TabDragSubject,
+    event: PointerEvent<HTMLElement>,
+    capture: boolean,
+  ) => {
+    if (event.button !== 0 || press.current !== null) return
     press.current = {
       pointerId: event.pointerId,
-      tabId: tab.id,
-      order: displayOrder,
-      fromIndex,
+      subject,
       startX: event.clientX,
       startY: event.clientY,
-      group: dragGroup(
-        displayOrder.map((id) => tabsById.get(id)?.isPinned === true),
-        fromIndex,
-      ),
-      slots: null,
-      toIndex: fromIndex,
+      drag: null,
+      detached: false,
     }
+    // A tab captures at once (it activates on press); a chip only once it is dragged, so a
+    // click still reaches it.
+    if (capture) stripRef.current?.setPointerCapture(event.pointerId)
+  }
+
+  /** The keys of what a drag of `subject` carries: a tab, or a chip and its shown tabs. */
+  const draggedKeys = (subject: TabDragSubject): Set<string> => {
+    if (subject.kind === 'tab') return new Set([keyOf(subject)])
+    return new Set([
+      keyOf(subject),
+      ...items.flatMap((item) =>
+        item.kind === 'tab' && item.tab.groupId === subject.groupId ? [itemKey(item)] : [],
+      ),
+    ])
+  }
+
+  const beginDrag = (current: Press) => {
+    const strip = stripRef.current
+    if (strip === null) return false
+    if (!strip.hasPointerCapture(current.pointerId)) strip.setPointerCapture(current.pointerId)
+    const dragged = draggedKeys(current.subject)
+    const others: DropItem[] = []
+    let left = Number.POSITIVE_INFINITY
+    let right = Number.NEGATIVE_INFINITY
+    for (const item of items) {
+      const key = itemKey(item)
+      const rect = elements.current.get(key)?.getBoundingClientRect()
+      if (rect === undefined) continue
+      if (dragged.has(key)) {
+        left = Math.min(left, rect.left)
+        right = Math.max(right, rect.right)
+      } else {
+        const id = item.kind === 'tab' ? item.tab.id : item.group.id
+        others.push({ kind: item.kind, id, left: rect.left, width: rect.width })
+      }
+    }
+    if (!Number.isFinite(left)) return false
+    current.drag = { items: others, from: { left, right }, strip: strip.getBoundingClientRect() }
+    return true
   }
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const current = press.current
     if (current?.pointerId !== event.pointerId) return
-    const deltaX = event.clientX - current.startX
-    if (current.slots === null) {
-      if (!exceedsDragThreshold(deltaX, event.clientY - current.startY)) return
-      current.slots = current.order.slice(current.group.start, current.group.end).map((id) => {
-        const rect = tabElements.current.get(id)?.getBoundingClientRect()
-        return { left: rect?.left ?? 0, width: rect?.width ?? 0 }
-      })
+    const dx = event.clientX - current.startX
+    if (current.drag === null) {
+      if (!exceedsDragThreshold(dx, event.clientY - current.startY)) return
+      if (!beginDrag(current)) return
     }
-    // Geometry within the group, so a tab never crosses between pinned and unpinned tabs.
-    const { start } = current.group
-    const input = { slots: current.slots, fromIndex: current.fromIndex - start, deltaX }
-    const groupIndex = computeDropIndex(input)
-    current.toIndex = start + groupIndex
-    setDrag({
-      tabId: current.tabId,
-      order: current.order,
-      fromIndex: current.fromIndex,
-      toIndex: current.toIndex,
-      offset: computeDragOffset(input, groupIndex),
+    const { drag: measured } = current
+    if (measured === null || current.detached) return
+    if (isDetached(measured.strip, event.clientY)) {
+      current.detached = true
+      setDrag({ subject: current.subject, offset: 0, marker: null, detached: true })
+      bridge.tabs.dragDetach(current.subject).catch((error: unknown) => {
+        report('detach drag', current.subject)(error)
+        endPress()
+      })
+      return
+    }
+    // Along the strip: the item follows the pointer within the strip's bounds.
+    const offset = Math.min(
+      measured.strip.right - measured.from.right,
+      Math.max(measured.strip.left - measured.from.left, dx),
+    )
+    const x = event.clientX
+    const marker =
+      current.subject.kind === 'tab'
+        ? markerX(measured.items, insertionAt(measured.items, x), measured.strip.left)
+        : groupMarkerX(
+            measured.items,
+            x,
+            snapshotFacts(tabs, groups),
+            current.subject.groupId,
+            measured.strip.left,
+          )
+    setDrag({ subject: current.subject, offset, marker: marker - containerLeft(), detached: false })
+  }
+
+  const dropAlongStrip = (current: Press, x: number) => {
+    const measured = current.drag
+    if (measured === null) return
+    const state = useTabs.getState()
+    const facts = snapshotFacts(state.tabs, state.groups)
+    const { subject } = current
+    if (subject.kind === 'group') {
+      const toIndex = groupDropAt(measured.items, x, facts, subject.groupId)
+      bridge.tabGroups.move(subject.groupId, toIndex).catch(report('move group', subject))
+      return
+    }
+    const ownGroup = facts.groupOf(subject.tabId)
+    const drop = tabDropAt(measured.items, insertionAt(measured.items, x), facts, {
+      tabId: subject.tabId,
+      ownGroup,
     })
+    bridge.tabs
+      .move(subject.tabId, drop.toIndex, drop.groupId)
+      .catch(report('move', { ...subject, ...drop }))
   }
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     const current = press.current
     if (current?.pointerId !== event.pointerId) return
-    press.current = null
-    settle.current = settleFrom(tabElements.current, current)
-    setDrag(null)
-    const { tabId, fromIndex, toIndex, order } = current
-    if (current.slots === null || toIndex === fromIndex) return
-    // The tabs changed under the drag: the computed index no longer means anything.
-    if (
-      !isSameSet(
-        order,
-        useTabs.getState().tabs.map((tab) => tab.id),
-      )
-    )
+    endPress()
+    if (current.drag === null) return
+    if (current.detached) {
+      bridge.tabs
+        .dragDrop()
+        .catch(report('drop', current.subject))
+        .finally(() => {
+          setRemoteMarker(null)
+        })
       return
-
-    const next: PendingOrder = {
-      order: moveItem(order, fromIndex, toIndex),
-      settled: false,
-      tabsAtSettle: null,
     }
-    setPending(next)
-    bridge.tabs
-      .move(tabId, toIndex)
-      .then(() => {
-        setPending((p) =>
-          p === next ? { ...next, settled: true, tabsAtSettle: useTabs.getState().tabs } : p,
-        )
-      })
-      .catch((error: unknown) => {
-        console.error('[tabs] move failed', { tabId, toIndex }, error)
-        setPending((p) => (p === next ? null : p))
-      })
+    dropAlongStrip(current, event.clientX)
   }
 
   const handleTabKeyDown = (tab: TabState, event: KeyboardEvent<HTMLDivElement>) => {
-    const index = displayOrder.indexOf(tab.id)
+    const index = visibleOrder.indexOf(tab.id)
     let target: TabId | undefined
     switch (event.key) {
       case 'ArrowLeft':
-        target = displayOrder[index - 1]
+        target = visibleOrder[index - 1]
         break
       case 'ArrowRight':
-        target = displayOrder[index + 1]
+        target = visibleOrder[index + 1]
         break
       case 'Home':
-        target = displayOrder[0]
+        target = visibleOrder[0]
         break
       case 'End':
-        target = displayOrder[displayOrder.length - 1]
+        target = visibleOrder[visibleOrder.length - 1]
         break
       case 'Enter':
       case ' ':
@@ -293,47 +371,99 @@ export function TabStrip() {
     event.preventDefault()
     if (target === undefined) return
     if (target !== activeTabId) activateTab(target)
-    tabElements.current.get(target)?.focus()
+    elements.current.get(`tab:${String(target)}`)?.focus()
   }
 
+  const dragged = drag === null ? new Set<string>() : draggedKeys(drag.subject)
+  const offsetOf = (key: string) => (drag !== null && dragged.has(key) ? drag.offset : null)
+  const marker = drag?.marker ?? remoteMarker
+  const register = (key: string) => (element: HTMLElement | null) => {
+    if (element === null) {
+      elements.current.delete(key)
+      return
+    }
+    elements.current.set(key, element)
+    // What the layout report reads (`reportLayout`), in DOM order.
+    element.dataset.stripItem = key
+  }
+  const estimate =
+    items.reduce(
+      (sum, item) =>
+        sum +
+        (item.kind === 'group'
+          ? CHIP_ESTIMATE
+          : item.tab.isPinned
+            ? PINNED_TAB_WIDTH
+            : TAB_MAX_WIDTH),
+      0,
+    ) +
+    Math.max(0, items.length - 1) * TAB_GAP
+
   return (
-    <div className="flex h-full min-w-0 flex-1 items-center">
+    <div ref={containerRef} className="relative flex h-full min-w-0 flex-1 items-center">
       <div
         ref={stripRef}
         role="tablist"
         aria-label="Tabs"
         aria-orientation="horizontal"
         data-testid="tab-strip"
+        data-dragging={drag === null ? undefined : drag.detached ? 'detached' : 'strip'}
         className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
-        style={{
-          flex: `0 1 ${displayTabs.reduce((sum, tab) => sum + (tab.isPinned ? PINNED_TAB_WIDTH : TAB_MAX_WIDTH), 0) + Math.max(0, displayTabs.length - 1) * TAB_GAP}px`,
-        }}
+        style={{ flex: `0 1 ${String(estimate)}px` }}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={cancelDrag}
         onLostPointerCapture={(event) => {
-          if (press.current?.pointerId === event.pointerId) cancelDrag()
+          const current = press.current
+          // A chip's press before it becomes a drag has no capture to lose.
+          if (current?.pointerId === event.pointerId && current.drag !== null) cancelDrag()
         }}
       >
-        {displayTabs.map((tab) => (
-          <Tab
-            key={tab.id}
-            tab={tab}
-            isActive={tab.id === activeTabId}
-            isWindowFocused={isWindowFocused}
-            dragOffset={activeDrag?.tabId === tab.id ? activeDrag.offset : null}
-            elementRef={(element) => {
-              if (element === null) tabElements.current.delete(tab.id)
-              else tabElements.current.set(tab.id, element)
-            }}
-            onPointerDown={(event) => {
-              handleTabPointerDown(tab, event)
-            }}
-            onKeyDown={(event) => {
-              handleTabKeyDown(tab, event)
-            }}
-          />
-        ))}
+        {items.map((item) => {
+          const key = itemKey(item)
+          const faded = drag?.detached === true && dragged.has(key)
+          if (item.kind === 'group') {
+            return (
+              <TabGroupChip
+                key={key}
+                group={item.group}
+                size={item.size}
+                editing={editingGroup === item.group.id}
+                onEditDone={() => {
+                  setEditingGroup(null)
+                }}
+                dragOffset={offsetOf(key)}
+                faded={faded}
+                elementRef={register(key)}
+                onPointerDown={(event) => {
+                  startPress({ kind: 'group', groupId: item.group.id }, event, false)
+                }}
+              />
+            )
+          }
+          const { tab } = item
+          return (
+            <Tab
+              key={key}
+              tab={tab}
+              group={item.group}
+              isActive={tab.id === activeTabId}
+              isWindowFocused={isWindowFocused}
+              dragOffset={offsetOf(key)}
+              faded={faded}
+              elementRef={register(key)}
+              onPointerDown={(event) => {
+                if (event.button === 0 && press.current === null && tab.id !== activeTabId) {
+                  activateTab(tab.id)
+                }
+                startPress({ kind: 'tab', tabId: tab.id }, event, true)
+              }}
+              onKeyDown={(event) => {
+                handleTabKeyDown(tab, event)
+              }}
+            />
+          )
+        })}
       </div>
       <button
         type="button"
@@ -345,6 +475,14 @@ export function TabStrip() {
       >
         <Plus size={16} strokeWidth={1.75} />
       </button>
+      {marker !== null && (
+        <span
+          aria-hidden
+          data-testid="tab-drop-marker"
+          className="pointer-events-none absolute top-1/2 z-20 h-[22px] w-[2px] -translate-y-1/2 rounded-full bg-accent"
+          style={{ left: marker }}
+        />
+      )}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { TabState } from '@shared/ipc/contract'
+import type { TabState, TabsSnapshot } from '@shared/ipc/contract'
 import { createSettingsRepository } from '../storage/settings-repository'
 import { createSessionRepository, type SavedWindow } from '../storage/session-repository'
 import { openTestDatabase, testLogger } from '../storage/testing'
@@ -132,6 +132,8 @@ describe('sessionSignature', () => {
     isAudible: false,
     isMuted: false,
     isPinned: false,
+    groupId: null,
+    isDiscarded: false,
     error: null,
     externalRequest: null,
     zoomPercent: 100,
@@ -140,13 +142,22 @@ describe('sessionSignature', () => {
     authRequest: null,
     isBookmarked: false,
   }
-  const signature = (changes: Partial<TabState>, activeTabId = 1) =>
-    sessionSignature({ tabs: [{ ...tab, ...changes }], activeTabId })
+  const signature = (
+    changes: Partial<TabState>,
+    activeTabId = 1,
+    groups: TabsSnapshot['groups'] = [],
+  ) => sessionSignature({ tabs: [{ ...tab, ...changes }], activeTabId, groups })
 
-  it('ignores loading, icons and audio', () => {
-    expect(signature({ isLoading: true, favicon: 'data:x', isAudible: true, isMuted: true })).toBe(
-      signature({}),
-    )
+  it('ignores loading, icons, audio and discarding', () => {
+    expect(
+      signature({
+        isLoading: true,
+        favicon: 'data:x',
+        isAudible: true,
+        isMuted: true,
+        isDiscarded: true,
+      }),
+    ).toBe(signature({}))
   })
 
   it('changes with the URL, title, history position and active tab', () => {
@@ -157,6 +168,9 @@ describe('sessionSignature', () => {
       signature({ canGoBack: true }),
       signature({ canGoForward: true }),
       signature({ isPinned: true }),
+      signature({ groupId: 4 }),
+      signature({ groupId: 4 }, 1, [{ id: 4, name: 'G', color: 'red', collapsed: false }]),
+      signature({ groupId: 4 }, 1, [{ id: 4, name: 'G', color: 'red', collapsed: true }]),
       signature({}, 2),
     ]) {
       expect(changed).not.toBe(base)

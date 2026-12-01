@@ -14,6 +14,13 @@ export interface UnloadedTabOptions {
   /** The title the tab strip showed when the session was saved. */
   readonly title: string
   readonly isBookmarked?: (url: string) => boolean
+  /**
+   * Discarded to free memory (D-066), rather than restored from a saved session: the strip
+   * may show it differently. Its icon and the user's mute (not its site's) are carried over.
+   */
+  readonly discarded?: { readonly favicon: string | null; readonly muted: boolean }
+  /** Its page's site is muted (D-067): shown muted, and muted again when it loads. */
+  readonly siteMuted?: boolean
   /** Something in the tab's state changed (its stored icon arrived). */
   readonly onChange: (tab: UnloadedTab) => void
 }
@@ -31,10 +38,21 @@ export class UnloadedTab {
   private icon: string | null = null
   private disposed = false
   private mutedFlag = false
+  private siteMutedFlag: boolean
 
   constructor(private readonly options: UnloadedTabOptions) {
     this.id = options.id
     this.savedTab = options.saved
+    this.siteMutedFlag = options.siteMuted === true
+    if (options.discarded !== undefined) {
+      this.icon = options.discarded.favicon
+      this.mutedFlag = options.discarded.muted
+    }
+  }
+
+  /** Whether the tab was discarded (D-066) rather than restored. */
+  get discarded(): boolean {
+    return this.options.discarded !== undefined
   }
 
   /** The back/forward list the tab loads when it is activated. */
@@ -70,14 +88,26 @@ export class UnloadedTab {
     return parseInternalUrl(this.url)
   }
 
-  /** Whether the tab is to be muted when it loads (the tab menu's Mute, D-055). */
+  /**
+   * Whether the user muted the tab (the tab menu's Mute, D-055): it is muted when it loads.
+   * Its site's mute (D-067) is not included; the page's commit applies that again.
+   */
   get muted(): boolean {
     return this.mutedFlag
   }
 
+  /** The user's Mute or Unmute; it replaces a site's mute, as on a loaded tab. */
   setMuted(muted: boolean): void {
-    if (this.disposed || muted === this.mutedFlag) return
+    if (this.disposed || (muted === this.mutedFlag && !this.siteMutedFlag)) return
     this.mutedFlag = muted
+    this.siteMutedFlag = false
+    this.options.onChange(this)
+  }
+
+  /** Its page's site was muted or unmuted (D-067). */
+  setSiteMuted(muted: boolean): void {
+    if (this.disposed || muted === this.siteMutedFlag) return
+    this.siteMutedFlag = muted
     this.options.onChange(this)
   }
 
@@ -100,8 +130,9 @@ export class UnloadedTab {
       canGoForward: index < entries.length - 1,
       isCrashed: false,
       isAudible: false,
-      isMuted: this.mutedFlag,
+      isMuted: this.mutedFlag || this.siteMutedFlag,
       isBookmarked: this.options.isBookmarked?.(this.url) ?? false,
+      isDiscarded: this.discarded,
       error: null,
       externalRequest: null,
       zoomPercent: 100,

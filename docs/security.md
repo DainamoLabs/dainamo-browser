@@ -387,6 +387,26 @@ outside the request gate.
   refuse in main, not only in the UI. On Windows nothing is registered: the button opens
   the fixed `ms-settings:defaultapps` page, the only non-web URL main hands to the system.
 
+### Tab groups, dragging and per-site mute (D7)
+
+- Tab dragging between windows trusts no renderer coordinates for anything but where to
+  drop: the browser UI reports its strip layout (bounded: at most 2,000 finite items) and
+  that a drag of one of **its own** tabs or groups started; main reads the pointer from
+  `screen`, picks the target window itself and moves tabs only between windows of the same
+  kind (private ↔ regular is refused, D-048). Every drag channel is browser-UI only and
+  acts on the sender's window. A drag that never ends is cancelled after 2 minutes.
+- Group names are untrusted text: cleaned in main (controls, bidi and zero-width
+  characters removed, 50 characters) and shown as React text; in native menus through
+  `menuLabelText`. Group colours are a closed set of tokens.
+- Muted sites are stored as origins only (http(s), no path or credentials); private
+  windows keep theirs in memory (`createPrivateMutedSites`) and never write the profile.
+  Only dainamo://settings can list or remove them.
+- The discard test hook exists only in unpackaged builds and only in main
+  (`globalThis`), never on a preload bridge.
+- Discarding keeps tabs the user typed into: a tab records only that a typing key event
+  reached its page (a boolean, reset on the next document), never which keys. Main runs no
+  script in pages to find form input.
+
 ### Session restore
 
 The saved session (only kept while "Continue where you left off" is chosen) stores each

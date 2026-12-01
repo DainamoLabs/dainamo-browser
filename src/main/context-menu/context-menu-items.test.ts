@@ -4,6 +4,7 @@ import {
   actsOnDocument,
   buildContextMenu,
   buildTabContextMenu,
+  buildTabGroupContextMenu,
   canOpenFromPage,
   hostLabel,
   MAX_URL_LENGTH,
@@ -419,11 +420,14 @@ describe('buildTabContextMenu', () => {
   it('enables closing others and to the right only when there are such tabs', () => {
     expect(enabled(buildTabContextMenu(base))).toEqual({
       'new-tab-to-right': true,
+      'new-group': true,
       reload: true,
       duplicate: true,
       'move-to-new-window': false,
       pin: true,
       mute: true,
+      // No site (a dainamo:// page): nothing to mute.
+      'mute-site': false,
       close: true,
       'close-others': false,
       'close-to-right': false,
@@ -455,5 +459,65 @@ describe('buildTabContextMenu', () => {
     expect(labels).toContain('Unmute Tab')
     expect(labels).not.toContain('Pin Tab')
     expect(labels).not.toContain('Mute Tab')
+  })
+
+  it('offers the other groups, and leaving its own, for a grouped tab (D-064)', () => {
+    const entries = buildTabContextMenu({
+      ...base,
+      groupId: 2,
+      groups: [
+        { id: 1, name: 'Trip & plans', color: 'blue' },
+        { id: 2, name: 'Work', color: 'red' },
+        { id: 3, name: '', color: 'green' },
+      ],
+    })
+    const submenu = entries.find((entry) => entry.type === 'submenu')
+    expect(submenu).toMatchObject({ label: 'Add Tab to Group' })
+    expect(
+      submenu?.type === 'submenu' ? submenu.items.map((item) => [item.id, item.label]) : [],
+    ).toEqual([
+      // Labels escape '&' (a native menu would read it as a mnemonic).
+      ['add-to-group:1', 'Trip && plans'],
+      ['add-to-group:3', 'Green group'],
+    ])
+    expect(enabled(entries)).toMatchObject({ 'new-group': true, 'remove-from-group': true })
+    // An ungrouped tab in a window without groups gets no submenu.
+    const plain = buildTabContextMenu(base)
+    expect(plain.some((entry) => entry.type === 'submenu')).toBe(false)
+    expect(enabled(plain)).not.toHaveProperty('remove-from-group')
+  })
+
+  it("mutes or unmutes the tab's site (D-067)", () => {
+    expect(enabled(buildTabContextMenu({ ...base, site: { muted: false } }))).toMatchObject({
+      'mute-site': true,
+    })
+    expect(enabled(buildTabContextMenu({ ...base, site: { muted: true } }))).toMatchObject({
+      'unmute-site': true,
+    })
+  })
+})
+
+describe('buildTabGroupContextMenu', () => {
+  it('offers rename, the eight colours (current one checked), ungroup, close and move', () => {
+    const entries = buildTabGroupContextMenu({ color: 'cyan', canMove: false })
+    const items = entries.flatMap((entry) => (entry.type === 'item' ? [entry] : []))
+    expect(items.map((item) => [item.id, item.enabled])).toEqual([
+      ['rename', true],
+      ['new-tab-in-group', true],
+      ['move-group-to-new-window', false],
+      ['ungroup', true],
+      ['close-group', true],
+    ])
+    const colours = entries.find((entry) => entry.type === 'submenu')
+    expect(colours?.type === 'submenu' ? colours.items.length : 0).toBe(8)
+    expect(
+      colours?.type === 'submenu' ? colours.items.filter((item) => item.checked === true) : [],
+    ).toMatchObject([{ id: 'color:cyan', label: 'Cyan' }])
+    expect(
+      buildTabGroupContextMenu({ color: 'grey', canMove: true }).some(
+        (entry) =>
+          entry.type === 'item' && entry.id === 'move-group-to-new-window' && entry.enabled,
+      ),
+    ).toBe(true)
   })
 })

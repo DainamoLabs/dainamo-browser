@@ -71,7 +71,7 @@ test('creates a migrated profile database', async () => {
   const { launched } = await launch()
   await quit(launched)
   withDatabase((db) => {
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .all()
@@ -83,6 +83,8 @@ test('creates a migrated profile database', async () => {
       'favicon_pages',
       'history_urls',
       'history_visits',
+      'muted_sites',
+      'session_tab_groups',
       'session_tabs',
       'session_windows',
       'settings',
@@ -133,7 +135,7 @@ test('an unreadable profile database is moved aside and the browser still starts
   expect(aside).toBeDefined()
   expect(await readFile(join(profile, 'profile', aside ?? ''), 'utf8')).toBe(garbage)
   withDatabase((db) => {
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
   })
 })
 

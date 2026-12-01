@@ -41,6 +41,18 @@
   --tint-5: #a690ec;
   --tint-6: #e98aa3;
   --tint-7: #58bfc4;
+
+  /* Tab group colours (D-064): chip fills and the line under a group's tabs; the chip's
+     text is --group-contrast on every colour. */
+  --group-grey: #9a9aa2;
+  --group-blue: #6fa0f0;
+  --group-red: #ee7b72;
+  --group-yellow: #e3c158;
+  --group-green: #66c08c;
+  --group-pink: #ec8ab4;
+  --group-purple: #ad95ee;
+  --group-cyan: #5ec3cc;
+  --group-contrast: #0b0b0d;
 }
 
 /*
@@ -77,6 +89,16 @@
     --tint-5: #6247b8;
     --tint-6: #a83f62;
     --tint-7: #176a70;
+
+    --group-grey: #5f6368;
+    --group-blue: #1a62d6;
+    --group-red: #c5332b;
+    --group-yellow: #9a6b00;
+    --group-green: #1d7a44;
+    --group-pink: #c0306f;
+    --group-purple: #6a43c9;
+    --group-cyan: #08727c;
+    --group-contrast: #ffffff;
   }
 }
 
@@ -122,6 +144,14 @@
   --color-tint-7: var(--tint-7);
   --color-backdrop: var(--backdrop);
   --shadow-overlay: var(--overlay-shadow);
+  --color-group-grey: var(--group-grey);
+  --color-group-blue: var(--group-blue);
+  --color-group-red: var(--group-red);
+  --color-group-yellow: var(--group-yellow);
+  --color-group-green: var(--group-green);
+  --color-group-pink: var(--group-pink);
+  --color-group-purple: var(--group-purple);
+  --color-group-cyan: var(--group-cyan);
 }
 
 @layer base {

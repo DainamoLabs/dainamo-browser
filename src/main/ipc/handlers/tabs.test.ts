@@ -5,7 +5,7 @@ import { NavigationRefused } from '../../tabs/errors'
 import type { TabManager } from '../../tabs/tab-manager'
 import { createIpcRouter, type IpcMainLike } from '../router'
 import type { IpcSenderInfo } from '../surface-resolver'
-import { registerTabHandlers, type TabContextMenu } from './tabs'
+import { registerTabHandlers, type TabContextMenu, type TabGroupContextMenu } from './tabs'
 
 type Listener = (event: IpcSenderInfo, ...args: unknown[]) => unknown
 
@@ -36,11 +36,15 @@ const fakeManager = () => ({
   zoom: vi.fn(),
   setMuted: vi.fn(),
   has: vi.fn((tabId: number) => tabId === 3),
+  group: vi.fn((groupId: number) => (groupId === 8 ? { id: 8 } : undefined)),
+  updateGroup: vi.fn(),
+  moveGroup: vi.fn(),
 })
 
 let listeners: Map<string, Listener>
 let manager: ReturnType<typeof fakeManager>
 let showContextMenu: ReturnType<typeof vi.fn<TabContextMenu>>
+let showGroupMenu: ReturnType<typeof vi.fn<TabGroupContextMenu>>
 
 beforeEach(() => {
   listeners = new Map()
@@ -55,6 +59,7 @@ beforeEach(() => {
   })
   manager = fakeManager()
   showContextMenu = vi.fn<TabContextMenu>()
+  showGroupMenu = vi.fn<TabGroupContextMenu>()
   // The handlers only use the methods faked above.
   const asManager = manager as unknown as TabManager
   registerTabHandlers(
@@ -62,6 +67,7 @@ beforeEach(() => {
     (id) => (id === CHROME_ID ? asManager : undefined),
     () => SEARCH_ENGINES.duckduckgo,
     showContextMenu,
+    showGroupMenu,
   )
 })
 
@@ -163,7 +169,11 @@ describe('tab IPC handlers', () => {
     expect(manager.activate).toHaveBeenCalledWith(3)
     expect(manager.close).toHaveBeenCalledWith(3)
     expect(manager.reload).toHaveBeenCalledWith(3, undefined)
-    expect(manager.move).toHaveBeenCalledWith(3, 0)
+    expect(manager.move).toHaveBeenCalledWith(3, 0, undefined)
+    await call('tabs:move', CHROME_ID, { tabId: 3, toIndex: 2, groupId: 8 })
+    expect(manager.move).toHaveBeenLastCalledWith(3, 2, 8)
+    await call('tabs:move', CHROME_ID, { tabId: 3, toIndex: 2, groupId: null })
+    expect(manager.move).toHaveBeenLastCalledWith(3, 2, null)
     expect(manager.setInsets).toHaveBeenCalledWith({ top: 80, right: 0, bottom: 0, left: 0 })
     await expect(call('tabs:get-state', CHROME_ID)).resolves.toEqual({
       ok: true,
@@ -175,6 +185,15 @@ describe('tab IPC handlers', () => {
     ['tabs:activate', { tabId: 0 }],
     ['tabs:close', { tabId: '3' }],
     ['tabs:move', { tabId: 1, toIndex: -1 }],
+    ['tabs:move', { tabId: 1, toIndex: 0, groupId: 0 }],
+    ['tabs:move', { tabId: 1, toIndex: 0, groupId: '8' }],
+    ['tab-groups:update', { groupId: 8, color: 'orange' }],
+    ['tab-groups:update', { groupId: 8, name: 'x'.repeat(201) }],
+    ['tab-groups:update', { groupId: 8, collapsed: 1 }],
+    ['tab-groups:update', { groupId: 8, extra: true }],
+    ['tab-groups:move', { groupId: 8, toIndex: -1 }],
+    ['tab-groups:move', { groupId: 8 }],
+    ['tab-groups:show-context-menu', { groupId: 1.5 }],
     ['tabs:create', { url: 'https://a.example/', extra: true }],
     ['layout:set-content-insets', { top: -1, right: 0, bottom: 0, left: 0 }],
     ['layout:set-content-insets', { top: 1.5, right: 0, bottom: 0, left: 0 }],
@@ -218,6 +237,36 @@ describe('tab IPC handlers', () => {
       })
     }
     expect(showContextMenu).toHaveBeenCalledTimes(1)
+  })
+
+  it('acts on groups of the sender window only (D-064)', async () => {
+    await expect(
+      call('tab-groups:update', CHROME_ID, { groupId: 8, name: 'Trip', collapsed: true }),
+    ).resolves.toEqual({ ok: true, value: undefined })
+    expect(manager.updateGroup).toHaveBeenCalledWith(8, { name: 'Trip', collapsed: true })
+    await call('tab-groups:update', CHROME_ID, { groupId: 8, color: 'cyan' })
+    expect(manager.updateGroup).toHaveBeenLastCalledWith(8, { color: 'cyan' })
+    // A group of another window (or a stale one) is left alone.
+    await call('tab-groups:update', CHROME_ID, { groupId: 9, name: 'x' })
+    expect(manager.updateGroup).toHaveBeenCalledTimes(2)
+    await call('tab-groups:move', CHROME_ID, { groupId: 8, toIndex: 3 })
+    expect(manager.moveGroup).toHaveBeenCalledWith(8, 3)
+    await call('tab-groups:show-context-menu', CHROME_ID, { groupId: 8 })
+    await call('tab-groups:show-context-menu', CHROME_ID, { groupId: 9 })
+    expect(showGroupMenu).toHaveBeenCalledTimes(1)
+    expect(showGroupMenu).toHaveBeenCalledWith(CHROME_ID, 8)
+    for (const channel of [
+      'tab-groups:update',
+      'tab-groups:move',
+      'tab-groups:show-context-menu',
+    ]) {
+      for (const sender of [SETTINGS_ID, NEWTAB_ID, 99]) {
+        await expect(
+          call(channel, sender, { groupId: 8, toIndex: 0, name: 'x' }),
+        ).resolves.toMatchObject({ ok: false, error: { code: 'forbidden' } })
+      }
+    }
+    expect(manager.moveGroup).toHaveBeenCalledTimes(1)
   })
 
   it('rejects internal pages and unknown senders', async () => {

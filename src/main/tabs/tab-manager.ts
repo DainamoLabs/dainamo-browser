@@ -13,6 +13,7 @@ import { NEW_TAB_URL, parseInternalUrl, type InternalHost } from '@shared/intern
 import type {
   ContentInsets,
   OpenDisposition,
+  TabGroupId,
   TabId,
   TabsSnapshot,
   ZoomDirection,
@@ -27,15 +28,17 @@ import { BROWSING_PARTITION } from '../app/sessions'
 import { urlForLog, type Logger } from '../logging'
 import { secureWebPreferences } from '../security/web-preferences'
 import type { VisitRecorder } from '../services/history'
+import { muteOriginOf, type MutedSites } from '../services/muted-sites'
 import type { FaviconLoader } from './favicon-loader'
 import { computeViewBounds } from './layout'
 import { createPopupLimiter, WINDOW_POPUP_LIMITS } from './popup-limiter'
 import { PrintGuard } from './print-guard'
 import { NavigationRefused } from './errors'
-import type { SavedTab, SavedWindow } from '../storage/session-repository'
+import type { SavedTab, SavedTabGroup, SavedWindow } from '../storage/session-repository'
 import { currentEntry, type HistoryRemoval } from './session-entries'
+import { StripModel, type TabGroupInfo, type TabGroupVisual } from './strip-model'
 import { Tab, type ExternalApps, type TabHooks } from './tab'
-import { insertAt, insertionIndexForChild, moveTo, pinnedFirst, successorOf } from './tab-order'
+import { insertionIndexForChild, successorOf } from './tab-order'
 import { UnloadedTab } from './unloaded-tab'
 
 /** The window a TabManager lays its views out in. */
@@ -85,6 +88,10 @@ export interface TabManagerOptions {
    * settings page (D-050). True if it did; the URL is then not opened here.
    */
   readonly openElsewhere?: (url: string) => boolean
+  /** Muted sites (D-067): their pages are muted in this window's tabs. */
+  readonly mutedSites?: Pick<MutedSites, 'isMuted'>
+  /** The clock for "least recently used" (tab discarding, D-066). */
+  readonly now?: () => number
   readonly coalesceMs?: number
 }
 
@@ -94,13 +101,64 @@ export interface TabManagerOptions {
  */
 export type MovedTab =
   | { readonly kind: 'loaded'; readonly tab: Tab; readonly pinned: boolean }
-  /** A restored tab that never loaded: only its saved state (pinned flag included) moves. */
-  | { readonly kind: 'unloaded'; readonly saved: SavedTab; readonly muted: boolean }
+  /**
+   * A restored or discarded tab without a page: only its saved state (pinned flag included)
+   * moves.
+   */
+  | {
+      readonly kind: 'unloaded'
+      readonly saved: SavedTab
+      readonly muted: boolean
+      readonly favicon: string | null
+      readonly discarded: boolean
+    }
+
+/**
+ * Tabs moving to another window together (D-048, D-065): one tab, or a whole group, which
+ * keeps its name, colour and collapsed state.
+ */
+export interface MovedTabs {
+  readonly tabs: readonly MovedTab[]
+  readonly group?: TabGroupVisual
+  /** Which of `tabs` was active in the window it left, if one was. */
+  readonly activeIndex?: number
+}
+
+/** Where moved tabs land in the adopting window's strip (a drop); the end by default. */
+export interface MovePlacement {
+  readonly index: number
+  /** The group a single moved tab joins (null: none). Ignored for a moved group. */
+  readonly groupId?: TabGroupId | null
+}
 
 /** A closed tab, as "reopen closed tab" brings it back. */
 export interface ClosedTab extends SavedTab {
   /** Its position in the strip when it closed (`index` is its current history entry). */
   readonly position: number
+  /** The group it was in (D-064): rejoined if it still exists, else made again. */
+  readonly closedGroup?: { readonly id: TabGroupId } & TabGroupVisual
+}
+
+/** What the discard policy (D-066) needs to know about a tab. */
+export interface DiscardCandidate {
+  readonly id: TabId
+  /** Has a page (not restored-unloaded or already discarded). */
+  readonly loaded: boolean
+  readonly active: boolean
+  readonly pinned: boolean
+  readonly audible: boolean
+  readonly loading: boolean
+  /** A permission, sign-in or external-app prompt is waiting for the user. */
+  readonly hasPrompt: boolean
+  readonly crashed: boolean
+  /** Its page was granted the camera, microphone or screen capture: maybe a call. */
+  readonly capturing: boolean
+  /** The user typed into its page (form input that discarding would lose). */
+  readonly typed: boolean
+  /** The tab the user was on before the active one (likely to come back to). */
+  readonly justLeft: boolean
+  /** When the tab was last active (or opened), by the manager's clock. */
+  readonly lastActive: number
 }
 
 /** A tab with a page (Tab), or a restored tab not activated yet (UnloadedTab). */
@@ -113,6 +171,11 @@ export interface CreateTabOptions {
   readonly index?: number
   /** The tab this one was opened from (placement and return-on-close). */
   readonly openerId?: TabId
+  /**
+   * The group it joins (D-064): an id, null for none, or undefined to join the opener's
+   * group, or a group `index` lands inside.
+   */
+  readonly groupId?: TabGroupId | null
 }
 
 /** Key of the whole-window popup budget in `windowPopups`. */
@@ -120,6 +183,11 @@ const WINDOW_BUDGET = 0
 
 /** Process-wide, so ids stay unique across windows (tabs will later move between them). */
 let nextTabId = 1
+/**
+ * Process-wide like tab ids, so ids never clash between windows. A group moved to another
+ * window is made again there, with a new id (and the same name, colour and state).
+ */
+let nextGroupId = 1
 
 /** Every open tab by webContents id, for app-wide hooks such as the navigation guard. */
 const tabsByContents = new Map<number, Tab>()
@@ -148,9 +216,10 @@ export interface TabPage {
  */
 export class TabManager {
   private readonly tabs = new Map<TabId, AnyTab>()
-  private order: readonly TabId[] = []
-  /** Pinned tabs (D-055): always first in `order`, which only `setOrder` changes. */
-  private readonly pinned = new Set<TabId>()
+  /** Order, pinned tabs (D-055) and groups (D-064); it keeps their invariants. */
+  private readonly strip = new StripModel(() => nextGroupId++)
+  /** When each tab was last active (or opened), for discarding (D-066). */
+  private readonly lastActive = new Map<TabId, number>()
   private activeId: TabId | null = null
   /** Tab that opened each tab, for placement. */
   private readonly openers = new Map<TabId, TabId>()
@@ -172,6 +241,19 @@ export class TabManager {
   private publishTimer: NodeJS.Timeout | undefined
   private disposed = false
   private readonly coalesceMs: number
+  private readonly now: () => number
+  /**
+   * Groups made again by reopening a closed tab, by the closed group's id: the group's
+   * other reopened tabs join the same group instead of one each (D-064).
+   */
+  private readonly reopenedGroups = new Map<TabGroupId, TabGroupId>()
+  /**
+   * Tabs a group close or move is taking away: never activated on the way (activating
+   * would load an unloaded one for nothing, D-064).
+   */
+  private leaving: ReadonlySet<TabId> = new Set()
+  /** The tab that was active before the active one (never discarded, D-066). */
+  private leftId: TabId | null = null
 
   private readonly onResize = () => {
     this.layout()
@@ -179,6 +261,7 @@ export class TabManager {
 
   constructor(private readonly options: TabManagerOptions) {
     this.coalesceMs = options.coalesceMs ?? 16
+    this.now = options.now ?? Date.now
     options.window.on('resize', this.onResize)
     options.window.on('enter-full-screen', this.onResize)
     options.window.on('leave-full-screen', this.onResize)
@@ -199,11 +282,19 @@ export class TabManager {
 
   snapshot(): TabsSnapshot {
     return {
-      tabs: this.order.flatMap((id) => {
+      tabs: this.strip.tabs.flatMap((id) => {
         const tab = this.tabs.get(id)
-        return tab === undefined ? [] : [{ ...tab.snapshot(), isPinned: this.pinned.has(id) }]
+        if (tab === undefined) return []
+        const placement = { isPinned: this.strip.isPinned(id), groupId: this.strip.groupOf(id) }
+        return [{ ...tab.snapshot(), ...placement }]
       }),
       activeTabId: this.activeId,
+      groups: this.strip.groupList().map(({ id, name, color, collapsed }) => ({
+        id,
+        name,
+        color,
+        collapsed,
+      })),
     }
   }
 
@@ -220,14 +311,19 @@ export class TabManager {
     active = true,
     index,
     openerId,
+    groupId,
   }: CreateTabOptions = {}): TabId | null {
     if (!isOpenableUrl(url)) throw new Error(`refusing to open ${urlForLog(url)}`)
     if (this.openedElsewhere(url)) return null
+    // A tab opened from a grouped tab joins its group, as in Chrome.
+    const openerGroup =
+      openerId !== undefined && this.tabs.has(openerId) ? this.strip.groupOf(openerId) : null
     const tab = this.adopt(this.newTabView(), {
-      index: index ?? this.order.length,
+      index: index ?? this.strip.size,
       active,
       openerId,
       url,
+      groupId: groupId !== undefined ? groupId : (openerGroup ?? undefined),
     })
     tab.load(url)
     return tab.id
@@ -240,29 +336,18 @@ export class TabManager {
    */
   restoreSession(saved: SavedWindow): void {
     const ids = saved.tabs.map((savedTab) => {
-      const id = nextTabId++
-      const unloaded = new UnloadedTab({
-        id,
-        saved: savedTab,
-        title: savedTab.title,
-        ...(this.options.isBookmarked !== undefined && { isBookmarked: this.options.isBookmarked }),
-        onChange: (changed) => {
-          this.onTabChanged(changed)
-        },
+      const id = this.addUnloaded(savedTab, {
+        index: this.strip.size,
+        pinned: savedTab.pinned === true,
+        groupId: null,
       })
-      this.tabs.set(id, unloaded)
-      if (savedTab.pinned === true) this.pinned.add(id)
-      this.setOrder(insertAt(this.order, id, this.order.length))
-      this.options.favicons
-        .storedIcon(unloaded.url)
-        .then((icon) => {
-          unloaded.setFavicon(icon)
-        })
-        .catch((error: unknown) => {
-          this.options.log.warn('could not read a restored tab icon', { tabId: id, error })
-        })
+      this.lookUpIcon(this.tabs.get(id))
       return id
     })
+    for (const group of saved.groups ?? []) {
+      const members = ids.filter((_, index) => saved.tabs[index]?.groupKey === group.key)
+      this.strip.createGroup(members, group)
+    }
     const active = ids[saved.activeIndex] ?? ids[0]
     if (active === undefined) {
       this.create()
@@ -274,14 +359,29 @@ export class TabManager {
 
   /** Reopens a closed tab at its old position (clamped), with its back/forward list. */
   reopen(closed: ClosedTab): TabId {
+    const group = closed.closedGroup
+    // The group is still here, or an earlier reopened tab of it made it again.
+    const live =
+      group === undefined
+        ? undefined
+        : [group.id, this.reopenedGroups.get(group.id)].find(
+            (id) => id !== undefined && this.strip.group(id) !== undefined,
+          )
     const tab = this.adopt(this.newTabView(), {
-      index: Math.min(closed.position, this.order.length),
+      index: Math.min(closed.position, this.strip.size),
       active: true,
       openerId: undefined,
       url: currentEntry(closed).url,
       title: closed.title,
       pinned: closed.pinned === true,
+      groupId: live ?? null,
     })
+    // Its group closed with it (or moved away): it comes back in a group like it.
+    if (group !== undefined && live === undefined && closed.pinned !== true) {
+      const made = this.strip.createGroup([tab.id], { ...group, collapsed: false })
+      if (made !== null) this.reopenedGroups.set(group.id, made)
+      this.schedulePublish()
+    }
     tab.restore(closed)
     return tab.id
   }
@@ -289,15 +389,35 @@ export class TabManager {
   /** This window's tabs as a session keeps them, or null if none has anything to keep. */
   sessionWindow(): SavedWindow | null {
     const tabs: SavedTab[] = []
+    const groups: SavedTabGroup[] = []
+    const keys = new Map<TabGroupId, number>()
     let activeIndex = 0
-    for (const id of this.order) {
+    for (const id of this.strip.tabs) {
       const tab = this.tabs.get(id)
       const session = tab?.sessionTab() ?? null
       if (tab === undefined || session === null) continue
       if (id === this.activeId) activeIndex = tabs.length
-      tabs.push({ ...session, title: tab.title, ...(this.pinned.has(id) && { pinned: true }) })
+      const groupId = this.strip.groupOf(id)
+      const group = groupId === null ? undefined : this.strip.group(groupId)
+      let groupKey: number | undefined
+      if (group !== undefined) {
+        groupKey = keys.get(group.id)
+        if (groupKey === undefined) {
+          groupKey = groups.length
+          keys.set(group.id, groupKey)
+          const { name, color, collapsed } = group
+          groups.push({ key: groupKey, name, color, collapsed })
+        }
+      }
+      tabs.push({
+        ...session,
+        title: tab.title,
+        ...(this.strip.isPinned(id) && { pinned: true }),
+        ...(groupKey !== undefined && { groupKey }),
+      })
     }
-    return tabs.length === 0 ? null : { tabs, activeIndex }
+    if (tabs.length === 0) return null
+    return groups.length === 0 ? { tabs, activeIndex } : { tabs, activeIndex, groups }
   }
 
   activate(id: TabId): void {
@@ -311,17 +431,17 @@ export class TabManager {
     if (tab === undefined) return
 
     if (this.activeId === id) {
-      const next = successorOf(this.order, id, this.returnTo)
+      const next = this.successor(id)
       this.returnTo = undefined
       if (next !== null) this.setActive(next)
       else this.activeId = null
     }
     if (this.attachedId === id) this.detach()
 
-    const position = this.order.indexOf(id)
+    const position = this.strip.indexOf(id)
     this.rememberClosed(tab, position)
-    this.setOrder(this.order.filter((other) => other !== id))
-    this.pinned.delete(id)
+    this.strip.remove(id)
+    this.lastActive.delete(id)
     this.tabs.delete(id)
     if (tab instanceof Tab) {
       tabsByContents.delete(tab.contentsId)
@@ -427,12 +547,12 @@ export class TabManager {
 
   /** The tab's position in the strip, or -1. */
   indexOf(id: TabId): number {
-    return this.order.indexOf(id)
+    return this.strip.indexOf(id)
   }
 
   /** The tabs in strip order. */
   get tabIds(): readonly TabId[] {
-    return this.order
+    return this.strip.tabs
   }
 
   /**
@@ -444,12 +564,13 @@ export class TabManager {
     const session = tab?.sessionTab() ?? null
     if (tab === undefined || session === null) return false
     const copy = this.adopt(this.newTabView(), {
-      index: this.order.indexOf(id) + 1,
+      index: this.strip.indexOf(id) + 1,
       active: true,
       openerId: id,
       url: currentEntry(session).url,
       title: tab.title,
-      pinned: this.pinned.has(id),
+      pinned: this.strip.isPinned(id),
+      groupId: this.strip.groupOf(id),
     })
     copy.restore(session)
     return true
@@ -457,14 +578,14 @@ export class TabManager {
 
   /** The tabs "Close other tabs" closes for `id`: every unpinned tab but it (D-055). */
   othersOf(id: TabId): TabId[] {
-    return this.order.filter((other) => other !== id && !this.pinned.has(other))
+    return this.strip.tabs.filter((other) => other !== id && !this.strip.isPinned(other))
   }
 
   /** The tabs "Close tabs to the right" closes for `id`: unpinned ones after it (D-055). */
   rightOf(id: TabId): TabId[] {
-    const index = this.order.indexOf(id)
+    const index = this.strip.indexOf(id)
     if (index === -1) return []
-    return this.order.slice(index + 1).filter((other) => !this.pinned.has(other))
+    return this.strip.tabs.slice(index + 1).filter((other) => !this.strip.isPinned(other))
   }
 
   /** Closes every unpinned tab but `id` (the tab menu); pinned tabs stay, as in Chrome. */
@@ -483,19 +604,127 @@ export class TabManager {
   }
 
   isPinned(id: TabId): boolean {
-    return this.pinned.has(id)
+    return this.strip.isPinned(id)
   }
 
   /**
-   * Pins or unpins a tab (the tab menu). A pinned tab moves to the end of the pinned tabs,
-   * an unpinned one to the start of the others, as in Chrome.
+   * Pins or unpins a tab (the tab menu). A pinned tab moves to the end of the pinned tabs
+   * (leaving its group), an unpinned one to the start of the others, as in Chrome.
    */
   setPinned(id: TabId, pinned: boolean): void {
-    if (!this.tabs.has(id) || this.pinned.has(id) === pinned) return
-    const pinnedBefore = this.pinned.size
-    if (pinned) this.pinned.add(id)
-    else this.pinned.delete(id)
-    this.setOrder(moveTo(this.order, id, pinned ? pinnedBefore : this.pinned.size))
+    if (!this.tabs.has(id) || this.strip.isPinned(id) === pinned) return
+    this.strip.setPinned(id, pinned)
+    this.schedulePublish()
+  }
+
+  /** The tab's group (D-064), or null. */
+  groupOf(id: TabId): TabGroupId | null {
+    return this.strip.groupOf(id)
+  }
+
+  /** The window's groups in strip order. */
+  groups(): TabGroupInfo[] {
+    return this.strip.groupList()
+  }
+
+  group(groupId: TabGroupId): TabGroupInfo | undefined {
+    return this.strip.group(groupId)
+  }
+
+  /** A group's tabs in strip order. */
+  groupMembers(groupId: TabGroupId): TabId[] {
+    return this.strip.members(groupId)
+  }
+
+  /** Puts tabs in a new group (the tab menu's "Add tab to new group"); its id, or null. */
+  createGroup(ids: readonly TabId[], visual?: Partial<TabGroupVisual>): TabGroupId | null {
+    const groupId = this.strip.createGroup(
+      ids.filter((id) => this.tabs.has(id)),
+      visual,
+    )
+    this.ensureActiveVisible()
+    this.schedulePublish()
+    return groupId
+  }
+
+  addToGroup(id: TabId, groupId: TabGroupId): void {
+    if (!this.tabs.has(id)) return
+    this.strip.addToGroup(id, groupId)
+    this.ensureActiveVisible()
+    this.schedulePublish()
+  }
+
+  removeFromGroup(id: TabId): void {
+    this.strip.removeFromGroup(id)
+    this.schedulePublish()
+  }
+
+  /**
+   * Renames, recolours, collapses or expands a group. Collapsing the group of the active tab
+   * activates the nearest tab outside it (a new tab after it if there is none): the active
+   * tab is never hidden.
+   */
+  updateGroup(groupId: TabGroupId, changes: Partial<TabGroupVisual>): void {
+    const group = this.strip.group(groupId)
+    if (group === undefined) return
+    const active = this.activeId
+    if (
+      changes.collapsed === true &&
+      !group.collapsed &&
+      active !== null &&
+      this.strip.groupOf(active) === groupId
+    ) {
+      const members = this.strip.members(groupId)
+      const outside = this.strip.tabs.filter((id) => !members.includes(id))
+      const next = this.successorAmong(active, outside)
+      this.strip.updateGroup(groupId, changes)
+      if (next !== null && next !== active && !this.strip.isHidden(next)) {
+        this.activate(next)
+      } else {
+        const after = this.strip.indexOf(members.at(-1) ?? active) + 1
+        this.create({ index: after, groupId: null })
+      }
+      this.schedulePublish()
+      return
+    }
+    this.strip.updateGroup(groupId, changes)
+    this.ensureActiveVisible()
+    this.schedulePublish()
+  }
+
+  /** Dissolves a group; its tabs stay. */
+  ungroup(groupId: TabGroupId): void {
+    this.strip.ungroup(groupId)
+    this.schedulePublish()
+  }
+
+  /** Closes every tab of a group (the window closes if they were all its tabs). */
+  closeGroup(groupId: TabGroupId): void {
+    const members = this.strip.members(groupId)
+    if (members.length === 0) return
+    this.whileLeaving(members, () => {
+      for (const id of members) this.close(id)
+    })
+  }
+
+  /**
+   * Runs `remove` (closing or releasing `ids`) so that a tab of `ids` is never activated on
+   * the way: the active tab's successor comes from the other tabs, or there is none.
+   */
+  private whileLeaving<T>(ids: readonly TabId[], remove: () => T): T {
+    const outer = this.leaving
+    this.leaving = new Set([...outer, ...ids])
+    try {
+      return remove()
+    } finally {
+      this.leaving = outer
+    }
+  }
+
+  /** Moves a group by its chip within the strip (D-064). */
+  moveGroup(groupId: TabGroupId, toIndex: number): void {
+    this.strip.moveGroup(groupId, toIndex)
+    // Publish even for a no-op so the UI drops its optimistic drag preview.
     this.schedulePublish()
   }
 
@@ -513,24 +742,33 @@ export class TabManager {
     return this.tabs.get(id)?.snapshot().isLoading ?? false
   }
 
-  /** Activates the tab `delta` places from the active one, wrapping around (Ctrl+Tab). */
+  /**
+   * Activates the tab `delta` places from the active one, wrapping around (Ctrl+Tab). Tabs
+   * hidden in collapsed groups are skipped, as in Chrome.
+   */
   activateRelative(delta: number): void {
-    if (this.activeId === null || this.order.length < 2) return
-    const index = this.order.indexOf(this.activeId)
-    const length = this.order.length
-    const target = this.order[(((index + delta) % length) + length) % length]
+    const active = this.activeId
+    if (active === null) return
+    const order = this.visibleTabs()
+    if (order.length < 2) return
+    const index = order.indexOf(active)
+    const length = order.length
+    const target = order[(((index + delta) % length) + length) % length]
     if (target !== undefined) this.activate(target)
   }
 
-  /** Activates the tab at strip position `index` (Cmd/Ctrl+1–8); nothing if there is none. */
+  /**
+   * Activates the tab at position `index` of the strip as shown (Cmd/Ctrl+1–8; tabs in
+   * collapsed groups are not counted); nothing if there is none.
+   */
   activateAt(index: number): void {
-    const target = this.order[index]
+    const target = this.visibleTabs()[index]
     if (target !== undefined) this.activate(target)
   }
 
-  /** Activates the last tab in the strip (Cmd/Ctrl+9). */
+  /** Activates the last tab in the strip as shown (Cmd/Ctrl+9). */
   activateLast(): void {
-    const target = this.order.at(-1)
+    const target = this.visibleTabs().at(-1)
     if (target !== undefined) this.activate(target)
   }
 
@@ -582,7 +820,7 @@ export class TabManager {
       this.tabs.get(this.activeId)?.focus()
       return true
     }
-    const id = this.order.find(shows)
+    const id = this.strip.tabs.find(shows)
     if (id === undefined) return false
     this.activate(id)
     return true
@@ -646,8 +884,13 @@ export class TabManager {
     this.create({ url, active: disposition !== 'background-tab' })
   }
 
-  move(id: TabId, toIndex: number): void {
-    this.setOrder(moveTo(this.order, id, toIndex))
+  /**
+   * The strip's drag (D-064): the tab goes to `toIndex`; across the pinned tabs' edge it is
+   * pinned or unpinned, and it joins `groupId` (or, if undefined, the group around it).
+   */
+  move(id: TabId, toIndex: number, groupId?: TabGroupId | null): void {
+    this.strip.move(id, toIndex, groupId)
+    this.ensureActiveVisible()
     // Publish even for a no-op so the UI drops its optimistic drag preview.
     this.schedulePublish()
   }
@@ -659,20 +902,23 @@ export class TabManager {
 
   /**
    * Takes tab `id` out of this window without closing it, for another window to adopt
-   * (D-048): its page keeps running. Undefined if there is no such tab or it is the window's
-   * only one (moving it would just close the window).
+   * (D-048): its page keeps running. Undefined if there is no such tab, or it is the
+   * window's only one (moving it would just close the window) unless `allowLast` (a drag to
+   * another window, D-065: the caller then closes this window with `closeIfEmpty`).
    */
-  release(id: TabId): MovedTab | undefined {
+  release(id: TabId, allowLast = false): MovedTab | undefined {
     const tab = this.tabs.get(id)
-    if (tab === undefined || this.tabs.size < 2) return undefined
+    if (tab === undefined || (this.tabs.size < 2 && !allowLast)) return undefined
     if (this.activeId === id) {
-      const next = successorOf(this.order, id, this.returnTo)
+      const next = this.successor(id)
       this.returnTo = undefined
       if (next !== null) this.setActive(next)
+      else this.activeId = null
     }
     if (this.attachedId === id) this.detach()
-    const pinned = this.pinned.delete(id)
-    this.order = this.order.filter((other) => other !== id)
+    const pinned = this.strip.isPinned(id)
+    this.strip.remove(id)
+    this.lastActive.delete(id)
     this.tabs.delete(id)
     this.openers.delete(id)
     for (const [child, opener] of this.openers) if (opener === id) this.openers.delete(child)
@@ -687,6 +933,8 @@ export class TabManager {
         kind: 'unloaded',
         saved: { ...tab.saved, title: tab.title, ...(pinned && { pinned: true }) },
         muted: tab.muted,
+        favicon: tab.favicon,
+        discarded: tab.discarded,
       }
     }
     tabsByContents.delete(tab.contentsId)
@@ -695,26 +943,163 @@ export class TabManager {
   }
 
   /**
-   * Adopts a tab another window released, as this window's last and active tab. A loaded
-   * tab keeps its page, back/forward list and state; a restored one loads here.
+   * Takes a whole group out of this window (D-064, D-065), for another window to adopt.
+   * Undefined if there is no such group, or it holds every tab and `allowLast` is false.
    */
-  adoptMoved(moved: MovedTab): void {
-    if (moved.kind === 'unloaded') {
-      const before = new Set(this.tabs.keys())
-      this.restoreSession({ tabs: [moved.saved], activeIndex: 0 })
-      if (moved.muted) {
-        for (const id of this.tabs.keys()) if (!before.has(id)) this.setMuted(id, true)
-      }
-      return
+  releaseGroup(groupId: TabGroupId, allowLast = false): MovedTabs | undefined {
+    const group = this.strip.group(groupId)
+    const members = this.strip.members(groupId)
+    if (group === undefined || members.length === 0) return undefined
+    if (members.length >= this.size && !allowLast) return undefined
+    const active = this.activeId
+    const activeIndex = active === null ? -1 : members.indexOf(active)
+    const tabs = this.whileLeaving(members, () =>
+      members.flatMap((id) => this.release(id, true) ?? []),
+    )
+    const { name, color, collapsed } = group
+    return {
+      tabs,
+      group: { name, color, collapsed },
+      ...(activeIndex !== -1 && { activeIndex }),
     }
-    const { tab } = moved
-    tab.setHooks(this.hooksFor(tab.id))
-    this.register(tab)
-    if (moved.pinned) this.pinned.add(tab.id)
-    // Last among its group: a pinned tab joins the end of the pinned run (D-055).
-    this.setOrder(insertAt(this.order, tab.id, this.order.length))
-    this.setActive(tab.id)
+  }
+
+  /** Closes the window if a drag took its last tab (D-065). */
+  closeIfEmpty(): void {
+    if (this.tabs.size === 0 && !this.disposed) this.options.onEmpty()
+  }
+
+  /**
+   * Adopts tabs another window released (D-048, D-065) at `placement` (by default the end
+   * of the strip), a moved group made again here. A single tab, or the group's tab that was
+   * active (else its first), becomes active. A loaded tab keeps its page, back/forward list
+   * and state; a restored or discarded one loads when activated.
+   */
+  adoptMoved(moved: MovedTabs | MovedTab, placement?: MovePlacement): void {
+    const bundle: MovedTabs = 'tabs' in moved ? moved : { tabs: [moved] }
+    const grouped = bundle.group !== undefined
+    let index = placement?.index ?? this.strip.size
+    const ids: TabId[] = []
+    for (const item of bundle.tabs) {
+      // Dropped at a place (a drag, D-065): pinned by the place, as in a drag within a strip.
+      const pinned =
+        placement === undefined
+          ? this.movedPinned(item)
+          : this.strip.pinnedAt(index, this.movedPinned(item))
+      const at = {
+        index,
+        pinned: !grouped && pinned,
+        groupId: grouped ? null : (placement?.groupId ?? null),
+      }
+      let id: TabId
+      if (item.kind === 'unloaded') {
+        id = this.addUnloaded(
+          item.saved,
+          at,
+          item.discarded ? { favicon: item.favicon, muted: item.muted } : undefined,
+        )
+        const unloaded = this.tabs.get(id)
+        if (unloaded instanceof UnloadedTab && !item.discarded) {
+          if (item.muted) unloaded.setMuted(true)
+          if (item.favicon === null) this.lookUpIcon(unloaded)
+          else unloaded.setFavicon(item.favicon)
+        }
+      } else {
+        id = item.tab.id
+        item.tab.setHooks(this.hooksFor(id))
+        this.register(item.tab)
+        this.strip.insert(id, at)
+        this.lastActive.set(id, this.now())
+      }
+      ids.push(id)
+      index = this.strip.indexOf(id) + 1
+    }
+    if (bundle.group !== undefined) this.strip.createGroup(ids, bundle.group)
+    const active = ids[bundle.activeIndex ?? 0] ?? ids[0]
+    if (active !== undefined) this.setActive(active)
     this.schedulePublish()
+  }
+
+  /** What the discard policy needs about every tab (D-066). */
+  discardCandidates(): DiscardCandidate[] {
+    return this.strip.tabs.flatMap((id) => {
+      const tab = this.tabs.get(id)
+      if (tab === undefined) return []
+      const state = tab.snapshot()
+      const held = tab instanceof Tab ? tab.holdsUserState : { capture: false, typed: false }
+      return [
+        {
+          id,
+          loaded: tab instanceof Tab,
+          active: id === this.activeId,
+          pinned: this.strip.isPinned(id),
+          audible: state.isAudible,
+          loading: state.isLoading,
+          hasPrompt:
+            state.permissionRequest !== null ||
+            state.authRequest !== null ||
+            state.externalRequest !== null,
+          crashed: state.isCrashed,
+          capturing: held.capture,
+          typed: held.typed,
+          justLeft: id === this.leftId && id !== this.activeId,
+          lastActive: this.lastActive.get(id) ?? 0,
+        },
+      ]
+    })
+  }
+
+  /**
+   * Discards a background tab to free memory (D-066): its page and webContents go; its
+   * back/forward list, title, icon, pinned flag, group and mute stay, and it loads again
+   * when activated (like a restored tab, M8). False if it cannot be discarded (the active
+   * tab, one without a page, or one with nothing to restore).
+   */
+  discard(id: TabId): boolean {
+    const tab = this.tabs.get(id)
+    if (!(tab instanceof Tab) || id === this.activeId) return false
+    const session = tab.sessionTab()
+    if (session === null) return false
+    const state = tab.snapshot()
+    if (this.attachedId === id) this.detach()
+    this.printGuard.end(id)
+    // Before disposing: the 'destroyed' listener would otherwise close the tab.
+    this.detachContents(id)
+    tabsByContents.delete(tab.contentsId)
+    managersByContents.delete(tab.contentsId)
+    const unloaded = new UnloadedTab({
+      id,
+      saved: session,
+      title: tab.title,
+      ...(this.options.isBookmarked !== undefined && { isBookmarked: this.options.isBookmarked }),
+      // The user's mute only: a muted site mutes the page again when it loads (D-067).
+      discarded: { favicon: state.favicon, muted: tab.userMuted },
+      siteMuted: this.isSiteMuted(currentEntry(session).url),
+      onChange: (changed) => {
+        this.onTabChanged(changed)
+      },
+    })
+    this.tabs.set(id, unloaded)
+    tab.dispose()
+    this.schedulePublish()
+    return true
+  }
+
+  /** A site was muted or unmuted (D-067): this window's tabs showing it follow. */
+  applySiteMute(origin: string, muted: boolean): void {
+    for (const tab of this.tabs.values()) {
+      if (tab instanceof Tab) {
+        if (muteOriginOf(tab.committedUrl) === origin) tab.applySiteMute(muted)
+      } else if (muteOriginOf(tab.url) === origin) {
+        tab.setSiteMuted(muted)
+      }
+    }
+  }
+
+  /** The mute origin of a tab's page (D-067), or null (not a web page). */
+  siteOf(id: TabId): string | null {
+    const page = this.pageOf(id)
+    return page === undefined ? null : muteOriginOf(page.url)
   }
 
   /** Closes every tab without triggering onEmpty. Call when the window closes. */
@@ -736,8 +1121,8 @@ export class TabManager {
     }
     this.tabs.clear()
     this.openers.clear()
-    this.pinned.clear()
-    this.order = []
+    this.strip.clear()
+    this.lastActive.clear()
     this.activeId = null
   }
 
@@ -751,6 +1136,7 @@ export class TabManager {
       title,
       isPopup = false,
       pinned = false,
+      groupId,
     }: {
       index: number
       active: boolean
@@ -759,12 +1145,13 @@ export class TabManager {
       title?: string
       isPopup?: boolean
       pinned?: boolean
+      groupId?: TabGroupId | null | undefined
     },
   ): Tab {
     const id = nextTabId++
     const tab = this.makeTab(id, view, { url, title, isPopup })
-    if (pinned) this.pinned.add(id)
-    this.setOrder(insertAt(this.order, id, index))
+    this.strip.insert(id, { index, pinned, ...(groupId !== undefined && { groupId }) })
+    this.lastActive.set(id, this.now())
     const knownOpener = openerId !== undefined && this.tabs.has(openerId) ? openerId : undefined
     if (knownOpener !== undefined) this.openers.set(id, knownOpener)
     if (active || this.activeId === null) {
@@ -822,6 +1209,7 @@ export class TabManager {
         // Never from the address bar or another browser UI field (D-046).
         if (takeFocus && prompted.id === id && id === this.activeId) this.options.focusBrowserUi?.()
       },
+      isSiteMuted: (url) => this.isSiteMuted(url),
     }
   }
 
@@ -901,23 +1289,107 @@ export class TabManager {
     if (this.options.onTabClosed === undefined || this.disposed) return
     const session = tab.sessionTab()
     if (session === null) return
+    const groupId = this.strip.groupOf(tab.id)
+    const group = groupId === null ? undefined : this.strip.group(groupId)
     this.options.onTabClosed({
       ...session,
       title: tab.title,
       position,
-      ...(this.pinned.has(tab.id) && { pinned: true }),
+      ...(this.strip.isPinned(tab.id) && { pinned: true }),
+      ...(group !== undefined && {
+        closedGroup: { id: group.id, name: group.name, color: group.color, collapsed: false },
+      }),
     })
   }
 
-  /** The only way `order` changes: pinned tabs stay first whatever asked (D-055). */
-  private setOrder(next: readonly TabId[]): void {
-    this.order = pinnedFirst(next, (id) => this.pinned.has(id))
+  /** Whether `url`'s site is muted (D-067). */
+  private isSiteMuted(url: string): boolean {
+    const origin = muteOriginOf(url)
+    return origin !== null && this.options.mutedSites?.isMuted(origin) === true
+  }
+
+  /** A tab without a page in the strip (session restore, a moved unloaded tab). */
+  private addUnloaded(
+    saved: SavedTab,
+    placement: { index: number; pinned: boolean; groupId: TabGroupId | null },
+    discarded?: { favicon: string | null; muted: boolean },
+  ): TabId {
+    const id = nextTabId++
+    const unloaded = new UnloadedTab({
+      id,
+      saved,
+      title: saved.title,
+      ...(this.options.isBookmarked !== undefined && { isBookmarked: this.options.isBookmarked }),
+      ...(discarded !== undefined && { discarded }),
+      siteMuted: this.isSiteMuted(currentEntry(saved).url),
+      onChange: (changed) => {
+        this.onTabChanged(changed)
+      },
+    })
+    this.tabs.set(id, unloaded)
+    this.strip.insert(id, placement)
+    this.lastActive.set(id, this.now())
+    return id
+  }
+
+  /** Whether a moved tab keeps its pinned flag here. */
+  private movedPinned(item: MovedTab): boolean {
+    return item.kind === 'loaded' ? item.pinned : item.saved.pinned === true
+  }
+
+  /** Looks up a page-less tab's stored icon (it arrives later). */
+  private lookUpIcon(tab: AnyTab | undefined): void {
+    if (!(tab instanceof UnloadedTab)) return
+    this.options.favicons
+      .storedIcon(tab.url)
+      .then((icon) => {
+        tab.setFavicon(icon)
+      })
+      .catch((error: unknown) => {
+        this.options.log.warn('could not read a restored tab icon', { tabId: tab.id, error })
+      })
+  }
+
+  /** The tabs the strip shows (those of collapsed groups hidden), the active one included. */
+  private visibleTabs(): TabId[] {
+    return this.strip.tabs.filter((id) => id === this.activeId || !this.strip.isHidden(id))
+  }
+
+  /** The tab to activate when the active tab `id` goes: a shown one if there is one. */
+  private successor(id: TabId): TabId | null {
+    return this.successorAmong(
+      id,
+      this.strip.tabs.filter((other) => !this.leaving.has(other)),
+    )
+  }
+
+  /** The successor of `id` among `candidates`, preferring tabs the strip shows. */
+  private successorAmong(id: TabId, candidates: readonly TabId[]): TabId | null {
+    const among = this.strip.tabs.filter((other) => other === id || candidates.includes(other))
+    const shown = among.filter((other) => other === id || !this.strip.isHidden(other))
+    const returnTo =
+      this.returnTo !== undefined && shown.includes(this.returnTo) ? this.returnTo : undefined
+    return successorOf(shown, id, returnTo) ?? successorOf(among, id, undefined)
+  }
+
+  /** The active tab is never hidden in a collapsed group: its group expands (D-064). */
+  private ensureActiveVisible(): void {
+    if (this.activeId === null || !this.strip.isHidden(this.activeId)) return
+    const groupId = this.strip.groupOf(this.activeId)
+    if (groupId !== null) this.strip.updateGroup(groupId, { collapsed: false })
   }
 
   private setActive(id: TabId): void {
     const target = this.tabs.get(id)
     if (target instanceof UnloadedTab) this.load(target)
+    const previous = this.activeId
+    if (previous !== null && previous !== id) {
+      this.lastActive.set(previous, this.now())
+      this.leftId = previous
+    }
+    this.lastActive.set(id, this.now())
     this.activeId = id
+    this.ensureActiveVisible()
     this.layout()
     const tab = this.tabs.get(id)
     // Zoom is per origin: another tab may have changed this one's while it was hidden.
@@ -1036,7 +1508,7 @@ export class TabManager {
   }
 
   private childIndex(openerId: TabId): number {
-    return insertionIndexForChild(this.order, openerId, (id) => this.openers.get(id))
+    return insertionIndexForChild(this.strip.tabs, openerId, (id) => this.openers.get(id))
   }
 
   private updateWindowTitle(): void {

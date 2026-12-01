@@ -152,12 +152,18 @@ test('pinned tabs stay left, compact, apart from others, and survive a restart',
   await expectUrls([d, c, a, b])
   await expect.poll(pinned).toEqual([d])
 
-  // Main never mixes the groups, whatever index the strip asks for.
+  // Pin by drag (D-064): a tab dropped before a pinned tab is pinned, one dropped after an
+  // unpinned tab is not, and one dropped between the two keeps its state.
   const ids = (await tabsState(ui)).tabs.map((t) => t.id)
   await ui.evaluate((id) => window.dainamo.tabs.move(id, 0), ids[3] ?? 0)
+  await expectUrls([b, d, c, a])
+  await expect.poll(pinned).toEqual([b, d])
+  await ui.evaluate((id) => window.dainamo.tabs.move(id, 2), ids[3] ?? 0)
+  await expectUrls([d, c, b, a])
+  await expect.poll(pinned).toEqual([d])
+  await ui.evaluate((id) => window.dainamo.tabs.move(id, 1), ids[3] ?? 0)
   await expectUrls([d, b, c, a])
-  await ui.evaluate((id) => window.dainamo.tabs.move(id, 3), ids[0] ?? 0)
-  await expectUrls([d, b, c, a])
+  await expect.poll(pinned).toEqual([d])
 
   // Close others and close to the right keep pinned tabs.
   await tabMenu(2, 'close-to-right')

@@ -4,7 +4,7 @@ import type { IpcRouter } from '../ipc/router'
 import type { Logger } from '../logging'
 import type { SavedWindow } from '../storage/session-repository'
 import type { ClosedTabStack } from '../tabs/closed-tabs'
-import type { MovedTab, TabManager } from '../tabs/tab-manager'
+import type { MovedTabs, TabManager } from '../tabs/tab-manager'
 import type { WindowOrder } from '../windows/window-order'
 import { TAB_NUMBERS, type TabNumber } from './bindings'
 import type { CommandContext, CommandHandlers } from './command-registry'
@@ -14,7 +14,7 @@ import type { CommandContext, CommandHandlers } from './command-registry'
  * moved from another window (D-048).
  */
 export type WindowContent =
-  { readonly url: string } | { readonly session: SavedWindow } | { readonly moved: MovedTab }
+  { readonly url: string } | { readonly session: SavedWindow } | { readonly moved: MovedTabs }
 
 /** A regular window, or a private one (D-049). */
 export type WindowKind = 'regular' | 'private'

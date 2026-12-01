@@ -1359,10 +1359,89 @@ LAN addresses; the WebRTC candidate check would also pass on a host without a LA
 interface. Window size is remembered only while the session is restored. The real OS
 switching appearance was stubbed (`nativeTheme.emit('updated')`), not performed.
 
+### D7 — Tab groups, dragging tabs between windows, pin by drag, discarding, per-site mute
+
+- Tab groups (D-064): "Add Tab to New Group", "Add Tab to Group ▸", "Remove from Group" in
+  the tab menu; a chip per group (name and one of 8 token colours, dark and light) that
+  collapses or expands on click or Enter; its menu renames (inline editor), recolours,
+  adds a tab, ungroups, closes the group or moves it to a new window. Main's `StripModel`
+  keeps groups contiguous, pinned tabs first and ungrouped, and the active tab visible.
+  Groups are restored with the session and by reopen-closed-tab (migration 010:
+  `session_tab_groups`, `session_tabs.group_key`); private windows save nothing.
+- Dragging (D-065): along the strip with a drop marker (tabs and whole groups by their
+  chip; pin by drag across the pinned tabs' edge); out of the strip into another window's
+  strip (no reload) or a new window at the pointer; a window's only tab moves the window.
+  Private ↔ regular drops open a new window instead. Esc cancels.
+- Discarding (D-066): Settings → Performance "Free memory from inactive tabs" (on by
+  default). Below min(3 % of RAM, 512 MB) available memory, the least recently used tab in
+  the background for 10 minutes that is not the tab just left, pinned, audible, loading,
+  crashed, waiting on a prompt, granted camera/microphone/screen capture or typed into is
+  unloaded (M8's `UnloadedTab`) and reloads with its history when activated.
+- Per-site mute (D-067): "Mute Site" / "Unmute Site" in the tab menu, applied to current
+  and future tabs of the origin, stored in `muted_sites`, listed and removable in Settings
+  → Privacy; private windows keep their changes in memory.
+
+**Status: done (2026-12-01), rebased onto D6.** Verified results on macOS arm64:
+
+- `npm run check` passes: 1,700 unit tests in 139 files. New tests cover the strip model
+  (groups, neighbours, explicit groups, group moves, pin by drag and `pinnedAt` for drops
+  from another window, a 2,000-step random walk checking the invariants), drop placement
+  shared by main and the UI, the strip's items, the drag controller (hit-testing the
+  topmost window, drops into another window, a new window, moving the window,
+  private/regular refusal, a tab dropped back on its own strip with windows rebuilt on
+  every call, another window's drag ending the first, cancel, a window closing mid-drag,
+  the 2-minute cutoff), the discard policy (thresholds per platform, every exclusion
+  including capture, typing, the just-left tab and the 10-minute minimum, LRU, one tab per
+  check, the setting, a failing memory read), typing detection, capture grants reaching
+  the tab, the muted-sites service and its private overlay, migration 010 (seeded at 008
+  and 009), session placement and groups together, the tab and group menus, and IPC
+  valid/invalid/forbidden for every new channel.
+- `npm run test:e2e` passes: 185 tests. New: 7 in `tab-groups.spec.ts` (create, add,
+  rename with Esc, colour, pinning out of a group, collapse with the active tab moving
+  out, Enter on the focused chip, reopen into the group, restore after a restart with
+  name/colour/collapsed, ungroup, close group, a closed group's tabs reopening into one
+  group; move a group to a new window keeping its webContents; pin and unpin by mouse
+  drag, a chip dragging its group with the marker shown, Esc cancelling; a tab dragged out
+  to a new window, onto another window's strip without reload, and a group dragged into
+  another window closing the emptied one; a tab detached and dropped back on its own strip
+  pinned by place and keeping its group and webContents, and a drop on another window's
+  strip pinned by place; closing or dragging a group that is the whole window loading
+  none of its restored tabs; the last tab moving its window; a regular tab dropped on a
+  private strip getting a regular window) and 2 in `tab-memory-mute.spec.ts` (with memory
+  stubbed low and the clock advanced through the test hook: nothing discarded within 10
+  minutes, then LRU tabs discarded while pinned, audible, typed-into, just-left and active
+  tabs stay, the setting stopping it, a discarded tab reloading with its back history; a
+  muted site muting a new tab of the origin and not another origin, a discarded tab of a
+  site unmuted while discarded loading unmuted and a user-muted one loading muted,
+  persisting across a restart, and unmuted from Settings). Updated: the D5 pinned-order
+  and D4 moved-window checks (a tab dropped before a pinned tab is now pinned), the tab
+  menu ids, the bridge keys and the profile tables (`user_version` 10).
+- Mutation checks: removing the strip model's normalization and its in-group placement
+  fails 2 unit tests (including the random walk, after making its generator use the high
+  bits); dropping the pinned and audible exclusions fails 3 unit tests and the discard
+  e2e test. After the review: comparing drag windows by object again fails 2 unit tests
+  and the drop-back e2e test; dropping the capture, typing, just-left or 10-minute
+  exclusion, or the capture note in the permission handler, fails 1–2 unit tests each.
+  Every file was restored from backups and compared by checksum.
+- The strip with groups was checked in the light theme (group tokens are part of D6's
+  dark and `prefers-color-scheme: light` sets).
+
+Limitations: **Windows and Linux were never run**. Drags between windows were automated
+with Playwright's mouse inside the source window and `screen.getCursorScreenPoint()`
+stubbed; a real pointer crossing windows (and monitors with different scale factors) was
+never exercised. Audible tabs were simulated by emitting `audio-state-changed`; low
+memory by stubbing `process.getSystemMemoryInfo`; thresholds were checked on one idle
+16 GB Mac (556 MB free, 3.4 GB available). Camera and microphone grants were checked in
+unit tests only (no real capture), and typing through Playwright's keyboard (CDP), not a
+physical keyboard or an IME. Electron cannot see `beforeunload` handlers or mouse-only
+form changes (D-066). Native menus were captured, never seen on screen. The strip no
+longer slides tabs aside during a drag (a marker shows the drop), and no floating tab
+image follows the pointer outside the window.
+
 ## Out of scope for Phase 1 (tracked)
 
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)
-- Tab discarding under memory pressure.
+- Tab discarding under memory pressure. (Shipped in D7.)
 - A light theme. (Shipped in D6.)
 - All real AI functionality.
 

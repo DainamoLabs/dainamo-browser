@@ -22,6 +22,7 @@ import {
 } from '../permissions'
 import { AI_SIDEBAR_WIDTH, SETTING_KEYS, settingsSchema, type SettingKey } from '../settings/schema'
 import { MAX_SHORTCUT_TITLE_LENGTH, MAX_SHORTCUT_URL_LENGTH, MAX_SHORTCUTS } from '../shortcuts'
+import { MAX_TAB_GROUP_NAME_LENGTH, TAB_GROUP_COLORS } from '../tab-groups'
 import { MAX_MATCH_RANGES, MAX_SUGGESTION_QUERY_LENGTH } from '../suggestions/match'
 import { MAX_SUGGESTIONS, SUGGESTION_KINDS } from '../suggestions/rank'
 import type { SurfaceAccess } from './surface'
@@ -71,6 +72,18 @@ export const defaultBrowserStatusSchema = z.object({
 
 export const tabIdSchema = z.number().int().positive()
 
+/** A tab group's id: unique across the app's windows for its run (D-064). */
+export const tabGroupIdSchema = z.number().int().positive()
+
+export const tabGroupStateSchema = z.object({
+  id: tabGroupIdSchema,
+  /** Cleaned by main (no control or bidi characters); may be empty. Shown as text only. */
+  name: z.string().max(MAX_TAB_GROUP_NAME_LENGTH * 2),
+  color: z.enum(TAB_GROUP_COLORS),
+  /** Its tabs are hidden from the strip (never the active tab: main expands the group). */
+  collapsed: z.boolean(),
+})
+
 /** A tab's find-in-page state while its find bar is open. */
 export const findStateSchema = z.object({
   query: z.string().max(MAX_FIND_QUERY_LENGTH),
@@ -96,6 +109,13 @@ export const tabStateSchema = z.object({
   isMuted: z.boolean(),
   /** Pinned tabs sit at the left of the strip, compact; main keeps them there (D-055). */
   isPinned: z.boolean(),
+  /** The tab's group (D-064); a group's tabs are contiguous in `tabs`. */
+  groupId: tabGroupIdSchema.nullable(),
+  /**
+   * Discarded to free memory (D-066): the tab has no page until it is activated, when it
+   * loads again with its back/forward list.
+   */
+  isDiscarded: z.boolean(),
   /** The committed URL has a bookmark (the address bar's star is filled). */
   isBookmarked: z.boolean(),
   /** The last main-frame load failed (net error code); the UI shows the error panel. */
@@ -153,6 +173,45 @@ export const tabStateSchema = z.object({
 export const tabsSnapshotSchema = z.object({
   tabs: z.array(tabStateSchema),
   activeTabId: tabIdSchema.nullable(),
+  /** The window's tab groups, in strip order (D-064). */
+  groups: z.array(tabGroupStateSchema),
+})
+
+const stripCoordinate = z.number().min(-100_000).max(100_000)
+
+/**
+ * Where the browser UI draws its tab strip, in CSS px of its window's content (D-065): the
+ * strip's box and each visible item (tabs, and group chips) in display order. Main hit-tests
+ * cross-window tab drags against it.
+ */
+export const tabStripLayoutSchema = z.strictObject({
+  left: stripCoordinate,
+  top: stripCoordinate,
+  right: stripCoordinate,
+  bottom: stripCoordinate,
+  items: z
+    .array(
+      z.strictObject({
+        kind: z.enum(['tab', 'group']),
+        id: z.number().int().positive(),
+        left: stripCoordinate,
+        width: z.number().min(0).max(10_000),
+      }),
+    )
+    .max(2000),
+})
+
+/** What a detached drag carries: one tab, or a whole group by its chip. */
+export const tabDragSubjectSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('tab'), tabId: tabIdSchema }),
+  z.strictObject({ kind: z.literal('group'), groupId: tabGroupIdSchema }),
+])
+
+/** A muted site (D-067), as Settings lists it. */
+export const mutedSiteSchema = z.object({
+  origin: z.string(),
+  /** ms since epoch. */
+  mutedAt: z.number().int(),
 })
 
 const inset = z.number().int().min(0).max(10_000)
@@ -309,6 +368,7 @@ export const PAGE_SETTABLE_SETTING_KEYS = [
   'downloads.askWhereToSave',
   'appearance.theme',
   'bookmarksBar.visible',
+  'performance.discardTabs',
 ] as const satisfies readonly SettingKey[]
 
 /**
@@ -536,6 +596,18 @@ export const invokeContract = {
     response: z.array(sitePermissionEntrySchema),
     access: { internal: ['settings'] },
   },
+  /** Sites muted from the tab menu (D-067), in the profile (not private windows'). */
+  'muted-sites:list': {
+    request: noRequest,
+    response: z.array(mutedSiteSchema),
+    access: { internal: ['settings'] },
+  },
+  /** Unmutes a site: its open tabs play sound again. */
+  'muted-sites:remove': {
+    request: z.strictObject({ origin: z.string().min(1).max(MAX_PERMISSION_ORIGIN_LENGTH) }),
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
   /** Forgets a decision, so the site is asked again next time. */
   'permissions:revoke': {
     request: z.strictObject({
@@ -579,12 +651,69 @@ export const invokeContract = {
     // The new-tab page describes what Enter will do, like the address bar.
     access: { chrome: true, internal: ['newtab'] },
   },
-  /** Main keeps pinned tabs before the others: a move across that line is clamped (D-055). */
+  /**
+   * The strip's drag within a window: `toIndex` is the tab's index after the move. Dropped
+   * before a pinned tab it is pinned, after an unpinned one unpinned (D-064). `groupId` is
+   * the group the strip showed it in (null: none); main checks it and keeps groups together.
+   */
   'tabs:move': {
-    request: z.strictObject({ tabId: tabIdSchema, toIndex: z.number().int().min(0) }),
+    request: z.strictObject({
+      tabId: tabIdSchema,
+      toIndex: z.number().int().min(0),
+      groupId: tabGroupIdSchema.nullable().optional(),
+    }),
     response: noResponse,
     access: { chrome: true },
   },
+  /** Renames, recolours, collapses or expands a group of the sender's window (D-064). */
+  'tab-groups:update': {
+    request: z.strictObject({
+      groupId: tabGroupIdSchema,
+      name: z
+        .string()
+        .max(MAX_TAB_GROUP_NAME_LENGTH * 4)
+        .optional(),
+      color: z.enum(TAB_GROUP_COLORS).optional(),
+      collapsed: z.boolean().optional(),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Drags a group by its chip within the strip: it starts at `toIndex` of the other tabs. */
+  'tab-groups:move': {
+    request: z.strictObject({ groupId: tabGroupIdSchema, toIndex: z.number().int().min(0) }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** A group chip's native menu (rename, colour, ungroup, close, move to a new window). */
+  'tab-groups:show-context-menu': {
+    request: z.strictObject({ groupId: tabGroupIdSchema }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Where the strip and its items are drawn (D-065), for cross-window drags. */
+  'tabs:set-strip-layout': {
+    request: tabStripLayoutSchema,
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /**
+   * A tab (or a group chip) was dragged out of the strip (D-065): main follows the pointer
+   * from now on, shows the drop marker in the strip under it, and moves the tab on drop.
+   */
+  'tabs:drag-detach': {
+    request: z.strictObject({ subject: tabDragSubjectSchema }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** The pointer was released: main drops the detached drag where the pointer is. */
+  'tabs:drag-drop': {
+    request: noRequest,
+    response: z.enum(['moved', 'new-window', 'window-moved', 'cancelled']),
+    access: { chrome: true },
+  },
+  /** Esc, or the pointer was lost: the detached drag ends without moving anything. */
+  'tabs:drag-cancel': { request: noRequest, response: noResponse, access: { chrome: true } },
   /** The tab's speaker button. */
   'tabs:set-muted': {
     request: z.strictObject({ tabId: tabIdSchema, muted: z.boolean() }),
@@ -1092,6 +1221,21 @@ export const eventContract = {
     payload: tabsSnapshotSchema,
     access: { chrome: true },
   },
+  /** Where a detached tab drag would drop in this window's strip (D-065); null: nowhere. */
+  'tabs:drag-marker': {
+    payload: z.strictObject({ x: z.number().nullable() }),
+    access: { chrome: true },
+  },
+  /** Main ended this window's detached drag (dropped, cancelled, or a window closed). */
+  'tabs:drag-ended': {
+    payload: z.strictObject({}),
+    access: { chrome: true },
+  },
+  /** "Rename group" (or a new group): the browser UI shows the group's name editor. */
+  'tab-groups:edit': {
+    payload: z.strictObject({ groupId: tabGroupIdSchema }),
+    access: { chrome: true },
+  },
   /** The browser UI should focus and select the address bar (e.g. a new tab opened). */
   'browser:focus-address-bar': {
     payload: z.strictObject({}),
@@ -1195,6 +1339,12 @@ export type DefaultBrowserStatus = z.output<typeof defaultBrowserStatusSchema>
 export type TabId = z.output<typeof tabIdSchema>
 export type TabState = z.output<typeof tabStateSchema>
 export type TabsSnapshot = z.output<typeof tabsSnapshotSchema>
+export type TabGroupId = z.output<typeof tabGroupIdSchema>
+export type TabGroupState = z.output<typeof tabGroupStateSchema>
+export type TabStripLayout = z.output<typeof tabStripLayoutSchema>
+export type TabDragSubject = z.output<typeof tabDragSubjectSchema>
+export type TabDropOutcome = InvokeResponse<'tabs:drag-drop'>
+export type MutedSite = z.output<typeof mutedSiteSchema>
 export type ContentInsets = z.output<typeof contentInsetsSchema>
 export type SearchEngineInfo = z.output<typeof searchEngineInfoSchema>
 export type TabLoadError = NonNullable<TabState['error']>

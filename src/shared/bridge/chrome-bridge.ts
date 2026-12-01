@@ -14,12 +14,17 @@ import type {
   SuggestionOpenOutcome,
   SuggestionPointer,
   SuggestionsResult,
+  TabDragSubject,
+  TabDropOutcome,
+  TabGroupId,
   TabId,
   TabsSnapshot,
+  TabStripLayout,
   WindowState,
   ZoomDirection,
 } from '../ipc/contract'
 import type { FindDirection } from '../find'
+import type { TabGroupColor } from '../tab-groups'
 import type { Platform } from '../platform'
 
 /** The API the browser UI preload exposes as `window.dainamo`. */
@@ -50,7 +55,11 @@ export interface ChromeBridge {
     stop(tabId: TabId): Promise<void>
     /** Answers a tab's pending external-app request. */
     resolveExternalRequest(tabId: TabId, requestId: number, allow: boolean): Promise<void>
-    move(tabId: TabId, toIndex: number): Promise<void>
+    /**
+     * Moves a tab within the strip (a drag). `groupId` is the group it joins there (null:
+     * none); left out, main decides from its neighbours (D-064).
+     */
+    move(tabId: TabId, toIndex: number, groupId?: TabGroupId | null): Promise<void>
     /** Zooms the tab's page one step, or back to 100% (the zoom indicator). */
     zoom(tabId: TabId, direction: ZoomDirection): Promise<void>
     /** Shows the tab strip's native context menu for the tab (main runs its items). */
@@ -59,6 +68,35 @@ export interface ChromeBridge {
     setMuted(tabId: TabId, muted: boolean): Promise<void>
     /** Coalesced snapshots of this window's tabs. Returns an unsubscribe function. */
     onStateChanged(listener: (snapshot: TabsSnapshot) => void): () => void
+    /** Where the strip draws its tabs and group chips (for drags from other windows). */
+    setStripLayout(layout: TabStripLayout): Promise<void>
+    /** A tab or group was dragged out of the strip: main follows the pointer (D-065). */
+    dragDetach(subject: TabDragSubject): Promise<void>
+    /** The pointer was released during a detached drag. */
+    dragDrop(): Promise<TabDropOutcome>
+    /** Esc or a lost pointer during a detached drag. */
+    dragCancel(): Promise<void>
+    /** Main shows (x, CSS px) or hides (null) where a drag would drop in this strip. */
+    onDragMarker(listener: (x: number | null) => void): () => void
+    /** Main ended this window's drag (it never ended, or failed). */
+    onDragEnded(listener: () => void): () => void
+  }
+  /** Tab groups of this window (D-064); main owns them. */
+  readonly tabGroups: {
+    update(
+      groupId: TabGroupId,
+      changes: {
+        readonly name?: string
+        readonly color?: TabGroupColor
+        readonly collapsed?: boolean
+      },
+    ): Promise<void>
+    /** Moves a whole group (its chip dragged) to start at strip index `toIndex`. */
+    move(groupId: TabGroupId, toIndex: number): Promise<void>
+    /** The chip's native menu (rename, colour, ungroup, close, move to a new window). */
+    showContextMenu(groupId: TabGroupId): Promise<void>
+    /** The chip menu's "Rename" asks the UI to edit the group's name. */
+    onEdit(listener: (groupId: TabGroupId) => void): () => void
   }
   readonly search: {
     getEngine(): Promise<SearchEngineInfo>

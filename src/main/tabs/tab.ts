@@ -19,6 +19,7 @@ import { originOf } from '@shared/url-origin'
 import { committedTitle, fileNameTitle } from '@shared/url/web-page-url'
 import { currentThemeColors } from '../app/theme'
 import { DownloadBudget, isUserAction } from '../downloads/download-budget'
+import { isTyping } from './typing'
 import { urlForLog, type Logger } from '../logging'
 import type { VisitRecorder } from '../services/history'
 import { AuthPrompts, type AuthChallengeInTab } from './auth-prompts'
@@ -64,6 +65,8 @@ export interface TabHooks {
    * browser UI takes it for the prompt (D-046).
    */
   onAuthPrompt?(tab: Tab, takeFocus: boolean): void
+  /** Whether the site of a committed page is muted (D-067). */
+  isSiteMuted?(url: string): boolean
 }
 
 /** Hands URLs to the OS (shell.openExternal) and names the app that would open them. */
@@ -111,10 +114,10 @@ interface PendingPermission {
   readonly resolvers: ((answer: PermissionAnswer) => void)[]
 }
 
-type MutableState = Omit<TabState, 'id' | 'isBookmarked' | 'isPinned'>
+type MutableState = Omit<TabState, 'id' | 'isBookmarked' | 'isPinned' | 'groupId' | 'isDiscarded'>
 
-/** A tab's state without its pinned flag, which the TabManager owns (D-055). */
-export type TabSnapshot = Omit<TabState, 'isPinned'>
+/** A tab's state without its pinned flag and group, which the TabManager owns (D-055). */
+export type TabSnapshot = Omit<TabState, 'isPinned' | 'groupId'>
 
 /** One tab: exactly one WebContentsView and its webContents (docs/architecture.md). */
 export class Tab {
@@ -172,6 +175,19 @@ export class Tab {
   private documentGeneration = 0
   /** The owning window's callbacks; replaced when the tab moves to another window. */
   private hooks: TabHooks
+  /**
+   * The tab is muted because its site is (D-067), not by the user: a page of another site
+   * plays sound again. The tab's own Mute (D-055) clears it.
+   */
+  private mutedBySite = false
+  /**
+   * The page was granted the camera, microphone or screen capture since its document loaded
+   * (D-066): it may be in a call, so it is never discarded. Electron has no "capturing now"
+   * signal, so the grant counts until the next document.
+   */
+  private grantedCapture = false
+  /** The user typed or pasted into the page since its document loaded (D-066). */
+  private typedInto = false
 
   constructor(private readonly options: TabOptions) {
     this.id = options.id
@@ -244,7 +260,7 @@ export class Tab {
   snapshot(): TabSnapshot {
     const isBookmarked =
       this.state.error === null && (this.options.isBookmarked?.(this.state.url) ?? false)
-    return { id: this.id, ...this.state, isBookmarked }
+    return { id: this.id, ...this.state, isBookmarked, isDiscarded: false }
   }
 
   /**
@@ -499,11 +515,53 @@ export class Tab {
     return true
   }
 
+  /** Whether the user muted the tab (its own Mute, D-055), not its site (D-067). */
+  get userMuted(): boolean {
+    return !this.contents.isDestroyed() && this.contents.isAudioMuted() && !this.mutedBySite
+  }
+
+  /**
+   * What discarding the page could lose (D-066): a call (camera, microphone or screen
+   * capture was granted) or typing (form input).
+   */
+  get holdsUserState(): { readonly capture: boolean; readonly typed: boolean } {
+    return { capture: this.grantedCapture, typed: this.typedInto }
+  }
+
+  /** The page was granted the camera, microphone or screen capture (D-066). */
+  noteCaptureGranted(): void {
+    this.grantedCapture = true
+  }
+
   /** Mutes or unmutes the tab's audio (the speaker button, the tab menu; D-055). */
   setMuted(muted: boolean): void {
     if (this.contents.isDestroyed()) return
+    this.mutedBySite = false
     this.contents.setAudioMuted(muted)
     this.update({ isMuted: this.contents.isAudioMuted() })
+  }
+
+  /**
+   * The site of the tab's page was muted or unmuted (D-067), or the tab committed a page:
+   * a muted site mutes the tab; unmuting it only unmutes a tab its site had muted.
+   */
+  applySiteMute(siteMuted: boolean): void {
+    if (this.contents.isDestroyed()) return
+    if (siteMuted) {
+      if (this.contents.isAudioMuted()) return
+      this.contents.setAudioMuted(true)
+      this.mutedBySite = true
+    } else {
+      if (!this.mutedBySite) return
+      this.contents.setAudioMuted(false)
+      this.mutedBySite = false
+    }
+    this.update({ isMuted: this.contents.isAudioMuted() })
+  }
+
+  /** The page's URL as its site's mute sees it ('' when nothing committed). */
+  get committedUrl(): string {
+    return this.contents.isDestroyed() ? '' : this.contents.getURL()
   }
 
   /** Zooms the page one step, or back to 100%. Chromium keeps zoom per host. */
@@ -633,6 +691,7 @@ export class Tab {
     })
     contents.on('input-event', (_event, input) => {
       if (isUserAction(input.type)) this.downloadBudget.userActed()
+      if (isTyping(input)) this.typedInto = true
     })
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame) return
@@ -656,6 +715,8 @@ export class Tab {
     })
     contents.on('did-navigate', (_event, url) => {
       this.documentGeneration += 1
+      this.grantedCapture = false
+      this.typedInto = false
       this.mainFrameTarget = null
       this.fileTitle = null
       this.downloadBudget.pdfViewerShows(null)
@@ -668,6 +729,8 @@ export class Tab {
       this.settlePermission('dismissed')
       // Ends the old page's prompt; shows the one for this page's 401, if it was challenged.
       this.auth.committed(url)
+      // A muted site mutes its pages, whichever tab shows them (D-067).
+      if (this.hooks.isSiteMuted !== undefined) this.applySiteMute(this.hooks.isSiteMuted(url))
       // Electron reports error-page commits through did-fail-provisional-load, not here, so
       // failed loads never reach history. Back, forward and reload commit an entry that
       // already has its title, and send no title update if it does not change.

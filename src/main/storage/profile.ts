@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { createBookmarkService, type BookmarkService } from '../services/bookmarks'
 import { createHistoryService, type HistoryService } from '../services/history'
+import { createMutedSites, type MutedSites } from '../services/muted-sites'
 import { createSettingsService, type SettingsService } from '../services/settings'
 import { createShortcutService, type ShortcutService } from '../services/shortcuts'
 import {
@@ -14,6 +15,7 @@ import { createDownloadRepository, type DownloadRepository } from './download-re
 import { FAVICON_STORE_LIMITS, createFaviconStore, type FaviconStore } from './favicon-store'
 import { createHistoryRepository } from './history-repository'
 import { MIGRATIONS } from './migrations'
+import { createMutedSiteRepository } from './muted-site-repository'
 import { createSessionRepository, type SessionRepository } from './session-repository'
 import { createSettingsRepository } from './settings-repository'
 import { createShortcutRepository } from './shortcut-repository'
@@ -29,6 +31,8 @@ export interface ProfileStorage {
   readonly downloads: DownloadRepository
   /** Remembered answers to site permission prompts (D-032). */
   readonly sitePermissions: SitePermissionService
+  /** Sites muted from the tab menu (D-067). */
+  readonly mutedSites: MutedSites
   /** Final paths of downloads a crash or forced quit cut off (their partial files remain). */
   readonly interruptedDownloads: readonly string[]
   close(): void
@@ -89,6 +93,7 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
         createSitePermissionRepository(db),
         log,
       )
+      const mutedSites = await createMutedSites(createMutedSiteRepository(db), log)
       return {
         settings,
         favicons,
@@ -98,6 +103,7 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
         session: createSessionRepository(db, log),
         downloads,
         sitePermissions,
+        mutedSites,
         interruptedDownloads: recovered.interrupted,
         close: () => {
           if (db.isOpen) db.close()

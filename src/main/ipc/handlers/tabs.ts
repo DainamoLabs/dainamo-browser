@@ -1,4 +1,4 @@
-import type { TabId } from '@shared/ipc/contract'
+import type { TabGroupId, TabId } from '@shared/ipc/contract'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import type { SearchEngine } from '@shared/search-engines'
 import { NavigationRefused } from '../../tabs/errors'
@@ -11,6 +11,9 @@ export type TabManagerLookup = (browserUiContentsId: number) => TabManager | und
 /** Shows the tab strip's context menu for `tabId` in the window of `browserUiContentsId`. */
 export type TabContextMenu = (browserUiContentsId: number, tabId: TabId) => void
 
+/** Shows a group chip's context menu (D-064) in the window of `browserUiContentsId`. */
+export type TabGroupContextMenu = (browserUiContentsId: number, groupId: TabGroupId) => void
+
 /**
  * Tab intents from the browser UI. Operations on tabs that no longer exist are no-ops: the
  * UI may act on a snapshot that is a frame old (e.g. closing a tab twice).
@@ -20,6 +23,7 @@ export function registerTabHandlers(
   lookup: TabManagerLookup,
   searchEngine: () => SearchEngine,
   showContextMenu: TabContextMenu,
+  showGroupMenu: TabGroupContextMenu = () => undefined,
 ): void {
   const managerFor = (senderId: number): TabManager => {
     const manager = lookup(senderId)
@@ -84,8 +88,24 @@ export function registerTabHandlers(
     const { id, name, template } = searchEngine()
     return { id, name, template }
   })
-  router.handle('tabs:move', ({ tabId, toIndex }, { senderId }) => {
-    managerFor(senderId).move(tabId, toIndex)
+  router.handle('tabs:move', ({ tabId, toIndex, groupId }, { senderId }) => {
+    managerFor(senderId).move(tabId, toIndex, groupId)
+  })
+  // Groups of the sender's own window only (D-064); unknown ones are a stale snapshot.
+  router.handle('tab-groups:update', ({ groupId, name, color, collapsed }, { senderId }) => {
+    const manager = managerFor(senderId)
+    if (manager.group(groupId) === undefined) return
+    manager.updateGroup(groupId, {
+      ...(name !== undefined && { name }),
+      ...(color !== undefined && { color }),
+      ...(collapsed !== undefined && { collapsed }),
+    })
+  })
+  router.handle('tab-groups:move', ({ groupId, toIndex }, { senderId }) => {
+    managerFor(senderId).moveGroup(groupId, toIndex)
+  })
+  router.handle('tab-groups:show-context-menu', ({ groupId }, { senderId }) => {
+    if (managerFor(senderId).group(groupId) !== undefined) showGroupMenu(senderId, groupId)
   })
   router.handle('tabs:show-context-menu', ({ tabId }, { senderId }) => {
     // Only tabs of the sender's own window.

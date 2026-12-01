@@ -31,6 +31,7 @@ test.describe('browser UI renderer', () => {
         bridgeKeys: Object.keys(bridge).sort(),
         bookmarkKeys: Object.keys(bridge.bookmarks).sort(),
         tabKeys: Object.keys(bridge.tabs).sort(),
+        groupKeys: Object.keys(bridge.tabGroups).sort(),
       }
     })
     // Typed methods only (D5): the bar opens bookmarks by id, never by a URL it sends.
@@ -51,6 +52,18 @@ test.describe('browser UI renderer', () => {
     ])
     expect(globals.tabKeys).toContain('setMuted')
     expect(globals.tabKeys).not.toContain('setPinned')
+    // D7: dragging and groups are typed intents; main follows the pointer itself (D-065).
+    expect(globals.tabKeys).toEqual(
+      expect.arrayContaining([
+        'dragCancel',
+        'dragDetach',
+        'dragDrop',
+        'onDragEnded',
+        'onDragMarker',
+        'setStripLayout',
+      ]),
+    )
+    expect(globals.groupKeys).toEqual(['move', 'onEdit', 'showContextMenu', 'update'])
     expect({
       require: globals.require,
       process: globals.process,
@@ -73,6 +86,7 @@ test.describe('browser UI renderer', () => {
         'search',
         'sidebar',
         'suggestions',
+        'tabGroups',
         'tabs',
         'versions',
         'window',

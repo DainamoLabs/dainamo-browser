@@ -1907,3 +1907,116 @@ requests there (probing whether a host answers); the request gate does not see t
 
 **Not done:** window size is not remembered when the session is not restored. Neither
 placement nor the Window menu was run on Windows or Linux.
+
+### D-064 — Tab groups live in main's strip model; pin by drag (2026-12-01)
+
+**Decision:** each window's `TabManager` owns its groups in a pure `StripModel`
+(`src/main/tabs/strip-model.ts`): order, pinned tabs, groups (name, one of 8 colours,
+collapsed) and members. Invariants, enforced by every operation and re-checked by
+`normalizeStrip`: pinned tabs come first and are never grouped (grouping a pinned tab
+unpins it, pinning a grouped tab takes it out, as in Chrome); a group's tabs are contiguous;
+a group with no tabs is gone. Group ids are process-wide so they never clash between
+windows; a group moved to another window is made again there with a new id (same name,
+colour and collapsed state). Reopened tabs of a closed group come back in one group (the
+window maps the closed group's id to the one it made again). Collapsing hides a group's
+tabs but never the active tab: collapsing the active tab's group first activates the
+nearest tab outside it (or opens a new tab after it). Closing or moving a group never
+activates one of its own tabs on the way (that would load a restored or discarded tab for
+nothing): the successor comes from the other tabs, or there is none and the window closes
+or moves. A tab opened from a grouped tab joins the group. Pin by drag (D5 left it out): a tab dropped
+before a pinned tab is pinned, one dropped after an unpinned tab is unpinned, one dropped
+at the boundary keeps its state. Groups are saved with the session (`session_tab_groups`,
+`session_tabs.group_key`; private windows save nothing) and carried by reopen-closed-tab
+(the tab rejoins its group, or the group is recreated). Colours are theme tokens
+(`--group-*`, dark and light variants).
+
+**Rejected:** groups as a renderer concern (main owns tab state, AGENTS.md); a group per
+window index (ids would change when groups move between windows).
+
+### D-065 — Dragging tabs between windows: main follows the pointer (2026-12-01)
+
+**Decision:** Electron has no cross-window tab drag, and HTML drag and drop between
+windows would hand tab data to page-reachable machinery. So: the browser UI drags along
+its own strip (the item follows the pointer, a marker shows the drop, `tabs:move` /
+`tab-groups:move` on release). Dragged 30 px above or below the strip, the item leaves it
+(`tabs:drag-detach`); main then polls `screen.getCursorScreenPoint()` every 16 ms, finds
+the topmost browser window under the pointer whose reported strip rectangle
+(`tabs:set-strip-layout`, sent on every layout change) contains it, and tells that window
+where to draw the marker (`tabs:drag-marker`). On release (`tabs:drag-drop`):
+
+- over a strip of a window of the same kind: the tabs move there without reloading
+  (D-048's `release`/`adoptMoved`) at the index under the pointer, and pin by drag applies
+  there as within a strip (the tab lands where the marker was); dropped back on its own
+  strip it is an ordinary move (windows are compared by their UI's webContents id, since
+  the drag's view of a window is rebuilt on every poll);
+- elsewhere: a new window of the same kind opens at the pointer with the tabs;
+- when the drag carries **all** of a window's tabs (its last tab, or a group that is the
+  whole window) and is dropped away from any strip, the window itself moves there, as in
+  Chrome; dropped on another window's strip, the tabs move and the empty window closes.
+
+Private and regular windows never trade tabs: such a strip is no target, so the drop opens
+a new window of the source's kind, placed at the pointer but kept on a display (D-063's
+clamping). Esc, a lost pointer capture, the source window closing or its UI crashing
+cancel; a closing target just stops being a target; a drag still running after 2 minutes,
+or one another window's drag replaces, is cancelled and its UI told (`tabs:drag-ended`). Drop rules (which index, which
+group) are shared by main and the UI (`src/shared/tab-drop.ts`). The strip no longer
+slides other tabs aside while dragging (D4's preview); a marker shows the drop instead,
+the same within a window and across windows.
+
+**Rejected:** native drag and drop (`webContents.startDrag` only drags files);
+`BrowserWindow` per dragged tab following the pointer (heavy, flickers, and a window
+moving under the pointer breaks hit-testing).
+
+### D-066 — Discarding background tabs under memory pressure (2026-12-01)
+
+**Decision:** while Settings → Performance "Free memory from inactive tabs" is on (default),
+main checks memory every 30 s and when another tab is activated (at most every 2 s). Low
+memory means less than min(3 % of RAM, 512 MB) **available**: `free` alone is misleading
+on macOS and Linux, so macOS counts free + file-backed + purgeable memory and Linux uses
+MemAvailable (`free` on Windows already is available memory). Measured on this 16 GB Mac
+while idle: 556 MB free but 3.4 GB available, so `free` alone would have discarded tabs
+on a healthy system. Each check discards one tab, the least recently activated across all
+windows (private ones too: they lose only in-memory page state, and their entries stay in
+memory), among tabs that have a page and have been in the background for at least
+**10 minutes** (Chrome's minimum), and are not active, the tab the user just left,
+**pinned** (kept like apps, as users expect), audible, loading, crashed or waiting on a
+permission, sign-in or external-app prompt. Two exclusions protect what discarding would
+lose:
+
+- **Calls:** Electron 45 has no "this page is capturing now" signal, so a tab whose page was
+  granted the camera, microphone or screen capture (`media`, `display-capture`; the
+  permission handler tells the tab, on prompts and remembered allows alike) is kept until
+  its next document.
+- **Typed text:** Electron cannot tell whether a page has a `beforeunload` handler or
+  unsaved form input. A tab the user typed into since its document loaded is kept: a
+  character, Backspace/Delete, IME composition or a Cmd/Ctrl shortcut (paste) seen by the
+  tab's `input-event` (keyboard events carry `key` at run time). Mouse-only form changes
+  are not seen; the 10-minute background minimum covers them only partly.
+
+A discarded tab becomes M8's `UnloadedTab` with its entries, title, icon, group, pin and the
+user's own mute (a site's mute is applied again when the page loads, D-067), and loads
+again when activated. Downloads are not a reason to keep a tab: Chromium's downloads
+survive the tab closing.
+
+**Rejected:** Chromium's own tab discarding (not exposed by Electron); app metrics (they
+show our use, not the system's pressure); discarding several tabs at once; running script
+in the page to look for filled-in forms (page script can lie, and main does not run code
+in web content); treating every mouse click as interaction (it would keep almost every
+tab).
+
+### D-067 — Per-site mute in its own table (2026-12-01)
+
+**Decision:** "Mute Site" in the tab menu mutes every current and future tab of the tab's
+origin (http(s) only). Muted origins are a separate `muted_sites` table (origin, when;
+at most 2,000, the oldest dropped), not D-032's permission store: muting is not a
+permission the site asks for, and the permission store's shape (permission × decision)
+does not fit. A tab applies it when a navigation commits; a tab muted by its site is
+unmuted when the site is unmuted, while a tab the user muted stays muted (D5's per-tab
+mute is unchanged and not persisted). The two are kept apart through discarding and moves:
+a tab without a page carries only the user's mute, shows its site's mute while the site is
+muted, and gets it again from its page's commit when it loads. Private windows see the profile's list plus their
+own changes in memory (`createPrivateMutedSites`), never written. Settings → Privacy lists
+muted sites and unmutes them.
+
+**Rejected:** storing it as a site permission (D-032); muting by host or registrable
+domain (an origin is what the rest of the browser keys on).

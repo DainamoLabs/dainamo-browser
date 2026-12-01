@@ -1,6 +1,6 @@
 import type { CSSProperties, KeyboardEvent, PointerEvent, Ref } from 'react'
 import { Volume2, VolumeX, X } from 'lucide-react'
-import type { TabState } from '@shared/ipc/contract'
+import type { TabGroupState, TabState } from '@shared/ipc/contract'
 import { cx } from '../../ui/cx'
 import { closeTab, setTabMuted, showTabContextMenu } from '../state/tab-actions'
 import { TabIcon } from './TabIcon'
@@ -21,8 +21,12 @@ interface TabProps {
   readonly tab: TabState
   readonly isActive: boolean
   readonly isWindowFocused: boolean
+  /** The tab's group, for the line in its colour under the tab (D-064). */
+  readonly group: TabGroupState | null
   /** Horizontal offset while this tab is being dragged, or null. */
   readonly dragOffset: number | null
+  /** Drawn faint: it is being dragged to another window. */
+  readonly faded?: boolean
   readonly elementRef: Ref<HTMLDivElement>
   readonly onPointerDown: (event: PointerEvent<HTMLDivElement>) => void
   readonly onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void
@@ -37,7 +41,9 @@ export function Tab({
   tab,
   isActive,
   isWindowFocused,
+  group,
   dragOffset,
+  faded = false,
   elementRef,
   onPointerDown,
   onKeyDown,
@@ -63,6 +69,8 @@ export function Tab({
       data-active={isActive ? 'true' : 'false'}
       data-pinned={pinned ? 'true' : 'false'}
       data-muted={tab.isMuted ? 'true' : 'false'}
+      data-group-id={group?.id}
+      data-discarded={tab.isDiscarded ? 'true' : 'false'}
       className={cx(
         'group/tab app-no-drag @container relative flex h-[30px] items-center',
         pinned ? 'flex-none justify-center' : 'flex-[1_1_0]',
@@ -77,7 +85,9 @@ export function Tab({
           : isWindowFocused
             ? 'text-text-muted'
             : 'text-text-subtle',
-        isDragging && 'z-10',
+        // Dragged over other tabs: drawn solid so their titles do not show through.
+        isDragging && 'z-10 border-border! bg-surface-2! shadow-md',
+        faded && 'opacity-40',
       )}
       style={{
         ...width,
@@ -98,6 +108,14 @@ export function Tab({
       }}
       onKeyDown={onKeyDown}
     >
+      {group !== null && (
+        <span
+          aria-hidden
+          data-testid="tab-group-line"
+          className="pointer-events-none absolute inset-x-2 bottom-px h-[2px] rounded-full"
+          style={{ backgroundColor: `var(--group-${group.color})` }}
+        />
+      )}
       {pinned ? (
         <span className={cx('relative flex shrink-0', !isWindowFocused && 'opacity-70')}>
           <TabIcon tab={tab} />
@@ -120,7 +138,7 @@ export function Tab({
           <span
             className={cx(
               'flex shrink-0',
-              !isWindowFocused && 'opacity-70',
+              (!isWindowFocused || tab.isDiscarded) && 'opacity-70',
               // Very narrow active tab: only the close button fits.
               isActive && '@max-[42px]:hidden',
             )}

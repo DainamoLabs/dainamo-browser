@@ -76,6 +76,8 @@ export const SETTINGS = {
    * null (or a folder that is gone) means the bookmarks bar. Written by main only.
    */
   'bookmarks.lastFolder': define(z.number().int().positive().nullable(), null),
+  /** Discard background tabs when the system is low on memory (D7, D-066). */
+  'performance.discardTabs': define(z.boolean(), true),
 } as const
 
 export type SettingKey = keyof typeof SETTINGS

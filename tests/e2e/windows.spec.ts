@@ -301,7 +301,8 @@ test('a pinned, muted tab moved to a new window stays pinned and muted (D-048, D
   )
   expect(audioMuted).toBe(true)
   await expect(moved.getByTestId('tab').nth(0)).toHaveAttribute('data-pinned', 'true')
-  // A new tab moved before it in the new window still stays after the pinned one.
+  // A new tab dropped before the pinned one in the new window is pinned too (pin by drag,
+  // D-064): pinned tabs still come first.
   await moved.evaluate(async () => {
     await window.dainamo.tabs.create()
     const state = await window.dainamo.tabs.getState()
@@ -310,8 +311,8 @@ test('a pinned, muted tab moved to a new window stays pinned and muted (D-048, D
   await expect
     .poll(async () => (await strip(moved)).map((tab) => [tab.url, tab.pinned]))
     .toEqual([
+      ['dainamo://newtab/', true],
       [c, true],
-      ['dainamo://newtab/', false],
     ])
 })
 

@@ -9,6 +9,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'downloads', label: 'Downloads' },
   { id: 'privacy', label: 'Privacy' },
   { id: 'appearance', label: 'Appearance' },
+  { id: 'performance', label: 'Performance' },
   { id: 'ai', label: 'AI' },
   { id: 'about', label: 'About' },
 ] as const

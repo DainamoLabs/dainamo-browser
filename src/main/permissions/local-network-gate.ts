@@ -33,7 +33,7 @@ export interface GateRequest {
 export interface LocalNetworkGateDeps {
   readonly decisions: Pick<SitePermissionService, 'decision' | 'remember'>
   /** The tab whose webContents is `contentsId`; undefined for anything that is not a tab. */
-  readonly tabOf: (contentsId: number) => PromptingTab | undefined
+  readonly tabOf: (contentsId: number) => Pick<PromptingTab, 'requestPermission'> | undefined
   /** Address classification; the default classifies by name and address literal. */
   readonly spaceOf?: AddressSpaceOf
   readonly log: Logger

@@ -133,6 +133,10 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
       revoke: (origin: string, permission: SitePermission) =>
         invoke('permissions:revoke', { origin, permission }),
     }),
+    mutedSites: Object.freeze({
+      list: () => invoke('muted-sites:list'),
+      remove: (origin: string) => invoke('muted-sites:remove', { origin }),
+    }),
     downloads: Object.freeze({
       list: () => invoke('downloads:list'),
       cancel: (id: number) => invoke('downloads:cancel', { id }),

@@ -12,6 +12,7 @@ export const useTabs = create<TabsStore>(() => ({
   ready: false,
   tabs: [],
   activeTabId: null,
+  groups: [],
 }))
 
 /** The active tab's state, or null when there is none. */

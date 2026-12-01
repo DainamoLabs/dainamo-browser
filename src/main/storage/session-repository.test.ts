@@ -80,6 +80,83 @@ describe('session repository', () => {
     ])
   })
 
+  it('keeps a window’s placement and its tab groups together (D-063, D-064)', async () => {
+    const repository = createSessionRepository(openTestDatabase(), testLogger())
+    const windows: SavedWindow[] = [
+      {
+        tabs: [tab(['https://a.example/']), { ...tab(['https://b.example/']), groupKey: 0 }],
+        activeIndex: 1,
+        placement: { bounds: { x: 10, y: 20, width: 900, height: 700 }, state: 'maximized' },
+        groups: [{ key: 0, name: 'Trip', color: 'green', collapsed: true }],
+      },
+      {
+        tabs: [{ ...tab(['https://c.example/']), groupKey: 3 }],
+        activeIndex: 0,
+        groups: [{ key: 3, name: '', color: 'blue', collapsed: false }],
+      },
+    ]
+    await repository.save(windows)
+    await expect(repository.load()).resolves.toEqual(windows)
+  })
+
+  it('keeps tab groups: names, colours, collapsed state and members (D-064)', async () => {
+    const repository = createSessionRepository(openTestDatabase(), testLogger())
+    const windows: SavedWindow[] = [
+      {
+        tabs: [
+          { ...tab(['https://a.example/']), pinned: true },
+          { ...tab(['https://b.example/']), groupKey: 0 },
+          { ...tab(['https://c.example/']), groupKey: 0 },
+          { ...tab(['https://d.example/']), groupKey: 3 },
+          tab(['https://e.example/']),
+        ],
+        activeIndex: 4,
+        groups: [
+          { key: 0, name: 'Trip', color: 'green', collapsed: false },
+          { key: 3, name: '', color: 'red', collapsed: true },
+        ],
+      },
+      { tabs: [tab(['https://f.example/'])], activeIndex: 0 },
+    ]
+    await repository.save(windows)
+    await expect(repository.load()).resolves.toEqual(windows)
+    // Clearing removes the groups too.
+    await repository.clear()
+    await repository.save([{ tabs: [tab(['https://g.example/'])], activeIndex: 0 }])
+    await expect(repository.load()).resolves.toEqual([
+      { tabs: [tab(['https://g.example/'])], activeIndex: 0 },
+    ])
+  })
+
+  it('drops group references it cannot keep: unknown keys, pinned tabs, bad colours', async () => {
+    const db = openTestDatabase()
+    const log = testLogger()
+    const repository = createSessionRepository(db, log)
+    await repository.save([
+      {
+        tabs: [
+          { ...tab(['https://a.example/']), pinned: true, groupKey: 0 },
+          { ...tab(['https://b.example/']), groupKey: 7 },
+          { ...tab(['https://c.example/']), groupKey: 1 },
+        ],
+        activeIndex: 0,
+        groups: [
+          { key: 0, name: 'Unused', color: 'blue', collapsed: false },
+          { key: 1, name: 'Kept\u202e', color: 'cyan', collapsed: false },
+        ],
+      },
+    ])
+    expect(db.prepare('SELECT group_key, name FROM session_tab_groups').all()).toEqual([
+      { group_key: 1, name: 'Kept' },
+    ])
+    // A colour from a later version (or a tampered profile) drops the group, not the tabs.
+    db.prepare("UPDATE session_tab_groups SET color = 'mauve'").run()
+    const [window] = await repository.load()
+    expect(window?.groups).toBeUndefined()
+    expect(window?.tabs.map((saved) => saved.groupKey)).toEqual([undefined, undefined, undefined])
+    expect(log.warn).toHaveBeenCalledTimes(1)
+  })
+
   it('replaces the previous save and can be cleared', async () => {
     const repository = createSessionRepository(openTestDatabase(), testLogger())
     await repository.save([
@@ -96,7 +173,7 @@ describe('session repository', () => {
   it('re-sanitises what it reads and skips rows it cannot use', async () => {
     const db = openTestDatabase()
     const log = testLogger()
-    const insert = db.prepare('INSERT INTO session_tabs VALUES (0, ?, ?, ?, ?, ?, 0)')
+    const insert = db.prepare('INSERT INTO session_tabs VALUES (0, ?, ?, ?, ?, ?, 0, NULL)')
     insert.run(0, 0, 'Bad JSON', '{', 0)
     insert.run(1, 0, 'Wrong shape', JSON.stringify([{ href: 'https://a.example/' }]), 0)
     insert.run(2, 0, 'Only unsafe', JSON.stringify([{ url: 'file:///etc/passwd', title: '' }]), 0)

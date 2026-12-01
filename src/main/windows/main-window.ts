@@ -18,6 +18,7 @@ import {
   attachBrowserUiContextMenu,
   attachPageContextMenu,
   showTabContextMenu,
+  showTabGroupContextMenu,
 } from '../context-menu/context-menu'
 import { windowStateOf } from '../ipc/handlers/window'
 import type { IpcRouter } from '../ipc/router'
@@ -25,16 +26,17 @@ import { createLogger, privateLogger, type Logger } from '../logging'
 import { BROWSER_UI_URL, SUGGESTIONS_URL } from '../protocols/internal-routes'
 import { secureWebPreferences } from '../security/web-preferences'
 import { externalApps } from '../navigation/external-apps'
-import type { TabId } from '@shared/ipc/contract'
+import type { TabGroupId, TabId } from '@shared/ipc/contract'
 import type { SearchEngine } from '@shared/search-engines'
 import type { BookmarkService } from '../services/bookmarks'
 import type { VisitRecorder } from '../services/history'
+import type { MutedSites } from '../services/muted-sites'
 import { sessionSignature } from '../services/session'
 import { createSuggestionOverlay } from '../suggestions/suggestion-overlay'
 import type { SuggestionProvider } from '../suggestions/suggestion-provider'
 import { SuggestionSession } from '../suggestions/suggestion-session'
 import type { FaviconLoader } from '../tabs/favicon-loader'
-import { TabManager, tabForContents, type ClosedTab, type MovedTab } from '../tabs/tab-manager'
+import { TabManager, tabForContents, type ClosedTab } from '../tabs/tab-manager'
 import { DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, type WindowState } from './window-placement'
 
 /**
@@ -80,6 +82,12 @@ export interface MainWindowDeps {
    * the window adds its own and removes it when it closes.
    */
   readonly tabMenus: Map<number, (tabId: TabId) => void>
+  /** Each window's group chip menu (`tab-groups:show-context-menu`), like `tabMenus`. */
+  readonly groupMenus: Map<number, (groupId: TabGroupId) => void>
+  /** Muted sites (D-067): the profile's, or the private browsing session's overlay. */
+  readonly mutedSites: Pick<MutedSites, 'isMuted' | 'setMuted'>
+  /** Another tab became active (memory may be checked: tab discarding, D-066). */
+  readonly onActivity?: () => void
   /** Whether "reopen closed tab" has a tab to reopen. */
   readonly canReopenClosedTab: () => boolean
   /** Address-bar suggestions (D2): where they come from, and removing a history row's page. */
@@ -115,8 +123,10 @@ export interface MainWindowDeps {
   readonly state?: WindowState
   /** The window was focused (or opened): it becomes the most recent one. */
   readonly onFocused?: (windowId: number) => void
-  /** The window closed (after its tabs were disposed). */
-  readonly onClosed?: (windowId: number) => void
+  /** The window closed (after its tabs were disposed); `uiContentsId` was its browser UI. */
+  readonly onClosed?: (windowId: number, uiContentsId: number) => void
+  /** The browser UI's renderer crashed or was killed (a tab drag from it ends, D-065). */
+  readonly onUiGone?: (uiContentsId: number) => void
 }
 
 /** The window title suffix of a private window (also shown in the Window menu). */
@@ -136,6 +146,9 @@ export function createMainWindow({
   bookmarks,
   askWhereToSave,
   tabMenus,
+  groupMenus,
+  mutedSites,
+  onActivity,
   canReopenClosedTab,
   suggestionProvider,
   deleteHistoryUrl,
@@ -152,6 +165,7 @@ export function createMainWindow({
   state = 'normal',
   onFocused,
   onClosed,
+  onUiGone,
 }: MainWindowDeps): BrowserWindow {
   const isPrivate = kind === 'private'
   /** Every logger of a private window hides page addresses and file names (D-051). */
@@ -216,6 +230,7 @@ export function createMainWindow({
     searchTemplate: () => searchEngine().template,
     ...(history !== undefined && { history }),
     isBookmarked: (url) => bookmarks.isBookmarked(url),
+    mutedSites,
     focusBrowserUi: () => {
       if (!win.isDestroyed()) win.webContents.focus()
     },
@@ -232,6 +247,7 @@ export function createMainWindow({
       if (snapshot.activeTabId !== publishedActiveId) {
         publishedActiveId = snapshot.activeTabId
         dismissSuggestions()
+        onActivity?.()
       }
       const signature = sessionSignature(snapshot)
       if (signature === savedSignature) return
@@ -331,7 +347,24 @@ export function createMainWindow({
         commands.run('reopen-closed-tab', { windowId }, 'menu')
       },
       moveToNewWindow: (moving) => {
-        const moved: MovedTab | undefined = tabs.release(moving)
+        const moved = tabs.release(moving)
+        if (moved !== undefined) openWindowWith?.({ moved: { tabs: [moved] } })
+      },
+      mutedSites,
+      log: contextMenuLog,
+    })
+  })
+  groupMenus.set(uiContentsId, (groupId) => {
+    showTabGroupContextMenu(groupId, {
+      window: win,
+      manager: tabs,
+      rename: (editing) => {
+        if (!win.isDestroyed()) {
+          router.emit(win.webContents, { kind: 'chrome' }, 'tab-groups:edit', { groupId: editing })
+        }
+      },
+      moveToNewWindow: (moving) => {
+        const moved = tabs.releaseGroup(moving)
         if (moved !== undefined) openWindowWith?.({ moved })
       },
       log: contextMenuLog,
@@ -366,9 +399,10 @@ export function createMainWindow({
     stopWatchingBookmarks()
     tabManagers.delete(uiContentsId)
     tabMenus.delete(uiContentsId)
+    groupMenus.delete(uiContentsId)
     tabs.dispose()
     onTabsChanged?.()
-    onClosed?.(windowId)
+    onClosed?.(windowId, uiContentsId)
   })
 
   const emitState = () => {
@@ -400,6 +434,7 @@ export function createMainWindow({
 
   win.webContents.on('render-process-gone', (_event, details) => {
     log.error('browser UI renderer process gone', details)
+    onUiGone?.(uiContentsId)
   })
 
   const url =

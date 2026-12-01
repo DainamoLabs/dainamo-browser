@@ -1,123 +1,70 @@
+import type { TabGroupState, TabState } from '@shared/ipc/contract'
+import type { StripFacts } from '@shared/tab-drop'
+
 /**
- * Pure geometry for dragging a tab to a new position. Kept DOM-free so it can be unit tested.
- *
- * All slots are measured once, when the drag starts, in the order the tabs had then. Using
- * that fixed layout (instead of re-measuring the live preview) makes the result depend only on
- * the pointer position, so the preview never oscillates between two orders.
+ * Pure helpers for the tab strip: what it shows (tabs and group chips) and when a press
+ * becomes a drag, or leaves the strip for another window (D-064, D-065). DOM-free so they
+ * can be unit tested; where a drop lands is `@shared/tab-drop`, shared with main.
  */
-
-/** Horizontal extent of one tab in the strip, in CSS px. */
-export interface TabSlot {
-  readonly left: number
-  readonly width: number
-}
-
-export interface TabDragInput {
-  /** Every tab's slot, in strip order, measured at drag start. */
-  readonly slots: readonly TabSlot[]
-  /** Index of the dragged tab in `slots`. */
-  readonly fromIndex: number
-  /** Horizontal pointer movement since the drag started. */
-  readonly deltaX: number
-}
 
 /** Pointer movement (in px, either axis) before a press on a tab becomes a drag. */
 export const DRAG_THRESHOLD_PX = 4
+
+/** How far (CSS px) above or below the strip the pointer goes before a tab leaves it. */
+export const DETACH_DISTANCE_PX = 30
 
 /** True once the pointer has moved far enough from where it went down to start a drag. */
 export function exceedsDragThreshold(dx: number, dy: number): boolean {
   return Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX
 }
 
-function slotAt(slots: readonly TabSlot[], index: number): TabSlot {
-  const slot = slots[index]
-  if (slot === undefined) {
-    throw new RangeError(`Tab slot ${index} is out of range (0..${slots.length - 1})`)
-  }
-  return slot
+/** True once a dragged tab is far enough above or below the strip to leave it. */
+export function isDetached(strip: { readonly top: number; readonly bottom: number }, y: number) {
+  return y < strip.top - DETACH_DISTANCE_PX || y > strip.bottom + DETACH_DISTANCE_PX
 }
 
-/**
- * Limits the drag so the dragged tab stays between the first tab's left edge and the last
- * tab's right edge.
- */
-export function clampDragDelta({ slots, fromIndex, deltaX }: TabDragInput): number {
-  const from = slotAt(slots, fromIndex)
-  const first = slotAt(slots, 0)
-  const last = slotAt(slots, slots.length - 1)
-  const min = first.left - from.left
-  const max = last.left + last.width - (from.left + from.width)
-  return Math.min(max, Math.max(min, deltaX))
-}
+/** One thing the strip draws: a group's chip or a tab. */
+export type StripItem =
+  | { readonly kind: 'group'; readonly group: TabGroupState; readonly size: number }
+  | { readonly kind: 'tab'; readonly tab: TabState; readonly group: TabGroupState | null }
 
 /**
- * The index the dragged tab should move to: the number of other tabs whose centre lies left
- * of the dragged tab's centre. A tab swaps with its neighbour once it crosses that
- * neighbour's centre, like desktop browsers do.
+ * The strip's items in order: each group's chip before its first tab, and the group's tabs
+ * unless it is collapsed (main never hides the active tab, D-064).
  */
-export function computeDropIndex(input: TabDragInput): number {
-  const { slots, fromIndex } = input
-  const from = slotAt(slots, fromIndex)
-  const first = slotAt(slots, 0)
-  const last = slotAt(slots, slots.length - 1)
-  const delta = clampDragDelta(input)
-  // Dragged against either end of the strip: always reachable, even past a narrower tab.
-  if (delta < 0 && from.left + delta <= first.left) return 0
-  if (delta > 0 && from.left + from.width + delta >= last.left + last.width) {
-    return slots.length - 1
+export function stripItems(
+  tabs: readonly TabState[],
+  groups: readonly TabGroupState[],
+): StripItem[] {
+  const byId = new Map(groups.map((group) => [group.id, group]))
+  const sizes = new Map<number, number>()
+  for (const tab of tabs) {
+    if (tab.groupId !== null) sizes.set(tab.groupId, (sizes.get(tab.groupId) ?? 0) + 1)
   }
-  const draggedCentre = from.left + from.width / 2 + delta
-  let index = 0
-  slots.forEach((slot, i) => {
-    const centre = slot.left + slot.width / 2
-    // A tab exactly at the dragged centre counts as passed in the direction of travel.
-    if (i < fromIndex ? centre < draggedCentre : i > fromIndex && centre <= draggedCentre) {
-      index += 1
+  const items: StripItem[] = []
+  let previous: number | null = null
+  for (const tab of tabs) {
+    const group = tab.groupId === null ? null : (byId.get(tab.groupId) ?? null)
+    if (group !== null && group.id !== previous) {
+      items.push({ kind: 'group', group, size: sizes.get(group.id) ?? 0 })
     }
-  })
-  return index
+    previous = group?.id ?? null
+    if (group?.collapsed !== true) items.push({ kind: 'tab', tab, group })
+  }
+  return items
 }
 
-/**
- * Where the dragged tab's own box sits after the preview has moved it to `toIndex`,
- * assuming the gaps between tabs stay constant.
- */
-export function previewLeft(slots: readonly TabSlot[], fromIndex: number, toIndex: number): number {
-  const from = slotAt(slots, fromIndex)
-  const target = slotAt(slots, toIndex)
-  if (toIndex <= fromIndex) return target.left
-  // Tabs between the two positions shift left by the dragged tab's width.
-  return target.left + target.width - from.width
-}
-
-/**
- * The translateX that keeps the dragged tab under the pointer while the preview has already
- * moved it to `toIndex`.
- */
-export function computeDragOffset(input: TabDragInput, toIndex: number): number {
-  const from = slotAt(input.slots, input.fromIndex)
-  return from.left + clampDragDelta(input) - previewLeft(input.slots, input.fromIndex, toIndex)
-}
-
-/** Returns a copy of `items` with the element at `from` moved to `to`. */
-export function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
-  const result = [...items]
-  const [moved] = result.splice(from, 1)
-  if (moved === undefined) throw new RangeError(`Cannot move item ${from} of ${items.length}`)
-  result.splice(to, 0, moved)
-  return result
-}
-
-/**
- * The run of tabs a tab can be dragged within: pinned tabs only among the pinned ones at
- * the start of the strip, other tabs only after them (D-055). `end` is exclusive.
- */
-export function dragGroup(
-  pinned: readonly boolean[],
-  index: number,
-): { readonly start: number; readonly end: number } {
-  const pinnedCount = pinned.filter(Boolean).length
-  return pinned[index] === true
-    ? { start: 0, end: pinnedCount }
-    : { start: pinnedCount, end: pinned.length }
+/** The facts the shared drop rules need, from a snapshot. */
+export function snapshotFacts(
+  tabs: readonly TabState[],
+  groups: readonly TabGroupState[],
+): StripFacts {
+  const byId = new Map(tabs.map((tab) => [tab.id, tab]))
+  const collapsed = new Set(groups.filter((group) => group.collapsed).map((group) => group.id))
+  return {
+    order: tabs.map((tab) => tab.id),
+    groupOf: (id) => byId.get(id)?.groupId ?? null,
+    isPinned: (id) => byId.get(id)?.isPinned === true,
+    isCollapsed: (id) => collapsed.has(id),
+  }
 }

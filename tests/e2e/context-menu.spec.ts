@@ -400,12 +400,15 @@ test('the browser UI: an edit menu for its fields, and the tab strip menu', asyn
   const strip = await lastMenu()
   expect(ids(strip)).toEqual([
     'new-tab-to-right',
+    // D7: groups (no other group yet, so no "Add Tab to Group") and per-site mute.
+    'new-group',
     '-',
     'reload',
     'duplicate',
     'move-to-new-window',
     'pin',
     'mute',
+    'mute-site',
     '-',
     'close',
     'close-others',

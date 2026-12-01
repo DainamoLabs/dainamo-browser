@@ -923,6 +923,63 @@ normal `will-download` pipeline.
   runs xdg tools synchronously), and on Windows replaced by opening
   `ms-settings:defaultapps` with the status unknown.
 
+### Tab groups, dragging, discarding and per-site mute (D7)
+
+- **Strip model** (D-064). `TabManager` keeps its strip in a `StripModel`
+  (`src/main/tabs/strip-model.ts`, Electron-free): tab order, pinned tabs, groups (id,
+  name, colour, collapsed) and members. Every operation keeps the invariants (pinned tabs
+  first and never grouped, a group's tabs contiguous, empty groups removed) and ends with
+  `normalizeStrip` as a safety net. Group ids are process-wide, so they never clash; a group
+  moved to another window is made again there with a new id. The snapshot carries
+  `TabState.groupId` and `TabsSnapshot.groups`. Collapsing the active tab's group activates
+  the nearest tab outside it (a new tab if there is none); activation by keyboard and on
+  close skips hidden tabs. Closing or moving a whole group never activates its own tabs on
+  the way (`whileLeaving`), so unloaded ones are not loaded. New tabs opened from a grouped
+  tab join its group. Session restore and reopen-closed-tab carry groups (reopened tabs of
+  a closed group share one recreated group; `session_tab_groups`,
+  `session_tabs.group_key`, migration 010). The strip draws a chip per group (`TabGroupChip.tsx`: click or Enter collapses,
+  right click opens main's group menu, "Rename" emits `tab-groups:edit` for an inline
+  editor) and a line in the group's colour under its tabs (`--group-*` tokens).
+- **Dragging** (D-065). The browser UI drags along its strip itself: the dragged tab or
+  chip (with its tabs) follows the pointer and a marker shows the drop; the drop goes to
+  main as `tabs:move(tabId, toIndex, groupId)` or `tab-groups:move`. Where a drop lands is
+  shared code (`src/shared/tab-drop.ts`) so main and the UI agree. Pinning follows the drop
+  (`StripModel.move`: before a pinned tab pins, after an unpinned tab unpins). Dragged
+  30 px above or below the strip, the item leaves it (`tabs:drag-detach`): main's
+  `TabDragController` (`src/main/windows/tab-drag.ts`, windows identified by their UI's
+  webContents id) polls
+  `screen.getCursorScreenPoint()` every 16 ms, finds the topmost window under the pointer
+  whose reported strip (`tabs:set-strip-layout`, client CSS px) is there, and shows that
+  window's marker (`tabs:drag-marker`). On release (`tabs:drag-drop`) it moves the tabs with
+  D4's `release`/`adoptMoved` (no reload) into that strip, pinned by its place there
+  (`StripModel.pinnedAt`), into a new window at the pointer (kept on a display), or, when
+  every tab of the window is dragged, moves the window; back on its own strip it is a plain
+  `move`. Esc, a lost pointer, the source window closing or its UI crashing cancel; a drag
+  running 2 minutes, or replaced by another window's drag, is cancelled and its UI told
+  (`tabs:drag-ended`).
+- **Discarding** (D-066). `createTabDiscarder()` (`src/main/tabs/tab-discarder.ts`) checks
+  memory every 30 s and when another tab is activated (at most every 2 s), only while
+  `performance.discardTabs` is on. Memory is low below min(3 % of RAM, 512 MB) available
+  (`availableMemory`: macOS free + file-backed + purgeable, Linux MemAvailable, Windows
+  free). Then it discards one least-recently-activated tab per check across all windows
+  (private ones too) that has a page, has been in the background for 10 minutes, and is
+  not active, the tab just left, pinned, audible, loading, crashed, waiting on a prompt,
+  granted camera/microphone/screen capture in its current document (the permission handler
+  calls `Tab.noteCaptureGranted`) or typed into (`isTyping` on the tab's `input-event`,
+  `src/main/tabs/typing.ts`). `TabManager.discard(id)` replaces the `Tab` with an
+  `UnloadedTab` (M8) built from its entries, title, icon and the user's mute; activating it
+  loads it again. Unpackaged builds expose `globalThis.__dainamoTabDiscarder.check(at?)`
+  for e2e tests (main only, no IPC; `at` stands in for the clock).
+- **Per-site mute** (D-067). `MutedSites` (`src/main/services/muted-sites.ts`) holds the
+  muted origins (http(s) only) in memory and stores them in `muted_sites`. A `Tab` asks
+  `isSiteMuted` when a navigation commits and mutes itself (remembering that the site muted
+  it, so unmuting the site only unmutes such tabs); changes reach open tabs through
+  `TabManager.applySiteMute`. Tabs without a page (`UnloadedTab`) keep the user's mute and
+  their site's mute apart (`muted` vs `setSiteMuted`), so a site unmuted while its tab was
+  discarded or moved is not muted again when the tab loads. Private windows use `createPrivateMutedSites()`, an
+  in-memory overlay of the profile's list per private session. Settings → Privacy lists and
+  removes muted sites (`muted-sites:list`/`remove`).
+
 ### Window chrome
 
 Every platform uses `titleBarStyle: "hidden"` plus `titleBarOverlay`, which turns on the

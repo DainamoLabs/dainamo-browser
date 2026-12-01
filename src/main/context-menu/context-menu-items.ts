@@ -1,4 +1,10 @@
 import { searchUrl } from '@shared/search-engines'
+import {
+  MAX_TAB_GROUP_NAME_LENGTH,
+  TAB_GROUP_COLOR_LABELS,
+  TAB_GROUP_COLORS,
+  type TabGroupColor,
+} from '@shared/tab-groups'
 import { isNewTabTarget, isOpenableUrl } from '@shared/security/openable-url'
 import { classifyInput } from '@shared/url/classify-input'
 import {
@@ -331,6 +337,9 @@ export function buildContextMenu(
 /** What a tab strip menu item does; the caller runs it through the window's TabManager. */
 export type TabMenuAction =
   | 'new-tab-to-right'
+  | 'new-group'
+  | `add-to-group:${number}`
+  | 'remove-from-group'
   | 'reload'
   | 'duplicate'
   | 'move-to-new-window'
@@ -338,16 +347,37 @@ export type TabMenuAction =
   | 'unpin'
   | 'mute'
   | 'unmute'
+  | 'mute-site'
+  | 'unmute-site'
   | 'close'
   | 'close-others'
   | 'close-to-right'
   | 'reopen-closed'
 
-export interface TabMenuEntry {
+export interface MenuItemEntry<A extends string> {
   readonly type: 'item'
-  readonly id: TabMenuAction
+  readonly id: A
   readonly label: string
   readonly enabled: boolean
+  /** A radio item that is on (the group's colour). */
+  readonly checked?: boolean
+}
+
+export interface SubmenuEntry<A extends string> {
+  readonly type: 'submenu'
+  readonly id: string
+  readonly label: string
+  readonly items: readonly MenuItemEntry<A>[]
+}
+
+export type MenuEntry<A extends string> =
+  MenuItemEntry<A> | SubmenuEntry<A> | { readonly type: 'separator' }
+
+export type TabMenuEntry = MenuItemEntry<TabMenuAction>
+
+/** A group as menus name it: its name, or its colour when it has none (D-064). */
+export function tabGroupLabel(group: { readonly name: string; readonly color: TabGroupColor }) {
+  return group.name === '' ? `${TAB_GROUP_COLOR_LABELS[group.color]} group` : group.name
 }
 
 /** The tab strip's menu for one tab. */
@@ -358,6 +388,9 @@ export function buildTabContextMenu({
   canMove,
   pinned,
   muted,
+  groupId = null,
+  groups = [],
+  site = null,
 }: {
   /** Tabs "Close Other Tabs" would close (pinned tabs are kept, D-055). */
   readonly othersToClose: number
@@ -369,26 +402,99 @@ export function buildTabContextMenu({
   readonly canMove: boolean
   readonly pinned: boolean
   readonly muted: boolean
-}): (TabMenuEntry | { readonly type: 'separator' })[] {
+  /** The tab's group (D-064). */
+  readonly groupId?: number | null
+  /** The window's groups, in strip order. */
+  readonly groups?: readonly {
+    readonly id: number
+    readonly name: string
+    readonly color: TabGroupColor
+  }[]
+  /** The tab's site and whether it is muted (D-067); null for pages without one. */
+  readonly site?: { readonly muted: boolean } | null
+}): MenuEntry<TabMenuAction>[] {
   const entry = (id: TabMenuAction, label: string, enabled = true): TabMenuEntry => ({
     type: 'item',
     id,
     label,
     enabled,
   })
+  const others = groups.filter((group) => group.id !== groupId)
+  const groupItems: MenuEntry<TabMenuAction>[] = [entry('new-group', 'Add Tab to New Group')]
+  if (others.length > 0) {
+    groupItems.push({
+      type: 'submenu',
+      id: 'add-to-group',
+      label: 'Add Tab to Group',
+      items: others.map((group) =>
+        entry(
+          `add-to-group:${group.id}`,
+          menuLabelText(tabGroupLabel(group), MAX_TAB_GROUP_NAME_LENGTH),
+        ),
+      ),
+    })
+  }
+  if (groupId !== null) groupItems.push(entry('remove-from-group', 'Remove from Group'))
   return [
     entry('new-tab-to-right', 'New Tab to the Right'),
+    ...groupItems,
     { type: 'separator' },
     entry('reload', 'Reload'),
     entry('duplicate', 'Duplicate'),
     entry('move-to-new-window', 'Move Tab to New Window', canMove),
     pinned ? entry('unpin', 'Unpin Tab') : entry('pin', 'Pin Tab'),
     muted ? entry('unmute', 'Unmute Tab') : entry('mute', 'Mute Tab'),
+    site?.muted === true
+      ? entry('unmute-site', 'Unmute Site')
+      : entry('mute-site', 'Mute Site', site !== null),
     { type: 'separator' },
     entry('close', 'Close Tab'),
     entry('close-others', 'Close Other Tabs', othersToClose > 0),
     entry('close-to-right', 'Close Tabs to the Right', rightToClose > 0),
     { type: 'separator' },
     entry('reopen-closed', 'Reopen Closed Tab', canReopen),
+  ]
+}
+
+/** What a group chip's menu item does (D-064). */
+export type TabGroupMenuAction =
+  | 'rename'
+  | `color:${TabGroupColor}`
+  | 'new-tab-in-group'
+  | 'ungroup'
+  | 'close-group'
+  | 'move-group-to-new-window'
+
+/** A group chip's menu. */
+export function buildTabGroupContextMenu({
+  color,
+  canMove,
+}: {
+  readonly color: TabGroupColor
+  /** The window has tabs outside the group, so it can move to a new window. */
+  readonly canMove: boolean
+}): MenuEntry<TabGroupMenuAction>[] {
+  const entry = (
+    id: TabGroupMenuAction,
+    label: string,
+    enabled = true,
+  ): MenuItemEntry<TabGroupMenuAction> => ({ type: 'item', id, label, enabled })
+  return [
+    entry('rename', 'Rename Group…'),
+    {
+      type: 'submenu',
+      id: 'color',
+      label: 'Colour',
+      items: TAB_GROUP_COLORS.map((option) => ({
+        ...entry(`color:${option}`, TAB_GROUP_COLOR_LABELS[option]),
+        checked: option === color,
+      })),
+    },
+    { type: 'separator' },
+    entry('new-tab-in-group', 'New Tab in Group'),
+    entry('move-group-to-new-window', 'Move Group to New Window', canMove),
+    { type: 'separator' },
+    entry('ungroup', 'Ungroup'),
+    entry('close-group', 'Close Group'),
   ]
 }

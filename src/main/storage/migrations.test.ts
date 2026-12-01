@@ -29,8 +29,22 @@ const schemaOf = (db: DatabaseSync) =>
     .all()
 
 /**
+ * Where a top-level bookmark goes: nowhere before 008, "Other bookmarks" from 008 on (the
+ * seeds also run on later schemas).
+ */
+const topLevelParent = (db: DatabaseSync): number | null => {
+  const hasRoots =
+    db.prepare("SELECT 1 FROM pragma_table_info('bookmarks') WHERE name = 'root'").get() !==
+    undefined
+  if (!hasRoots) return null
+  const row = db.prepare("SELECT id FROM bookmarks WHERE root = 'other'").get() as { id: number }
+  return row.id
+}
+
+/**
  * Data written by the app at each schema version, used to check upgrades keep it. When a
- * migration is added, add a seed for the version before it.
+ * migration is added, add a seed for the version before it. Each seed runs on its version's
+ * schema and every later one.
  */
 const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
   1: (db) => {
@@ -51,9 +65,12 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     db.prepare(
       'INSERT INTO history_visits (id, url_id, visited_at) VALUES (1, 1, 10), (2, 1, 20)',
     ).run()
+    // From 008 on, ids 1 and 2 are the roots.
+    const parent = topLevelParent(db)
+    const [folder, bookmark] = parent === null ? [1, 2] : [11, 12]
     db.prepare(
-      "INSERT INTO bookmarks (id, parent_id, url, title, position, created_at, updated_at) VALUES (1, NULL, NULL, 'Folder', 0, 1, 1), (2, 1, 'https://a.example/', 'A', 0, 1, 1)",
-    ).run()
+      "INSERT INTO bookmarks (id, parent_id, url, title, position, created_at, updated_at) VALUES (?, ?, NULL, 'Folder', 0, 1, 1), (?, ?, 'https://a.example/', 'A', 0, 1, 1)",
+    ).run(folder, parent, bookmark, folder)
   },
   4: (db) => {
     db.prepare('DELETE FROM shortcuts WHERE id = 2').run()
@@ -63,7 +80,7 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
   },
   5: (db) => {
     db.prepare(
-      'INSERT INTO session_tabs VALUES (0, 0, 1, \'A\', \'[{"url":"https://a.example/","title":"A"}]\', 0)',
+      'INSERT INTO session_tabs (window_ordinal, position, active, title, entries, entry_index) VALUES (0, 0, 1, \'A\', \'[{"url":"https://a.example/","title":"A"}]\', 0)',
     ).run()
     db.prepare(
       "INSERT INTO downloads (url, filename, path, total_bytes, received_bytes, state, started_at, ended_at) VALUES ('https://a.example/f.pdf', 'f.pdf', '/tmp/f.pdf', 3, 3, 'completed', 1, 2)",
@@ -76,20 +93,27 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
   },
   7: (db) => {
     // Phase 1's flat bookmarks: root-level rows with gaps in their positions.
+    const parent = topLevelParent(db)
     db.prepare(
-      "INSERT INTO bookmarks (id, parent_id, url, title, position, created_at, updated_at) VALUES (5, NULL, 'https://b.example/', 'B', 7, 3, 3), (6, NULL, 'https://c.example/', 'C', 4, 4, 4)",
-    ).run()
+      "INSERT INTO bookmarks (id, parent_id, url, title, position, created_at, updated_at) VALUES (5, ?, 'https://b.example/', 'B', 7, 3, 3), (6, ?, 'https://c.example/', 'C', 4, 4, 4)",
+    ).run(parent, parent)
     db.prepare(
       'UPDATE history_visits SET typed = 1 WHERE id = 2; UPDATE history_urls SET typed_count = 1 WHERE id = 1',
     ).run()
   },
   8: (db) => {
-    // A pinned tab in a second window, a bookmark on the bar.
-    db.prepare(
-      'INSERT INTO session_tabs VALUES (1, 0, 1, \'B\', \'[{"url":"https://b.example/","title":"B"}]\', 0, 1)',
-    ).run()
+    // A pinned tab in each window, a bookmark on the bar.
     db.prepare(
       "INSERT INTO bookmarks (parent_id, url, title, position, created_at, updated_at) VALUES ((SELECT id FROM bookmarks WHERE root = 'bar'), 'https://d.example/', 'D', 0, 5, 5)",
+    ).run()
+    db.prepare(
+      'INSERT INTO session_tabs (window_ordinal, position, active, title, entries, entry_index, pinned) VALUES (1, 0, 1, \'B\', \'[{"url":"https://b.example/","title":"B"}]\', 0, 1), (0, 1, 0, \'P\', \'[{"url":"https://p.example/","title":"P"}]\', 0, 1)',
+    ).run()
+  },
+  9: (db) => {
+    // The first window's placement (D6).
+    db.prepare(
+      "INSERT INTO session_windows (window_ordinal, x, y, width, height, state) VALUES (0, 10, 20, 900, 700, 'maximized')",
     ).run()
   },
 }
@@ -254,6 +278,31 @@ describe('migrate', () => {
     ])
     // A saved tab from before 008 is not pinned.
     expect(db.prepare('SELECT pinned FROM session_tabs').all()).toEqual([{ pinned: 0 }])
+  })
+
+  it('leaves saved tabs ungrouped, windows placed and no site muted (010)', () => {
+    const db = fresh()
+    migrate(db, MIGRATIONS.slice(0, 9), testLogger())
+    SEEDS[5]?.(db)
+    SEEDS[8]?.(db)
+    SEEDS[9]?.(db)
+    migrate(db, MIGRATIONS, testLogger())
+    expect(
+      db
+        .prepare(
+          'SELECT window_ordinal, position, pinned, group_key FROM session_tabs ORDER BY window_ordinal, position',
+        )
+        .all(),
+    ).toEqual([
+      { window_ordinal: 0, position: 0, pinned: 0, group_key: null },
+      { window_ordinal: 0, position: 1, pinned: 1, group_key: null },
+      { window_ordinal: 1, position: 0, pinned: 1, group_key: null },
+    ])
+    expect(db.prepare('SELECT window_ordinal, state FROM session_windows').all()).toEqual([
+      { window_ordinal: 0, state: 'maximized' },
+    ])
+    expect(db.prepare('SELECT * FROM session_tab_groups').all()).toEqual([])
+    expect(db.prepare('SELECT * FROM muted_sites').all()).toEqual([])
   })
 
   it('keeps the bookmark tree well-formed (008 triggers)', () => {

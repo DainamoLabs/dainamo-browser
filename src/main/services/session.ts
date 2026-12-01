@@ -7,9 +7,10 @@ import type { SettingsService } from './settings'
 export const SESSION_SAVE_DELAY_MS = 1_000
 
 /**
- * What of a window's tab strip the saved session depends on: tab order, the active tab, and
- * each tab's URL, title, pinned flag and back/forward availability (a history position change). Loading
- * spinners, icons and audio do not change it, so they schedule no save.
+ * What of a window's tab strip the saved session depends on: tab order, the active tab, each
+ * tab's URL, title, pinned flag, group and back/forward availability (a history position
+ * change), and the groups (D-064). Loading spinners, icons, audio and discarding do not
+ * change it, so they schedule no save.
  */
 export function sessionSignature(snapshot: TabsSnapshot): string {
   return JSON.stringify([
@@ -21,7 +22,9 @@ export function sessionSignature(snapshot: TabsSnapshot): string {
       tab.canGoBack,
       tab.canGoForward,
       tab.isPinned,
+      tab.groupId,
     ]),
+    snapshot.groups.map((group) => [group.id, group.name, group.color, group.collapsed]),
   ])
 }
 

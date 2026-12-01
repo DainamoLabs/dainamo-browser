@@ -10,6 +10,7 @@ import type {
   DefaultBrowserStatus,
   Download,
   DownloadDirectoryOutcome,
+  MutedSite,
   DownloadEvent,
   HistoryCursor,
   HistoryPage,
@@ -133,6 +134,12 @@ export interface InternalBridge {
     list(): Promise<SitePermissionEntry[]>
     /** Forgets a decision; the site is asked again next time. */
     revoke(origin: string, permission: SitePermission): Promise<void>
+  }
+  /** dainamo://settings only: sites muted from the tab menu (D-067). */
+  readonly mutedSites: {
+    list(): Promise<MutedSite[]>
+    /** Unmutes a site: its tabs that it muted play sound again. */
+    remove(origin: string): Promise<void>
   }
   /** dainamo://downloads only. Downloads are named by id; a page never sends a path. */
   readonly downloads: {

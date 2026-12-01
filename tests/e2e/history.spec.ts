@@ -263,6 +263,7 @@ test('only the history and bookmarks pages can use their APIs; web pages get no 
       'bookmarks',
       'downloads',
       'history',
+      'mutedSites',
       'newTab',
       'pages',
       'permissions',

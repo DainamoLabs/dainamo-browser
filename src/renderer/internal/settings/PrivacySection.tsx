@@ -3,10 +3,11 @@ import { Trash2 } from 'lucide-react'
 import { Button } from '../../ui/components/Button'
 import { bridge } from '../bridge'
 import { ClearBrowsingDataDialog } from './ClearBrowsingDataDialog'
+import { MutedSitesCard } from './MutedSitesCard'
 import { SettingsCard, SettingsSection, StatusLine } from './SettingsControls'
 import { SitePermissionsCard } from './SitePermissionsCard'
 
-/** Clearing browsing data, and per-site permission decisions (D-032). */
+/** Clearing browsing data, per-site permission decisions (D-032) and muted sites (D-067). */
 export function PrivacySection() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [cleared, setCleared] = useState(false)
@@ -39,6 +40,7 @@ export function PrivacySection() {
         </StatusLine>
       )}
       <SitePermissionsCard />
+      <MutedSitesCard />
       <ClearBrowsingDataDialog
         open={dialogOpen}
         onCancel={() => {

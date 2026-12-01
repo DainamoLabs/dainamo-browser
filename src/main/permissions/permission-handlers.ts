@@ -11,7 +11,12 @@ export interface PromptingTab {
     origin: string,
     permissions: readonly SitePermission[],
   ): Promise<PermissionAnswer>
+  /** The page was granted the camera, microphone or screen capture (D-066). */
+  noteCaptureGranted(): void
 }
+
+/** Requests that let a page capture media: its tab may be in a call (D-066). */
+const CAPTURE_PERMISSIONS: ReadonlySet<string> = new Set(['media', 'display-capture'])
 
 /** The parts of a webContents the handlers read (structurally Electron's `WebContents`). */
 export interface RequestingContents {
@@ -63,6 +68,12 @@ export function createPermissionHandlers({ decisions, tabOf, log }: PermissionHa
       details: RequestDetails,
     ): void {
       const topUrl = contents?.getURL() ?? ''
+      const grant = () => {
+        if (contents !== null && CAPTURE_PERMISSIONS.has(permission)) {
+          tabOf(contents.id)?.noteCaptureGranted()
+        }
+        callback(true)
+      }
       const verdict = evaluatePermissionRequest(
         {
           permission,
@@ -73,7 +84,7 @@ export function createPermissionHandlers({ decisions, tabOf, log }: PermissionHa
         decisionOf,
       )
       if (verdict.kind === 'grant') {
-        callback(true)
+        grant()
         return
       }
       if (verdict.kind === 'deny') {
@@ -99,7 +110,8 @@ export function createPermissionHandlers({ decisions, tabOf, log }: PermissionHa
           }
           // The answer covers everything the request needed; remembered allows stay allows.
           remember(verdict.origin, verdict.permissions, answer)
-          callback(answer === 'allow')
+          if (answer === 'allow') grant()
+          else callback(false)
         },
         (error: unknown) => {
           log.error('permission prompt failed', { permission, error })

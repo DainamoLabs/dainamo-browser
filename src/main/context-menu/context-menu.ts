@@ -7,7 +7,8 @@ import {
   type WebContents,
 } from 'electron'
 import type { SearchEngine } from '@shared/search-engines'
-import type { TabId } from '@shared/ipc/contract'
+import type { TabGroupId, TabId } from '@shared/ipc/contract'
+import { isTabGroupColor } from '@shared/tab-groups'
 import type { Logger } from '../logging'
 import { isPrintablePage } from '../tabs/print-guard'
 import type { Tab } from '../tabs/tab'
@@ -16,9 +17,12 @@ import {
   actsOnDocument,
   buildContextMenu,
   buildTabContextMenu,
+  buildTabGroupContextMenu,
   type ContextAction,
   type ContextMenuContext,
   type ContextMenuEntry,
+  type MenuEntry,
+  type TabGroupMenuAction,
   type TabMenuAction,
 } from './context-menu-items'
 
@@ -274,13 +278,48 @@ export interface TabContextMenuDeps {
   readonly reopenClosedTab: () => void
   /** Moves the tab to a new window of the same kind, keeping its page (D-048). */
   readonly moveToNewWindow: (tabId: TabId) => void
+  /** The window's muted sites (D-067): the profile's, or a private window's overlay. */
+  readonly mutedSites: {
+    isMuted(origin: string): boolean
+    setMuted(origin: string, muted: boolean): Promise<void>
+  }
   readonly log: Logger
+}
+
+/** Menu entries as a native menu template; `run` performs a clicked item's action. */
+function menuTemplate<A extends string>(
+  entries: readonly MenuEntry<A>[],
+  run: (action: A) => void,
+): MenuItemConstructorOptions[] {
+  const item = (entry: Exclude<MenuEntry<A>, { type: 'separator' | 'submenu' }>, radio: boolean) =>
+    ({
+      id: entry.id,
+      label: entry.label,
+      enabled: entry.enabled,
+      ...(radio ? { type: 'radio', checked: entry.checked === true } : {}),
+      click: () => {
+        run(entry.id)
+      },
+    }) satisfies MenuItemConstructorOptions
+  return entries.map((entry): MenuItemConstructorOptions => {
+    if (entry.type === 'separator') return { type: 'separator' }
+    if (entry.type === 'submenu') {
+      const radio = entry.items.some((child) => child.checked !== undefined)
+      return {
+        id: entry.id,
+        label: entry.label,
+        submenu: entry.items.map((child) => item(child, radio)),
+      }
+    }
+    return item(entry, false)
+  })
 }
 
 /** The tab strip's menu for `tabId` (the browser UI asked with `tabs:show-context-menu`). */
 export function showTabContextMenu(tabId: TabId, deps: TabContextMenuDeps): void {
   const { manager } = deps
   if (manager.indexOf(tabId) === -1) return
+  const site = manager.siteOf(tabId)
   const entries = buildTabContextMenu({
     othersToClose: manager.othersOf(tabId).length,
     rightToClose: manager.rightOf(tabId).length,
@@ -288,13 +327,37 @@ export function showTabContextMenu(tabId: TabId, deps: TabContextMenuDeps): void
     canMove: manager.size > 1,
     pinned: manager.isPinned(tabId),
     muted: manager.isMuted(tabId),
+    groupId: manager.groupOf(tabId),
+    groups: manager.groups(),
+    site: site === null ? null : { muted: deps.mutedSites.isMuted(site) },
   })
   const run = (action: TabMenuAction) => {
     // The tab may have closed while the menu was open.
     if (!manager.has(tabId) && action !== 'reopen-closed') return
+    if (action.startsWith('add-to-group:')) {
+      const groupId = Number(action.slice('add-to-group:'.length))
+      // Groups are checked again: one may have gone while the menu was open.
+      if (manager.group(groupId) !== undefined) manager.addToGroup(tabId, groupId)
+      return
+    }
     switch (action) {
       case 'new-tab-to-right':
         manager.create({ index: manager.indexOf(tabId) + 1 })
+        return
+      case 'new-group':
+        manager.createGroup([tabId])
+        return
+      case 'remove-from-group':
+        manager.removeFromGroup(tabId)
+        return
+      case 'mute-site':
+      case 'unmute-site':
+        // The site the menu was opened for (the tab may have navigated since).
+        if (site !== null) {
+          deps.mutedSites.setMuted(site, action === 'mute-site').catch((error: unknown) => {
+            deps.log.error('could not change a muted site', { error })
+          })
+        }
         return
       case 'reload':
         manager.reload(tabId)
@@ -327,21 +390,74 @@ export function showTabContextMenu(tabId: TabId, deps: TabContextMenuDeps): void
         return
     }
   }
-  const template = entries.map((entry): MenuItemConstructorOptions =>
-    entry.type === 'separator'
-      ? { type: 'separator' }
-      : {
-          id: entry.id,
-          label: entry.label,
-          enabled: entry.enabled,
-          click: () => {
-            try {
-              run(entry.id)
-            } catch (error) {
-              deps.log.error('tab menu item failed', { tabId, action: entry.id, error })
-            }
-          },
-        },
-  )
+  const template = menuTemplate(entries, (action) => {
+    try {
+      run(action)
+    } catch (error) {
+      deps.log.error('tab menu item failed', { tabId, action, error })
+    }
+  })
+  showMenu(template, deps.window)
+}
+
+export interface TabGroupContextMenuDeps {
+  readonly window: BrowserWindow
+  readonly manager: TabManager
+  /** Asks the browser UI to show the group's name editor (`tab-groups:edit`). */
+  readonly rename: (groupId: TabGroupId) => void
+  /** Moves the group's tabs to a new window of the same kind, keeping their pages. */
+  readonly moveToNewWindow: (groupId: TabGroupId) => void
+  readonly log: Logger
+}
+
+/** A group chip's menu (the browser UI asked with `tab-groups:show-context-menu`; D-064). */
+export function showTabGroupContextMenu(groupId: TabGroupId, deps: TabGroupContextMenuDeps): void {
+  const { manager } = deps
+  const group = manager.group(groupId)
+  if (group === undefined) return
+  const entries = buildTabGroupContextMenu({
+    color: group.color,
+    canMove: manager.groupMembers(groupId).length < manager.size,
+  })
+  const run = (action: TabGroupMenuAction) => {
+    // The group may have gone while the menu was open.
+    if (manager.group(groupId) === undefined) return
+    if (action.startsWith('color:')) {
+      const color = action.slice('color:'.length)
+      if (isTabGroupColor(color)) manager.updateGroup(groupId, { color })
+      return
+    }
+    switch (action) {
+      case 'rename':
+        deps.rename(groupId)
+        return
+      case 'new-tab-in-group': {
+        const last = manager.groupMembers(groupId).at(-1)
+        if (manager.group(groupId)?.collapsed === true) {
+          manager.updateGroup(groupId, { collapsed: false })
+        }
+        manager.create(
+          last === undefined ? { groupId } : { index: manager.indexOf(last) + 1, groupId },
+        )
+        return
+      }
+      case 'move-group-to-new-window':
+        deps.moveToNewWindow(groupId)
+        return
+      case 'ungroup':
+        manager.ungroup(groupId)
+        return
+      case 'close-group':
+        manager.closeGroup(groupId)
+        return
+    }
+  }
+  const template = menuTemplate(entries, (action) => {
+    try {
+      run(action)
+    } catch (error) {
+      deps.log.error('tab group menu item failed', { groupId, action, error })
+    }
+  })
   showMenu(template, deps.window)
 }

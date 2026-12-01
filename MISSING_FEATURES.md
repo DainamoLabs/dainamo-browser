@@ -48,12 +48,12 @@ or smaller.
   twice, was not automated (D-047); the PDF's title comes from its URL, not a
   `Content-Disposition` file name.
 - **Multiple and private windows, default browser: leftovers (D4).** Shipped in D4
-  (D-048 to D-052), with gaps: tabs cannot be dragged between windows; local HTML files
-  opened from other apps are refused. Window positions, the Windows/Linux window list and
-  a menu button to reach the application menu there shipped in D6 (D-063), but a window's
-  size is remembered only while "Continue where you left off" is chosen, and none of them
-  was run on Windows or Linux (the menu button's popup was checked on macOS only, by
-  recording it). On Windows the default-browser card cannot
+  (D-048 to D-052), with gaps: local HTML files opened from other apps are refused. Tabs
+  can be dragged between windows since D7 (D-065). Window positions, the Windows/Linux
+  window list and a menu button to reach the application menu there shipped in D6 (D-063),
+  but a window's size is remembered only while "Continue where you left off" is chosen,
+  and none of them was run on Windows or Linux (the menu button's popup was checked on
+  macOS only, by recording it). On Windows the default-browser card cannot
   tell whether Dainamo is the default (it opens Settings → Default apps instead), and on
   Linux it reads the status once per run (Electron calls xdg tools synchronously). Windows'
   "Default apps" registration, the private Mark-of-the-Web without `HostUrl` and the Linux
@@ -68,9 +68,23 @@ or smaller.
   browser. Imports never detect duplicates. Imports parse and insert on the main process,
   so files are limited to 10 MB and 25,000 items (D-056; a Firefox export with icons can
   pass 10 MB); moving parsing to a utility process would allow larger files.
-- **Tab conveniences.** Muting and pinned tabs exist (D5). Missing: tab groups, tab
-  discarding under memory pressure, per-site mute (mute is per tab and not restored), and
-  pinning by dragging across the pinned group.
+- **Tab conveniences.** Muting, pinned tabs (D5), tab groups, dragging tabs between
+  windows and out to a new window, pin by drag, discarding under memory pressure and
+  per-site mute (D7, D-064 to D-067) exist. Gaps: real mouse drags between windows were
+  never automated (e2e tests stub the pointer's screen position) and **Windows and Linux
+  were never run** (window hit-testing across monitors with different scale factors is
+  unverified); the strip no longer slides tabs aside while dragging (a marker shows the
+  drop); a dragged tab shows no floating image outside its window; there is no "Discard
+  tab" command, no per-tab memory figure and no discarding when memory runs low between
+  checks (30 s, or a tab switch); the discard thresholds were tuned on one 16 GB Mac only.
+  Electron cannot tell whether a page has a `beforeunload` handler, unsaved form input or a
+  live camera/microphone stream: discarding keeps tabs that were typed into or granted
+  capture in their current document and tabs in the background under 10 minutes, so a
+  form changed only with the mouse can still be lost, and a page granted the microphone
+  once is kept until it navigates.
+  Per-tab mute is still not restored; group names have no suggestions, groups cannot be
+  saved or named across sessions apart from session restore, and there are no keyboard
+  shortcuts for groups.
 - **Bookmarks bar and page polish.** No drag and drop on the bar and no arrow-key
   navigation between its items (D-054). The bookmarks page pages a folder's rows (500 at a
   time) but renders the whole folder tree, however many folders there are.

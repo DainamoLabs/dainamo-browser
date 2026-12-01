@@ -33,13 +33,54 @@ const bridge: ChromeBridge = Object.freeze({
     stop: (tabId: number) => invoke('tabs:stop', { tabId }),
     resolveExternalRequest: (tabId: number, requestId: number, allow: boolean) =>
       invoke('tabs:resolve-external-request', { tabId, requestId, allow }),
-    move: (tabId: number, toIndex: number) => invoke('tabs:move', { tabId, toIndex }),
+    move: (tabId: number, toIndex: number, groupId?: number | null) =>
+      invoke('tabs:move', { tabId, toIndex, ...(groupId !== undefined && { groupId }) }),
     zoom: (tabId: number, direction: Parameters<ChromeBridge['tabs']['zoom']>[1]) =>
       invoke('tabs:zoom', { tabId, direction }),
     showContextMenu: (tabId: number) => invoke('tabs:show-context-menu', { tabId }),
     setMuted: (tabId: number, muted: boolean) => invoke('tabs:set-muted', { tabId, muted }),
     onStateChanged: (listener: Parameters<ChromeBridge['tabs']['onStateChanged']>[0]) =>
       subscribe('tabs:state-changed', listener),
+    setStripLayout: (layout: Parameters<ChromeBridge['tabs']['setStripLayout']>[0]) =>
+      invoke('tabs:set-strip-layout', {
+        left: layout.left,
+        top: layout.top,
+        right: layout.right,
+        bottom: layout.bottom,
+        items: layout.items.map(({ kind, id, left, width }) => ({ kind, id, left, width })),
+      }),
+    dragDetach: (subject: Parameters<ChromeBridge['tabs']['dragDetach']>[0]) =>
+      invoke('tabs:drag-detach', {
+        subject:
+          subject.kind === 'tab'
+            ? { kind: 'tab', tabId: subject.tabId }
+            : { kind: 'group', groupId: subject.groupId },
+      }),
+    dragDrop: () => invoke('tabs:drag-drop'),
+    dragCancel: () => invoke('tabs:drag-cancel'),
+    onDragMarker: (listener: (x: number | null) => void) =>
+      subscribe('tabs:drag-marker', ({ x }) => {
+        listener(x)
+      }),
+    onDragEnded: (listener: () => void) =>
+      subscribe('tabs:drag-ended', () => {
+        listener()
+      }),
+  }),
+  tabGroups: Object.freeze({
+    update: (groupId: number, changes: Parameters<ChromeBridge['tabGroups']['update']>[1]) =>
+      invoke('tab-groups:update', {
+        groupId,
+        ...(changes.name !== undefined && { name: changes.name }),
+        ...(changes.color !== undefined && { color: changes.color }),
+        ...(changes.collapsed !== undefined && { collapsed: changes.collapsed }),
+      }),
+    move: (groupId: number, toIndex: number) => invoke('tab-groups:move', { groupId, toIndex }),
+    showContextMenu: (groupId: number) => invoke('tab-groups:show-context-menu', { groupId }),
+    onEdit: (listener: (groupId: number) => void) =>
+      subscribe('tab-groups:edit', ({ groupId }) => {
+        listener(groupId)
+      }),
   }),
   search: Object.freeze({
     getEngine: () => invoke('search:get-engine'),

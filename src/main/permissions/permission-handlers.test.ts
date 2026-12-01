@@ -19,7 +19,8 @@ function setup(answer: PermissionAnswer | Promise<PermissionAnswer> = 'allow') {
     ),
   }
   const requestPermission = vi.fn<PromptingTab['requestPermission']>(() => Promise.resolve(answer))
-  const tab: PromptingTab = { requestPermission }
+  const noteCaptureGranted = vi.fn()
+  const tab: PromptingTab = { requestPermission, noteCaptureGranted }
   const handlers = createPermissionHandlers({
     decisions,
     tabOf: (id) => (id === TAB_ID ? tab : undefined),
@@ -32,7 +33,7 @@ function setup(answer: PermissionAnswer | Promise<PermissionAnswer> = 'allow') {
     })
   const check = (permission: string) =>
     handlers.check(contents(TAB_ID), permission, `${SITE}/`, { embeddingOrigin: `${SITE}/` })
-  return { handlers, decisions, requestPermission, request, check }
+  return { handlers, decisions, requestPermission, noteCaptureGranted, request, check }
 }
 
 describe('permission handlers', () => {
@@ -83,6 +84,21 @@ describe('permission handlers', () => {
       request('geolocation', TAB_ID, { requestingUrl: 'https://ads.example/' }),
     ).resolves.toBe(false)
     expect(requestPermission).not.toHaveBeenCalled()
+  })
+
+  it('tells the tab when its page is granted the camera or microphone (D-066)', async () => {
+    const { noteCaptureGranted, request } = setup('allow')
+    await expect(request('geolocation')).resolves.toBe(true)
+    expect(noteCaptureGranted).not.toHaveBeenCalled()
+    const media = { requestingUrl: `${SITE}/page`, mediaTypes: ['audio'] }
+    await expect(request('media', TAB_ID, media)).resolves.toBe(true)
+    expect(noteCaptureGranted).toHaveBeenCalledTimes(1)
+    // Remembered: granted without a prompt, and still noted.
+    await expect(request('media', TAB_ID, media)).resolves.toBe(true)
+    expect(noteCaptureGranted).toHaveBeenCalledTimes(2)
+    const blocked = setup('block')
+    await expect(blocked.request('media', TAB_ID, media)).resolves.toBe(false)
+    expect(blocked.noteCaptureGranted).not.toHaveBeenCalled()
   })
 
   it('denies when the prompt fails', async () => {

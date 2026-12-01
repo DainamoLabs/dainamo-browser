@@ -36,7 +36,7 @@ function setup(results: RankResult[] = []) {
     return Promise.resolve(next ?? { suggestions: [typedRow], inline: null })
   })
   const tabs = {
-    snapshot: vi.fn(() => ({ tabs: [] as TabState[], activeTabId: 1 })),
+    snapshot: vi.fn(() => ({ tabs: [] as TabState[], activeTabId: 1, groups: [] })),
     has: vi.fn((id: number) => id === 1 || id === 2),
     activate: vi.fn(),
     navigate: vi.fn(),

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   Download,
+  Gauge,
   Info,
   LayoutGrid,
   Palette,
@@ -17,6 +18,7 @@ import { AiSection } from './AiSection'
 import { AppearanceSection } from './AppearanceSection'
 import { DownloadsSection } from './DownloadsSection'
 import { NewTabSection } from './NewTabSection'
+import { PerformanceSection } from './PerformanceSection'
 import { PrivacySection } from './PrivacySection'
 import { SearchEngineSection } from './SearchEngineSection'
 import {
@@ -35,6 +37,7 @@ const ICONS: Readonly<Record<SettingsSectionId, LucideIcon>> = {
   downloads: Download,
   privacy: Shield,
   appearance: Palette,
+  performance: Gauge,
   ai: Sparkles,
   about: Info,
 }
@@ -135,6 +138,7 @@ function SectionContent({
     case 'newtab':
     case 'downloads':
     case 'appearance':
+    case 'performance':
       break
   }
 
@@ -191,6 +195,17 @@ function SectionContent({
           onBookmarksBarChange={(value) => {
             set('bookmarksBar.visible', value).catch((error: unknown) => {
               console.error('[settings] saving the bookmarks bar setting failed', error)
+            })
+          }}
+        />
+      )
+    case 'performance':
+      return (
+        <PerformanceSection
+          discardTabs={settings['performance.discardTabs']}
+          onDiscardTabsChange={(value) => {
+            set('performance.discardTabs', value).catch((error: unknown) => {
+              console.error('[settings] saving the tab discarding setting failed', error)
             })
           }}
         />
