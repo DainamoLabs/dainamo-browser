@@ -28,6 +28,7 @@ built around these principles:
 - [Architecture](docs/architecture.md)
 - [Security model](docs/security.md)
 - [Phase 1 plan](docs/phase-1-plan.md)
+- [Phase 2 plan](docs/phase-2-plan.md)
 - [Decision log](docs/decisions.md)
 - [Development guide](docs/development.md) (setup, testing, packaging, troubleshooting)
 - [Contributor and agent guide](AGENTS.md)

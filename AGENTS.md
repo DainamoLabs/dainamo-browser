@@ -12,9 +12,11 @@ Philosophy: **Your web. Your models. Your rules.**
   chatbot.
 - It should feel like a polished consumer product, not an admin dashboard.
 
-Current phase: **Phase 1, browser foundation.** See [docs/roadmap.md](docs/roadmap.md) and
-[docs/phase-1-plan.md](docs/phase-1-plan.md). Do not build Phase 2+ features (real AI
-calls, agents, semantic memory) unless asked. Leave clean interfaces for them instead.
+Current phase: **Phase 2, AI integration** (Phase 1, the browser foundation, and the
+daily-driver milestones D1–D17 are done). See [docs/roadmap.md](docs/roadmap.md) and
+[docs/phase-2-plan.md](docs/phase-2-plan.md). Do not build Phase 3+ features (agents,
+persistent conversations, semantic memory) unless asked. Leave clean interfaces for them
+instead.
 
 ## Key documents
 
@@ -23,7 +25,8 @@ calls, agents, semantic memory) unless asked. Leave clean interfaces for them in
 | [docs/architecture.md](docs/architecture.md) | before touching process boundaries, tabs, IPC or storage                                                     |
 | [docs/security.md](docs/security.md)         | before touching webContents, IPC, navigation, permissions or secrets. **Its invariants are non-negotiable.** |
 | [docs/decisions.md](docs/decisions.md)       | before reversing a design choice. Add a new entry when you make one.                                         |
-| [docs/phase-1-plan.md](docs/phase-1-plan.md) | to see milestone scope and status                                                                            |
+| [docs/phase-1-plan.md](docs/phase-1-plan.md) | to see milestone scope and status (Phase 1 and daily-driver milestones D1–D17)                               |
+| [docs/phase-2-plan.md](docs/phase-2-plan.md) | to see Phase 2 (AI integration) milestones, their shared seams and status                                    |
 | [docs/development.md](docs/development.md)   | to set up a machine, run tests, build installers or debug a failing setup                                    |
 | [MISSING_FEATURES.md](MISSING_FEATURES.md)   | to see what still stands between Dainamo and a daily-driver browser, before planning new work                |
 
