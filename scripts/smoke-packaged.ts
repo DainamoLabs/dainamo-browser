@@ -21,13 +21,21 @@
 // Every launch passes --use-mock-keychain (a Chromium switch, used only here) so a rebuilt,
 // differently signed app never stops on a macOS keychain prompt for its cookie key.
 //
-// POSIX only (SIGTERM is not a graceful quit on Windows); verified on macOS.
-import { spawn, type ChildProcess } from 'node:child_process'
+// Quitting: SIGTERM on macOS and Linux; on Windows, which has no such signal, `taskkill`
+// without `/F`, which asks the app's windows to close (WM_CLOSE), so the app quits as when
+// the user closes its last window. On Linux the plain launch also reads each renderer's
+// /proc status: it must run under seccomp-bpf in a PID namespace of its own (Chromium's
+// sandbox; Electron reports `sandboxed` on macOS and Windows only).
+//
+// By default the host's unpacked app in dist/ is tested; `--executable <path>` tests another
+// copy of it instead, e.g. the one a deb, NSIS installer or dmg installed (CI does this).
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { promisify, parseArgs } from 'node:util'
 import { findPackagedApps, hostAppLabel } from './packaging/packaged-apps.ts'
 
 const root = join(import.meta.dirname, '..')
@@ -153,6 +161,8 @@ async function run(
     args?: string[]
     env?: NodeJS.ProcessEnv
     afterStart?: (l: Launch) => string[]
+    /** Linux: check each renderer's sandbox through /proc. */
+    checkLinuxSandbox?: boolean
     /** Log entries the app must write before it is quit. */
     waitForLogs?: readonly ExpectedLog[]
   },
@@ -178,8 +188,10 @@ async function run(
     await sleep(STAY_UP_MS)
     if (hasExited(launched)) failures.push(`the app exited within ${STAY_UP_MS} ms of starting`)
     failures.push(...(options.afterStart?.(launched) ?? []))
+    if (options.checkLinuxSandbox === true && process.platform === 'linux')
+      failures.push(...(await linuxSandboxFindings(launched)))
 
-    launched.child.kill('SIGTERM')
+    await requestQuit(launched)
     const exited = await Promise.race([launched.exit, sleep(QUIT_TIMEOUT_MS).then(() => null)])
     if (exited === null) failures.push(`the app did not quit within ${QUIT_TIMEOUT_MS} ms`)
     else if (exited.code !== 0) failures.push(`the app exited with ${JSON.stringify(exited)}`)
@@ -196,6 +208,82 @@ async function run(
     await rm(profile, { recursive: true, force: true })
   }
   return report(name, failures, launched)
+}
+
+/**
+ * Asks the app to quit the way the OS would. Windows has no SIGTERM (Node's kill() there
+ * terminates the process at once), so `taskkill` without `/F` closes its windows instead.
+ */
+async function requestQuit(launched: Launch) {
+  if (process.platform !== 'win32') {
+    launched.child.kill('SIGTERM')
+    return
+  }
+  const pid = launched.child.pid
+  if (pid === undefined) throw new Error('the app has no process id')
+  await promisify(execFile)('taskkill', ['/PID', String(pid)])
+}
+
+/** A `Name:\tvalue` line of /proc/<pid>/status. */
+function statusField(status: string, name: string): string | undefined {
+  return new RegExp(`^${name}:\\s*(.*)$`, 'm').exec(status)?.[1]?.trim()
+}
+
+/** Reads a /proc file, or undefined when the process ended meanwhile. */
+async function readProc(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // A process can exit between listing /proc and reading its files.
+    if (code === 'ENOENT' || code === 'ESRCH') return undefined
+    throw error
+  }
+}
+
+/**
+ * Linux: every renderer the app started (found through the process tree) must be confined
+ * by seccomp-bpf (`Seccomp: 2`) and live in a PID namespace of its own (`NSpid` lists more
+ * than one id), which both of Chromium's layer-1 sandboxes (user namespaces or the SUID
+ * helper) set up. A renderer started without the sandbox has neither.
+ */
+async function linuxSandboxFindings(launched: Launch): Promise<string[]> {
+  const appPid = launched.child.pid
+  if (appPid === undefined) return ['the app has no process id']
+  const parents = new Map<number, number>()
+  for (const name of await readdir('/proc')) {
+    if (!/^\d+$/.test(name)) continue
+    const stat = await readProc(`/proc/${name}/stat`)
+    if (stat === undefined) continue
+    // `pid (comm) state ppid …`; comm may contain spaces and parentheses.
+    const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1])
+    parents.set(Number(name), ppid)
+  }
+  const descends = (pid: number): boolean => {
+    for (let current = parents.get(pid); current !== undefined; current = parents.get(current)) {
+      if (current === appPid) return true
+      if (current <= 1) return false
+    }
+    return false
+  }
+  const findings: string[] = []
+  let renderers = 0
+  for (const pid of parents.keys()) {
+    if (!descends(pid)) continue
+    const cmdline = await readProc(`/proc/${pid}/cmdline`)
+    // Chromium rewrites the process title of zygote children into one space-separated
+    // string, so the switch is matched between NULs or spaces.
+    if (cmdline === undefined || !/(^|[\s\0])--type=renderer([\s\0]|$)/.test(cmdline)) continue
+    const status = await readProc(`/proc/${pid}/status`)
+    if (status === undefined) continue
+    renderers++
+    const seccomp = statusField(status, 'Seccomp')
+    if (seccomp !== '2') findings.push(`renderer ${pid} has Seccomp ${String(seccomp)}, not 2`)
+    const ids = (statusField(status, 'NSpid') ?? '').split(/\s+/).filter((id) => id !== '')
+    if (ids.length < 2) findings.push(`renderer ${pid} is not in a PID namespace of its own`)
+  }
+  if (renderers === 0) findings.push('found no renderer process to check the sandbox of')
+  return findings
 }
 
 /** Kills the app if it is still running (after a failure, or a dialog that waits). */
@@ -244,30 +332,41 @@ async function refusesNoSandbox(executable: string): Promise<string[]> {
   return report(name, failures, launched)
 }
 
-if (process.platform === 'win32') {
-  console.error('The packaged smoke test needs a POSIX signal to quit the app; not on Windows.')
-  process.exit(1)
-}
-const label = hostAppLabel(process.platform, process.arch)
-const { productName } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as {
-  productName: string
-}
-const app = (await findPackagedApps(join(root, 'dist'), productName)).find(
-  (candidate) => candidate.label === label,
-)
-if (app === undefined || !existsSync(app.executable)) {
-  console.error(`No packaged app for this host in dist/${String(label)}. Run \`npm run dist:dir\`.`)
-  process.exit(1)
-}
-console.log(`Smoke-testing ${app.executable}`)
+const { values: cli } = parseArgs({ options: { executable: { type: 'string' } } })
 
-const failures = await run('starts, stays up and quits cleanly', app.executable, {})
+async function hostApp(): Promise<string> {
+  const label = hostAppLabel(process.platform, process.arch)
+  const { productName } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as {
+    productName: string
+  }
+  const app = (await findPackagedApps(join(root, 'dist'), productName)).find(
+    (candidate) => candidate.label === label,
+  )
+  if (app === undefined || !existsSync(app.executable)) {
+    console.error(
+      `No packaged app for this host in dist/${String(label)}. Run \`npm run dist:dir\`.`,
+    )
+    process.exit(1)
+  }
+  return app.executable
+}
+
+const executable = cli.executable ?? (await hostApp())
+if (!existsSync(executable)) {
+  console.error(`No app at ${executable}.`)
+  process.exit(1)
+}
+console.log(`Smoke-testing ${executable}`)
+
+const failures = await run('starts, stays up and quits cleanly', executable, {
+  checkLinuxSandbox: true,
+})
 
 // The ad and tracker blocker's engine (D-095) is built from the bundled lists at build time
 // and loaded from the archive; the e2e tests' rule and list overrides (D-099) are ignored by
 // a packaged app.
 failures.push(
-  ...(await run('loads the bundled filter engine, ignoring test overrides', app.executable, {
+  ...(await run('loads the bundled filter engine, ignoring test overrides', executable, {
     env: {
       DAINAMO_E2E_FILTER_RULES: '||example.com^',
       DAINAMO_E2E_FILTER_LIST_URLS:
@@ -288,7 +387,7 @@ failures.push(
 failures.push(
   ...(await run(
     'imports through the OS-sandboxed import renderer of the packaged app',
-    app.executable,
+    executable,
     {
       args: ['--dainamo-check-import-process'],
       env: { DAINAMO_SMOKE_IMPORT_CHECK: '1' },
@@ -309,7 +408,7 @@ try {
   failures.push(
     ...(await run(
       'ignores ELECTRON_RUN_AS_NODE, NODE_OPTIONS, --inspect and a dev server',
-      app.executable,
+      executable,
       {
         args: ['--inspect=127.0.0.1:0'],
         env: {
@@ -329,7 +428,7 @@ try {
   await rm(probeDir, { recursive: true, force: true })
 }
 
-failures.push(...(await refusesNoSandbox(app.executable)))
+failures.push(...(await refusesNoSandbox(executable)))
 
 if (failures.length > 0) process.exit(1)
 console.log('Packaged smoke test passed.')

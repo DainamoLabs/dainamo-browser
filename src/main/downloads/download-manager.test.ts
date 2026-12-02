@@ -149,8 +149,13 @@ describe('download manager', () => {
     await settle()
     expect(manager.summary()).toMatchObject({ receivedBytes: 4 })
     await item.complete()
-    await settle()
+    // Moving the file to its name takes several file operations: wait for the result, not a
+    // fixed time (slower on Windows CI runners).
+    await vi.waitFor(() => {
+      expect(events.at(-1)).toMatchObject({ kind: 'updated', download: { state: 'completed' } })
+    }, 5_000)
 
+    expect(log.error).not.toHaveBeenCalled()
     const [listed] = await manager.list()
     expect(listed).toMatchObject({
       url: 'https://fixture.example/dl?x=1',

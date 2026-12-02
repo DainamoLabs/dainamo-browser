@@ -1,0 +1,8 @@
+# LF everywhere, also in Windows checkouts (git's core.autocrlf would otherwise turn text
+# files into CRLF there and fail the format check, D-090). Binary files are never converted.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.woff2 binary

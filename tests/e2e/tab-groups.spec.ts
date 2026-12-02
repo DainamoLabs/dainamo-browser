@@ -406,7 +406,21 @@ test('drag a tab out to a new window, onto another window, and a whole group acr
     ),
   ).toBe(bId)
 
-  // A group dragged by its chip onto the first window's strip, after its tab.
+  // A group dragged by its chip onto the first window's strip, after its tab. The pointer
+  // finds the topmost window under it, so the second window is first moved below the first
+  // one's tab strip (on a small display, such as a CI runner's, it opens over it).
+  const firstContent = await (
+    await app.browserWindow(ui)
+  ).evaluate((win) => (win as Electron.BrowserWindow).getContentBounds())
+  const secondWindow = await app.browserWindow(second)
+  const below = firstContent.y + 160
+  await secondWindow.evaluate((win, y) => {
+    const bounds = (win as Electron.BrowserWindow).getBounds()
+    ;(win as Electron.BrowserWindow).setPosition(bounds.x, y)
+  }, below)
+  await expect
+    .poll(() => secondWindow.evaluate((win) => (win as Electron.BrowserWindow).getBounds().y))
+    .toBe(below)
   await tabMenu(second, 0, 'new-group')
   await tabMenu(second, 1, `add-to-group:${String((await tabsState(second)).groups[0]?.id ?? 0)}`)
   const chip = await centreOf(second, 'tab-group-chip', 0)

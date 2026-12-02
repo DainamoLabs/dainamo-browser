@@ -147,6 +147,9 @@ describe('wallpaper store', () => {
     const when = new Date(2026, 0, 1)
     await utimes(image, when, when)
     const before = await store.current()
+    // The change time (ctime) is what still tells the files apart. Windows stamps it from a
+    // clock that ticks every ~16 ms, so a rewrite within one tick would look unchanged there.
+    if (process.platform === 'win32') await new Promise((resolve) => setTimeout(resolve, 50))
     await writeFile(image, PNG)
     await utimes(image, when, when)
     const fresh = createWallpaperStore({ directory: wallpaperDir(), log: testLogger() })

@@ -28,9 +28,10 @@ or smaller.
   consented download. That no download starts today is **unverified** (never run there).
   (Find in page and context menus shipped in D1; Phase 1 had `spellcheck: false`
   everywhere, not enabled as this list first said.)
-- **Find in page and context menus on Windows and Linux (unverified).** Shipped in D1 but
-  never run there: the find keys (reserved there, unlike macOS), the find bar and the native
-  menus need a manual check (D-037, D-039).
+- **Find in page and context menus on Windows and Linux: manual checks.** Since D14 their
+  e2e tests pass on Windows and Linux in CI (the reserved find keys sent as input events,
+  the find bar, the menus' items as built by main). Real key presses through the OS and the
+  native menus as shown there were never checked by hand (D-037, D-039).
 - **Print preview, and control over page-initiated printing.** Printing shipped in D3
   (system dialog only, D-045). There is no in-browser preview. Page-initiated
   `window.print()` (from any tab, background ones and other windows included) and the PDF
@@ -42,8 +43,10 @@ or smaller.
   NTLM/Kerberos single sign-on is untested. Main's "the page had the focus" check is
   stubbed in e2e tests; check by hand that a prompt raised from a focused page takes the
   focus and one raised while typing in the address bar does not.
-- **Printing, HTTP authentication and PDF viewing on Windows and Linux (unverified).**
-  Shipped in D3 but never run there (D-045 to D-047).
+- **Printing, HTTP authentication and PDF viewing on Windows and Linux: manual checks.**
+  Their e2e tests pass on Windows and Linux in CI since D14 (the print dialog is stubbed);
+  the real system print dialogs and printing to a printer were never tried there
+  (D-045 to D-047).
 - **PDF viewer checks by hand.** A real (pointer) click on the viewer's Download button,
   twice, was not automated (D-047); the PDF's title comes from its URL, not a
   `Content-Disposition` file name.
@@ -52,13 +55,15 @@ or smaller.
   can be dragged between windows since D7 (D-065). Window positions, the Windows/Linux
   window list and a menu button to reach the application menu there shipped in D6 (D-063),
   but a window's size is remembered only while "Continue where you left off" is chosen,
-  and none of them was run on Windows or Linux (the menu button's popup was checked on
-  macOS only, by recording it). On Windows the default-browser card cannot
+  and on Windows and Linux they ran only in CI's e2e tests (D14; under Xvfb without a
+  window manager, so restoring a maximized window is checked on macOS and Windows only;
+  the menu button's popup was checked on macOS only, by recording it). On Windows the default-browser card cannot
   tell whether Dainamo is the default (it opens Settings → Default apps instead), and on
   Linux it reads the status once per run (Electron calls xdg tools synchronously). Windows'
   "Default apps" registration, the private Mark-of-the-Web without `HostUrl` and the Linux
-  desktop entry's MIME types are **unverified** (never run there), as are multiple
-  windows, private windows and incoming links on Windows and Linux in general. The OS may
+  desktop entry's MIME types are **unverified** (never run there). Multiple windows,
+  private windows and incoming links (simulated) pass their e2e tests on Windows and Linux
+  in CI (D14); real use there is unverified. The OS may
   still page a private window's memory to disk.
 - **Importing from other browsers.** Settings → Import brings in bookmarks and the last
   90 days of history from Chrome, Firefox and Safari, and bookmarks from HTML files,
@@ -66,8 +71,11 @@ or smaller.
   network or Node access (D5, D8, D13, D-069 to D-074, D-087 to D-089). Gaps: every
   browser source was checked against **fixture profiles only**, never a real Chrome,
   Firefox or Safari install; Safari under real macOS privacy protection (Full Disk Access
-  missing, then granted) was never tried; **Windows and Linux paths (Firefox's snap and
-  Flatpak folders included) were never run**. Not imported: passwords, cookies, autofill,
+  missing, then granted) was never tried; the import e2e tests run on Linux in CI (D14)
+  with fixture profiles under a fake home, but **not on Windows** (they place browser
+  profiles under a fake home, which Windows' `%APPDATA%` layout does not follow), and real
+  Windows and Linux installs (Firefox's snap and Flatpak folders included) were never
+  read. Not imported: passwords, cookies, autofill,
   open tabs, search engines, favicons, Firefox tags and keywords, history older than 90
   days or beyond the newest 250,000 visits, other Chromium browsers (Edge, Brave, Arc) and
   Safari profiles beyond the default files. Databases over 512 MB (with their side files)
@@ -78,12 +86,13 @@ or smaller.
 - **Tab conveniences.** Muting, pinned tabs (D5), tab groups, dragging tabs between
   windows and out to a new window, pin by drag, discarding under memory pressure and
   per-site mute (D7, D-064 to D-067) exist. Gaps: real mouse drags between windows were
-  never automated (e2e tests stub the pointer's screen position) and **Windows and Linux
-  were never run** (window hit-testing across monitors with different scale factors is
-  unverified); the strip no longer slides tabs aside while dragging (a marker shows the
+  never automated (e2e tests stub the pointer's screen position; they pass on Windows and
+  Linux in CI since D14, on one display) and window hit-testing across monitors with
+  different scale factors is unverified; the strip no longer slides tabs aside while dragging (a marker shows the
   drop); a dragged tab shows no floating image outside its window; there is no "Discard
   tab" command, no per-tab memory figure and no discarding when memory runs low between
   checks (30 s, or a tab switch); the discard thresholds were tuned on one 16 GB Mac only.
+  Since D14 the e2e tests (stubbed pointer) pass on Windows and Linux in CI.
   Discarding asks the page first (D11, D-081, D-082): a page the user used whose
   `beforeunload` objects, or with form controls changed from their defaults (mouse-only
   changes included), is kept. A typed address, Reload, Back/Forward and closing a tab, a
@@ -119,8 +128,9 @@ or smaller.
     only move that bookmark (D-084). The drop/`dragend` race itself was not exercised.
   - Keyboard navigation inside the native folder menus is the system's own and was not
     tested; Windows and Linux were not run.
-- **Light theme leftovers.** Light, Dark and Match system ship (D-059). Not verified on
-  Windows and Linux (title-bar overlay colors, the system switching appearance). There is
+- **Light theme leftovers.** Light, Dark and Match system ship (D-059). Their e2e tests
+  pass on Windows and Linux in CI (D14), but how it looks there (title-bar overlay colors)
+  and the system switching appearance were never checked. There is
   no option to force a dark (or light) rendering of websites that have no dark mode.
 - **Local network access leftovers.** Public sites need the user's permission to reach
   loopback and the local network (D-060 to D-062), also through public names that resolve
@@ -196,11 +206,33 @@ licences or API terms.
 - **Chrome extensions.** Electron's extension support is partial. Not planned yet.
 - **Real-world use and other platforms.** Not a feature, but a prerequisite for daily-driver
   confidence:
-  - The app has only been tested by automated tests, on macOS arm64. It has not been used
-    on real sites (login flows, video sites, complex web apps).
-  - Windows and Linux are completely untested. The Windows installer was never built, and
-    the Linux deb was never installed.
-  - The Docker e2e image is unverified.
+  - The app has only been tested by automated tests. It has not been used on real sites
+    (login flows, video sites, complex web apps).
+  - Since D14, CI runs every unit and e2e test, builds the installers, installs them (NSIS
+    silently, the deb with apt) and smoke-tests the installed apps on macOS arm64, Windows
+    x64 and Linux x64 (Ubuntu 24.04 under Xvfb). Nobody has used the app on Windows or
+    Linux: the title bar's look, real key presses and drags, OS dialogs and
+    notifications, the installer's UI, uninstalling, Linux desktop integration, other
+    distributions and arm64 builds of both are unverified.
+  - Skipped or narrowed in CI, with the reason in the test: the import e2e tests on
+    Windows (fake-home profile layout), restoring a maximized window on Linux (Xvfb has
+    no window manager), plus the tests that were already platform-specific (macOS-only
+    behaviour such as staying open without windows, the quarantine attribute).
+  - The Docker e2e image is unverified and not run in CI (D-094).
+  - **Open bug, cause not found** (docs/phase-1-plan.md, D14): on Windows runners a
+    typed navigation to the loopback fixture server sometimes gets no response within
+    5 s although the request gate let it through (seen in `local-network-addresses.spec.ts`
+    lines 151, 191 and 224, `session.spec.ts` 269, `navigation.spec.ts` 276 and
+    `newtab.spec.ts` 201). Five of the six are local network gate tests; real first
+    loads on Windows might hang the same way. CI retries e2e tests once, reports them as
+    flaky and keeps the failed attempt's trace and log. Also seen once: an import pacing
+    slice of 258 ms on a slow macOS runner.
+  - Other known flakes that passed on their CI retry, not investigated:
+    `private.spec.ts` line 183 (Windows) and `local-network.spec.ts` 155 (macOS)
+    (docs/phase-1-plan.md, D14).
+  - On Linux systems that pipe crash dumps to a handler (`systemd-coredump` on the
+    Ubuntu runners), the crash panel took over 3.5 s to appear; CI turns dumps off, so
+    this is untested on a desktop.
 
 ## Rough sizing (as of 2026-11-30)
 

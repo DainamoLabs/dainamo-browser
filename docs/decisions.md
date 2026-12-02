@@ -2942,6 +2942,249 @@ so "no network" has to be enforced around it, not assumed.
 **Not covered:** DNS prefetch and preconnect hints (untested), a renderer exploit that
 also escapes Chromium's sandbox, and Windows and Linux (untested).
 
+---
+
+### D-090 — Continuous integration on GitHub Actions: macOS, Windows and Linux (2026-12-01)
+
+**Context:** until D14 every test, build and installer had only run on one macOS arm64
+machine. Windows and Linux were configured but never exercised.
+
+**Decision:**
+
+- **One workflow, `.github/workflows/ci.yml`,** on pushes to `main` and to milestone
+  branches (`d1*`, pushed for CI before they have a pull request), on pull requests and
+  on `workflow_dispatch`, so a branch with a pull request does not run twice; two jobs per
+  OS: `check and e2e` (`npm ci`, `npm run check`, `npm run test:e2e`) and
+  `package and smoke test` (`npm run dist:dir`, `npm run test:packaged`, `npm run dist`,
+  then the installed app, D-092). OS matrix: `macos-15` (arm64), `windows-2025` (x64),
+  `ubuntu-24.04` (x64); Linux e2e and smoke runs go through `xvfb-run` with a 1920×1080×24
+  screen. `fail-fast: false`, so one OS failing never hides another's result.
+- **Hygiene:** `permissions: contents: read` for the whole workflow; no
+  `pull_request_target`; no secrets; `persist-credentials: false` on checkout; every
+  third-party action pinned to a full commit SHA with its version in a comment;
+  `concurrency` per ref with superseded runs cancelled (except on `main`, where every run
+  finishes); `timeout-minutes` 60 (tests) and 45 (packaging). Nothing is signed
+  (`DAINAMO_SIGN` is never set) or published.
+- **Node** comes from `.nvmrc` (24, the LTS line; `engines` still allows 22.18+), with
+  npm's cache. Node 24 ships npm 11, and a step fails the job if it does not, rather than
+  upgrading npm in place. A one-off CI run on Node 22.18.0, the `engines` floor, failed
+  15 of 2,254 unit tests (`node:sqlite` "column index out of range" in the history and
+  shortcut repositories, and a `windows-1252` bookmark file not decoded), so that floor
+  does not hold; raising `engines` is left to a separate decision.
+- **Line endings:** `.gitattributes` (`* text=auto eol=lf`, images binary). Without it,
+  Windows checkouts get CRLF files and the Prettier check fails on every file.
+- **Every e2e run** uploads `test-results/` (Playwright traces and the app's `main.log` of
+  each failed attempt) and `playwright-report/` (an HTML report; the CI reporter is now
+  `list` + `github` annotations + `html`) as an artifact kept 7 days, also when the job is
+  green, so a test that passed on its retry keeps the evidence of its failed attempt
+  (`trace: 'retain-on-first-failure'` on CI). CI-only settings check `CI === 'true'`.
+- **One e2e retry on CI only** (`retries: 1` when `CI` is set; local runs never retry),
+  added after every failure with a findable cause was fixed (D-093) and single,
+  different tests still failed on shared runners. A test that passes on its retry is
+  reported as "flaky" in the log and the annotations, and each one is listed as a known
+  flake (docs/phase-1-plan.md, D14; MISSING_FEATURES.md).
+
+**Rejected:** one job per OS running everything in sequence (slower feedback, and a
+packaging failure would hide e2e results); a Node version range from `engines` (setup-node
+would pick whatever is newest); retries outside CI, or more than one.
+
+---
+
+### D-091 — Linux CI runners: Chromium's sandbox through AppArmor profiles, as on a user's machine (2026-12-01)
+
+**Context:** Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns=1`), which Chromium's namespace sandbox
+needs. Electron in `node_modules` and the unpacked app in `dist/` have no profile, so
+without host setup Chromium aborts ("No usable sandbox!"). The app must never run with
+`--no-sandbox` or `ELECTRON_DISABLE_SANDBOX`, and fuses stay as they are.
+
+**Decision:** `.github/scripts/linux-sandbox-host.sh` prepares the runner, before any
+Electron binary starts:
+
+1. it **sets** the restriction to 1 (whatever the runner image chose) and checks that an
+   unconfined `unshare -Ur true` now fails, so CI runs under the same rule as a default
+   Ubuntu 23.10+ desktop;
+2. it installs one AppArmor profile per binary (`node_modules/electron/dist/electron` in
+   the test job, `dist/linux-unpacked/dainamo-browser` in the packaging job) that allows
+   `userns`, the same kind of profile the deb installs for `/opt/Dainamo Browser/`
+   (`flags=(unconfined)`, `userns,`).
+
+Chromium then uses its namespace sandbox, the mechanism the installed deb uses on Ubuntu.
+
+**Playwright turned the sandbox off.** Playwright's `_electron.launch` prepends
+`--no-sandbox` on Linux unless `chromiumSandbox: true` is passed. The first CI runs showed
+it in the Electron command line (`electron -r …/loader.js --no-sandbox --inspect=0 …`):
+the zygotes ran with `--no-sandbox`, and renderers kept seccomp-bpf but shared the
+browser's PID namespace. `launchApp()` now passes `chromiumSandbox: true`, and
+`security.spec.ts` asserts that the app's command line has neither `--no-sandbox` nor
+`--no-zygote-sandbox` (on every platform).
+
+The sandbox is checked, not assumed: on Linux `ProcessMetric.sandboxed` is not reported,
+so `security.spec.ts` and the packaged smoke test read each renderer's `/proc/<pid>/status`
+and require `Seccomp: 2` (seccomp-bpf) and a PID namespace of its own (`NSpid` with more
+than one id); the PID namespace check is what caught Playwright's switch. macOS and
+Windows keep asserting `sandboxed`.
+
+**Rejected:** `sysctl kernel.apparmor_restrict_unprivileged_userns=0` (relaxes the whole
+host, and would test a configuration users of Ubuntu do not have); a root-owned SUID
+`chrome-sandbox` (works, but exercises the setuid sandbox, which the deb only falls back to
+where AppArmor cannot help, and adds a root-owned binary to the workspace); `--no-sandbox`
+and `ELECTRON_DISABLE_SANDBOX` (never).
+
+---
+
+### D-092 — The packaged smoke test runs on Windows and Linux and against installed apps (2026-12-01)
+
+**Decision:**
+
+- `scripts/smoke-packaged.ts` takes `--executable <path>` to test another copy of the app
+  than the host's unpacked one in `dist/`. CI uses it for the app the deb installed
+  (`/opt/Dainamo Browser/dainamo-browser`, after `sudo apt-get install ./dist/*.deb`,
+  which exercises the deb's post-install AppArmor profile: the job also fails if
+  `chrome-sandbox` came out SUID, which would mean the profile was not used), the app the
+  NSIS installer installed silently (`/S`, per user, under
+  `%LOCALAPPDATA%\Programs\dainamo-browser`), and the app inside the mounted dmg (after
+  `codesign --verify --deep --strict`).
+- **Quitting on Windows:** Windows has no SIGTERM (Node's `kill()` terminates the process
+  at once, exit code 1), so the test runs `taskkill /PID <pid>` without `/F`, which posts
+  `WM_CLOSE` to the app's windows; the app quits as when the user closes its last window,
+  with exit code 0 and its shutdown logged. The test no longer refuses to run on Windows.
+- **Linux sandbox check:** the plain launch finds the app's renderers through `/proc` (the
+  process tree under the app's pid; Chromium rewrites zygote children's command lines into
+  one space-separated string) and requires seccomp-bpf and their own PID namespace, as
+  D-091's e2e check does.
+
+**Rejected:** a quit hook in the app for the test (D-035: nothing in the app exists for
+the smoke test); `taskkill /F` (not a graceful quit).
+
+---
+
+### D-093 — What CI found on Windows and Linux, and how tests deal with CI hosts (2026-12-01)
+
+**Context:** the first runs on Windows and Linux failed in unit and e2e tests that had
+only ever run on macOS. Each failure below was traced to its cause and fixed there, not by
+a retry. Two later stalls without a found cause are under "Still open", with what was
+relaxed for them.
+
+**Decision — product code:**
+
+- `chromeUserDataDir` and `browserLocations` (D-057, D-072) build paths with the target
+  platform's rules (`path.win32` for Windows, `path.posix` otherwise), not the host's: they
+  take the platform as an argument, and on Windows `join` turned macOS and Linux paths into
+  backslashed ones.
+- `.gitattributes` keeps LF line endings in Windows checkouts (D-090).
+- **Ad blocking (refines D-095):** "anything in a tab showing a `dainamo:` page" is never
+  blocked only when the request's initiator is opaque. A request with a web initiator comes
+  from a web document: the next page's subresources can reach main before it hears of the
+  commit (D-099 counts them for that reason), and until then the tab still reports the
+  page before. On a Linux runner the first page opened from the new-tab page got its
+  tracker script through (the shield counted 1 of 2). Requests from internal pages carry
+  a `dainamo:` initiator and are still never blocked. Left over: in the same short window,
+  a request with an opaque initiator (a sandboxed or `data:` frame of the next web page)
+  is still taken for the internal page's and let through; telling them apart needs the
+  request's frame and its document, which the blocker does not read yet.
+
+**Decision — tests that assumed macOS:**
+
+- Ctrl+F is a reserved shortcut on Windows and Linux (D-037), so "keys that are not
+  browser shortcuts reach the page" sends it on macOS only.
+- Closing the last window quits the app off macOS, so `leave-site.spec.ts` closes a window
+  while a second one keeps the app running, then reads the dialogs; before, it raced the
+  quit.
+- Path expectations in unit tests use the host's `join` where the code uses real host
+  paths (`parseProfilesIni`).
+
+**Decision — tests that assumed a fast, large, focused desktop:**
+
+- Waits on state instead of fixed times or one-shot reads: the session rows of both
+  windows, a background tab's URL, the download manager's completed event (a 20 ms sleep
+  was not enough on Windows), the OS focus moving to a new window before a menu command
+  without a window.
+- Two downloads of the same file wait for the first to land before the second starts: a
+  second navigation sent before the first turned into a download replaced it (Windows).
+- The context menu's "bounded prefix of a huge selection" test timed itself against a fixed
+  50 ms, which a macOS runner missed (54 ms). It now compares the huge selection with the
+  same text cut to the scanned length (at most 5× + 10 ms); scanning everything again
+  fails it (424 ms against a 10 ms bound, mutation-checked).
+- Sizes from the window: the AI sidebar's widest is "560 px or half the window", and the
+  macOS runner's display is 1024 px wide (seen as a 512 px maximum).
+- The drag of a group onto another window first moves the dragged-from window off the
+  target strip: on a small display the new window opened over it, and the pointer finds
+  the topmost window.
+- `killApp()` replaces `process.kill('SIGKILL')` plus a 500 ms sleep: on Windows the killed
+  browser's child processes kept running with its stdio handles (Playwright never saw the
+  app close) and the relaunch on the same profile exited at once with code 0. On Windows
+  it now kills the whole tree (`taskkill /T /F`), and on every platform waits until each
+  process of the app has exited. Whether a real crash on Windows leaves the profile busy
+  for a relaunch was not investigated beyond this.
+- Two SQLite test setups committed row by row: 200 inserts with a rollback journal (each
+  commit flushes the journal and the file) and 10,000 favicon links. On a Windows runner
+  the first took over 5 s and the second most of the default 5 s timeout. The inserts now
+  run in one transaction; the favicon test's timeout is 30 s, and the deletion it measures
+  is still held to 1.5 s.
+- The import pacing tests (D-070) started their clock before writing the fixture profile
+  to disk and opening the database, so the first "slice of main's work" was the test's own
+  setup: on Windows runners it was the longest slice in every run (90–140 ms alone,
+  407–619 ms in the full suite, measured with a temporary per-slice log). The clock now
+  starts when the import starts (see "Still open" for its bounds on CI).
+- "A crash still restores the last save" waited for three saved tabs, but a save of three
+  tabs can still hold the last opened tab as active (macOS runner); it now waits for the
+  saved active tab.
+- The wallpaper store's "same size and timestamps" test waits 50 ms on Windows before
+  rewriting the file: the store's fingerprint relies on the change time, which Windows
+  stamps from a clock with ~16 ms ticks.
+
+**Decision — host configuration (Linux runner, not the app):**
+
+- Core dumps go to `|/bin/false`: the runner pipes them to `systemd-coredump`, and the
+  tests that crash renderers on purpose waited 3.5 s and more for the dump (the crash
+  panel did not appear within 5 s).
+- Xvfb runs without a window manager, so a window never becomes maximized there (X11
+  maximizing is a request to the window manager). `window-placement.spec.ts` checks a
+  normal second window on Linux; restoring a maximized window is checked on macOS and
+  Windows only.
+
+**Still open (runner stalls):** after the fixes above, single different tests still
+failed now and then: an import pacing slice of 258 ms on a slow macOS runner, and on Windows
+runners a typed navigation to the loopback fixture server that got no response within 5 s
+(three runs in a row, three different tests). Temporary logging showed the request gate
+letting that request through within 1 ms and no response headers arriving before the app
+quit; the cause (runner, fixture server or Chromium on Windows) was not found, and it is
+kept open as a possible product bug (first loads on Windows), not only as a flake. What was
+relaxed for them: the pacing test no longer holds a slice's **wall time** to 250 ms on CI
+but main's **own CPU time** in each slice (`process.threadCpuUsage`, which a stalled
+process does not accumulate), plus a new bound of a quarter of the whole import on every
+platform; outside CI the 250 ms wall-time bound stays. e2e tests get one retry on CI
+(D-090).
+
+- Core dumps: the Linux runner piped them to `systemd-coredump`, which held each crashed
+  renderer until the dump was read, and the crash panel took over 3.5 s. CI turns dumps
+  off; an Ubuntu desktop that pipes dumps to a handler may show the same delay (noted in
+  docs/phase-1-plan.md, "Known platform limitations").
+
+**Rejected:** retries for the failures above that had a cause; `continue-on-error`;
+skipping whole tests per platform; a window manager under Xvfb (one more moving part for a
+single assertion).
+
+---
+
+### D-094 — The Docker e2e image stays out of CI (2026-12-01)
+
+**Decision:** CI runs the e2e suite directly on the `ubuntu-24.04` runner under Xvfb
+(D-091), not inside `docker/e2e.Dockerfile`. The image stays as written and unverified.
+
+**Why:** getting it to run needs a seccomp profile derived from Docker's default for the
+runner's Docker version (to be generated and pinned), and on an Ubuntu 24.04 host the
+AppArmor user-namespace restriction also applies to container processes, so the sandbox
+needs a profile for the container as well. That is several iterations of its own for a
+second Linux run of the same suite. The runner job already covers Linux with the sandbox
+on.
+
+**Open:** verifying the image (and its seccomp profile) on a Docker host or in a separate
+CI job.
+
+---
+
 ### D-095 — Ad and tracker blocking: the Ghostery engine core, matched in the request gate (2026-12-01)
 
 **Context:** D15 adds built-in ad and tracker blocking without extensions. Each tab

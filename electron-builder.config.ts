@@ -85,7 +85,7 @@ const config: Configuration = {
   productName: 'Dainamo Browser',
   copyright: 'Copyright © 2026 Dainamo Labs',
   directories: { output: 'dist', buildResources: 'build' },
-  // The deb's Homepage field; the URL is a placeholder (src/shared/project.ts).
+  // The deb's Homepage field (src/shared/project.ts).
   extraMetadata: { homepage: PROJECT_URL },
   // Only the electron-vite output (no source maps) and the manifest. Every library is
   // bundled into out/ and listed in devDependencies, so no node_modules ship (D-036).

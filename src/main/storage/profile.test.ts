@@ -89,5 +89,7 @@ describe('profile storage: deleting a big bookmark folder', () => {
     expect(await hasIcon('https://doomed.example/0')).toBe(false)
     expect(await hasIcon('https://kept.example/0')).toBe(true)
     expect(await hasIcon('https://kept.example/4999')).toBe(true)
-  })
+    // The setup's 10,000 single-link commits alone took most of the default 5 s on a Windows
+    // CI runner; the removal itself is held to the 1.5 s above.
+  }, 30_000)
 })

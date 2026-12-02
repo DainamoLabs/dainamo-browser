@@ -5,7 +5,7 @@ import { expect, test, type ElectronApplication, type Page } from '@playwright/t
 import type { InternalBridge } from '../../src/shared/bridge/internal-bridge'
 import type { TabsSnapshot } from '../../src/shared/ipc/contract'
 import { FixtureServer, type FixtureRoute } from './support/fixture-server'
-import { browserUi, createProfileDir, launchApp, type LaunchedApp } from './support/launch'
+import { browserUi, createProfileDir, killApp, launchApp, type LaunchedApp } from './support/launch'
 import { clickMenuItem, tabPage } from './support/pages'
 import { tabsState } from './support/tabs'
 
@@ -37,7 +37,7 @@ test.beforeEach(async () => {
 })
 
 test.afterEach(async () => {
-  for (const launched of running.splice(0)) await launched.app.close().catch(() => undefined)
+  for (const launched of running.splice(0)) await launched.close().catch(() => undefined)
   await fixtures.stop()
   await rm(profile, { recursive: true, force: true })
 })
@@ -241,19 +241,23 @@ test('a crash still restores the last save', async () => {
   const first = await launch()
   await chooseRestore(first)
   await openThreeTabs(first)
-  // Saves are throttled to one a second; wait for this state to be written.
+  // Saves are throttled to one a second; wait for this state to be written, the active tab
+  // included (a save of three tabs can still hold the last opened one as active).
   await expect
     .poll(
       () =>
-        withDatabase(
-          (db) => (db.prepare('SELECT COUNT(*) AS n FROM session_tabs').get() as { n: number }).n,
+        withDatabase((db) =>
+          (
+            db.prepare('SELECT active FROM session_tabs ORDER BY position').all() as {
+              active: number
+            }[]
+          ).map((row) => row.active),
         ),
       { timeout: 5_000 },
     )
-    .toBe(3)
-  first.app.process().kill('SIGKILL')
+    .toEqual([0, 1, 0])
   running.splice(running.indexOf(first.launched), 1)
-  await new Promise((resolve) => setTimeout(resolve, 500))
+  await killApp(first.app)
 
   const second = await launch()
   await expect

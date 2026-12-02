@@ -420,10 +420,10 @@ test('the browser UI: an edit menu for its fields, and the tab strip menu', asyn
   expect((await activeTab()).index).toBe(0)
   await choose('close-to-right')
   await expect(ui.getByTestId('tab')).toHaveCount(2)
-  expect((await tabsState(ui)).tabs.map((tab) => tab.url)).toEqual([
-    fixtures.url('/links'),
-    fixtures.url('/other'),
-  ])
+  // A background tab reports its URL once its first navigation starts (slower on CI).
+  await expect
+    .poll(async () => (await tabsState(ui)).tabs.map((tab) => tab.url))
+    .toEqual([fixtures.url('/links'), fixtures.url('/other')])
 
   await ui.getByTestId('tab').nth(1).click({ button: 'right' })
   await expect.poll(menuCount).toBe(3)

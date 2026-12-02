@@ -867,14 +867,16 @@ Limitations:
 All Phase 1 milestones (M0–M10) are done on macOS arm64. Open before a public release:
 
 - **Bundle/app id** `com.dainamolabs.browser` is a placeholder (`src/shared/project.ts`).
-- **Project URL** `https://github.com/dainamolabs/dainamo-browser` (Settings → About, and
-  the deb's Homepage field) is a placeholder (`src/shared/project.ts`).
+- **Project URL** was a placeholder; D14 set it to the public repository,
+  `https://github.com/DainamoLabs/dainamo-browser`.
 - **Title bar logo:** whether to restore the Dainamo logo in the title bar (removed in M2;
   a one-line change in `src/renderer/chrome/components/TitleBar.tsx`).
 - **Signing and notarization** (macOS Developer ID, Windows certificate): prepared, never
   run.
-- **Windows and Linux:** nothing has been verified at run time (title bars, shortcuts,
-  downloads, installers, the Linux sandbox), and the Docker e2e image is unverified.
+- **Windows and Linux:** since D14, CI runs the unit and e2e tests, builds the installers,
+  installs them (NSIS, deb) and smoke-tests the installed apps there, with the Linux
+  sandbox checked. Still unverified: what tests cannot see (title bar look, real key
+  presses and drags, OS dialogs, installer UI), and the Docker e2e image.
 - **Linux AppImage:** dropped until electron-builder can build one without its
   `--no-sandbox` fallback (D-036); Linux ships as a deb.
 - Known gaps carried from milestones: real key presses (menu accelerators) not automated,
@@ -1970,6 +1972,120 @@ logging have no test of their own (they need a real renderer that hangs or is cl
 mid-load); the packaged smoke run logs no warning or error.
 Real browser profiles were still not tried (fixtures only). Migration 014 was not needed.
 
+### D14 — Continuous integration on macOS, Windows and Linux
+
+- Workflow (D-090): `.github/workflows/ci.yml` on pushes to `main` and `d1*` branches,
+  pull requests and `workflow_dispatch`, on `macos-15` (arm64), `windows-2025` (x64) and
+  `ubuntu-24.04` (x64), two jobs per OS: `check and e2e` (`npm ci` with npm's cache,
+  `npm run check`, `npm run test:e2e`; Linux under `xvfb-run`; traces, logs and the HTML
+  report uploaded after every run) and `package and smoke test` (`npm run dist:dir`,
+  `npm run test:packaged`, `npm run dist`, then the installed app).
+  `permissions: contents: read`, no `pull_request_target`, no secrets, actions pinned to
+  full commit SHAs, `concurrency` per ref cancelling superseded runs (not on `main`),
+  `timeout-minutes`, `fail-fast: false`. Node from `.nvmrc` (24), npm 11 checked.
+  Nothing is signed. `.gitattributes` keeps LF line endings on Windows. README badge.
+- Sandbox on Linux (D-091): `.github/scripts/linux-sandbox-host.sh` enforces Ubuntu's
+  AppArmor user-namespace restriction and installs a `userns` profile per Electron binary,
+  as the deb does for the installed app; never `--no-sandbox`. Playwright's
+  `_electron.launch` added `--no-sandbox` on Linux; `launchApp()` now passes
+  `chromiumSandbox: true`, and `security.spec.ts` asserts no `--no-sandbox` or
+  `--no-zygote-sandbox` anywhere and, on Linux, seccomp-bpf and a PID namespace of its own
+  for each renderer (`/proc`).
+- Smoke test (D-092): `--executable <path>`; Windows quits with `taskkill` (WM_CLOSE); on
+  Linux it checks the renderers' sandbox through `/proc`. CI runs it against the unpacked
+  app and the installed deb (`/opt/Dainamo Browser/`, AppArmor profile present,
+  `chrome-sandbox` not SUID), the silently installed NSIS app and the app in the mounted
+  dmg (`codesign --verify --deep --strict`).
+- Fixes CI found (D-093): Chrome and import paths built with the target platform's path
+  rules (failed on Windows); a tracker let through on the first page after an internal
+  page (the tab still reported the internal page; now only opaque initiators count as the
+  internal page's, refining D-095); tests that assumed macOS (Ctrl+F reserved elsewhere, the last
+  window quitting the app), a fast machine (fixed sleeps, one-shot reads, a fixed 50 ms
+  timing bound, two downloads racing, SQLite test setups committing row by row, a pacing
+  clock started before the test's setup, a session save read too early), a large
+  focused display (sidebar width, overlapping windows, focus) or POSIX signals
+  (`killApp()` kills the whole tree on Windows and waits for every process). Linux runner: core dumps off (crash tests waited for
+  `systemd-coredump`); no window manager under Xvfb, so maximized windows are checked on
+  macOS and Windows only. A failed test's main-process log is attached to its results.
+- Project URL set to `https://github.com/DainamoLabs/dainamo-browser` (`APP_ID` unchanged).
+- Docker (D-094): not in CI; the image stays unverified.
+
+**Status: done (2026-12-01).** Verified results:
+
+- Green run of the final code, after the review fixes:
+  [46836980038](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46836980038)
+  (commit `6dd667e`; the final commit differs from it in documentation and in removing a
+  one-off Node 22.18 job, see Limitations; its own run is the one reported with the
+  milestone). All six OS jobs passed:
+  - `check and e2e`: `npm run check` (2,254 unit tests in 180 files; on Windows 2,250 and
+    4 skipped, skips that predate D14: three FIFO cases and an unreadable file) and
+    `npm run test:e2e` passed on macOS arm64 (229 passed, 1 flaky), Windows x64 (221
+    passed, 1 flaky, 8 skipped) and Linux x64 (226 passed, 4 skipped, sandbox on and
+    checked through `/proc`).
+  - `package and smoke test`: `dist:dir`, `test:packaged` against the unpacked app,
+    `dist`, and the smoke test against the installed app passed on all three: the dmg
+    (mounted, `codesign` verified), the NSIS installer (silent per-user install) and the
+    deb (`apt-get install`, its AppArmor profile found, `chrome-sandbox` not SUID).
+- Skipped in CI, each with its reason in the test: on Windows and Linux the four macOS-only
+  tests (a window opened with none left, twice; reopening the tab that closed the window;
+  the quarantine attribute); on Windows the whole `import.spec.ts` (fixture profiles under
+  a fake home; skipped before D14). Narrowed: on Linux `window-placement.spec.ts` checks a
+  normal second window instead of restoring a maximized one (no window manager).
+- Locally on macOS arm64 after rebasing onto D15: `npm run check` passes (2,254 unit tests
+  in 180 files), `npm run test:e2e` passes (230; the adblock and session files rerun
+  after the last fixes, 14 passed), and before the rebase
+  `npm run dist:dir && npm run test:packaged` passed.
+- Mutation checks: the renderer PID-namespace check failed while Playwright passed
+  `--no-sandbox` (CI, Linux), and passes with `chromiumSandbox: true`; with the context
+  menu's selection prefix removed its timing test fails (424 ms against a 10 ms bound);
+  with the ad blocker's internal-page skip back to any initiator, the new unit test fails;
+  without the journal copy, the hot-journal test still reads a torn database (186 rows).
+  Each restored and compared with `cmp`.
+- Getting there took 17 CI runs (two with temporary diagnostics, since removed). Runs 4
+  to 8 each still had one to four failing tests, each traced to a cause listed in D-093;
+  none was given `continue-on-error` or a looser assertion.
+- **Open bug: Windows loopback first-load stall (cause not found).** Run 9 was fully
+  green without retries. After it, single
+  different tests failed on shared runners: once the 99,000-bookmark pacing test on a
+  slow macOS runner (one slice of 258 ms against 250 ms; 12 further runs of the suite on
+  the three OSes stayed under 74 ms, with main's own CPU time at most 47 ms), and in
+  four of five Windows runs one or two e2e tests whose typed navigation to the loopback
+  fixture server got no response within 5 s: `local-network-addresses.spec.ts` "a
+  public name that resolves to loopback asks first" (line 151), "DNS rebinding: a
+  response from a local address under a public name is held" (191) and "an intranet
+  site under a public name is a local page" (224); `session.spec.ts` "by default a
+  launch opens a single new tab" (269); `navigation.spec.ts` "window.open cannot launch
+  external apps" (276); `newtab.spec.ts` "add, edit, reorder and remove shortcuts" (201).
+  Temporary logging showed the request gate letting the navigation through within 1 ms
+  and no response headers before the app quit; the cause was not found. Five of the six
+  tests are local network gate tests, and real first loads on Windows might hang the same
+  way, so this stays an open bug. CI retries an e2e test once (`retries: 1` on CI only,
+  D-090), reports a test that passed on its retry as flaky, and keeps the failed
+  attempt's trace and log in the run's artifact. In run 46828412466, 191 and 224 failed
+  that way and passed on their retry. The pacing test now holds main's own CPU time per
+  slice to 250 ms on CI (wall time elsewhere) and every slice to a quarter of the import.
+- **Other known flakes** (passed on their retry, not investigated): in run 46836980038,
+  `private.spec.ts` "nothing a private window does reaches the profile" (line 183,
+  Windows: a new private window's UI page closed while the test waited for it, then the
+  30 s test timeout) and `local-network.spec.ts` "a public site reaches the local network
+  only after the user allows it" (155, macOS: the second permission prompt did not
+  appear within 5 s).
+
+Limitations: CI proves the automated suites and the smoke test only; everything marked
+"manual check" (printing, HTTP authentication dialogs, default-browser registration,
+drag feel, real profiles for import, real sites for blocking) is still unverified on
+Windows and Linux. Windows and Linux run on x64 only (no Windows or Linux arm64, no
+macOS x64), Linux only on Ubuntu 24.04 under Xvfb (no Wayland, no other distributions,
+no window manager), and the Docker image was not run (D-094). Installers are unsigned.
+Whether a real crash on Windows leaves the profile busy for a relaunch was not
+investigated beyond the test helper. The Windows loopback stall above is open: if it is
+not specific to CI runners, first page loads on Windows could hang. CI turns core dumps
+off on Linux (see "Known platform limitations"). **Node 22.18, the `engines` floor, is
+not supported in fact:** a one-off run failed 15 unit tests (`node:sqlite` "column index
+out of range" in the history and shortcut repositories, a `windows-1252` bookmark file not
+decoded); `engines` was left unchanged for a separate decision, and CI tests Node 24
+only.
+
 ### D15 — Ad and tracker blocking
 
 - Engine (D-095): `@ghostery/adblocker` 2.20.3's pure-JS `FiltersEngine` (MPL-2.0; its
@@ -2096,15 +2212,28 @@ List updates use the partition's default User-Agent. Migration 011 only.
   or a SUID `chrome-sandbox`. Address in M10 / Phase 6, never with `--no-sandbox`. M10:
   the deb's post-install script installs an AppArmor profile (and makes `chrome-sandbox`
   SUID only without user namespaces). The AppImage is dropped because electron-builder's
-  launcher falls back to `--no-sandbox` (D-036). Untested.
-- **Testing coverage in this environment**: development and testing happen on macOS
-  (arm64). Windows and Linux behavior, including title-bar overlay support on Linux, is
-  untested until CI or hosts are available.
+  launcher falls back to `--no-sandbox` (D-036). D14: CI installs the deb on Ubuntu 24.04
+  with the restriction on, and the installed app starts with its renderers under
+  seccomp-bpf in their own PID namespace (the deb's AppArmor profile works there). Other
+  distributions and desktop sessions are untested.
+- **Testing coverage**: development and manual checks happen on macOS (arm64). Since D14,
+  CI runs every unit and e2e test, packaging and an installed-app smoke test on macOS
+  (arm64), Windows (x64) and Linux (x64, Ubuntu 24.04, Xvfb without a window manager).
+  What the automated tests cannot see is still unverified on Windows and Linux: how the
+  title bar and its overlay look, real key presses through the OS (tests send input
+  events), real drags between windows, OS dialogs, menus and notifications, installer UI,
+  uninstalling, Linux desktop integration (menus, MIME types) and arm64 builds of both.
+- **Crash panel delay on Linux** (D14): where crash dumps are piped to a handler such as
+  `systemd-coredump` (the Ubuntu runners), a crashed renderer is held until its dump is
+  read, and the crash panel took over 3.5 s to appear. CI turns dumps off; Ubuntu
+  desktops may show the delay. Not measured on a desktop.
+- **Windows first-load stall** (D14, open): on Windows CI runners a typed navigation to a
+  local fixture server sometimes got no response within 5 s; the request gate had let it
+  through. Unknown whether real first loads on Windows are affected.
 
 ## Open items
 
 - **Bundle/app ID:** `com.dainamolabs.browser` is a placeholder, used by the M10 builds
   (`APP_ID` in `src/shared/project.ts`). Confirm before the first public build.
-- **Project URL:** `https://github.com/dainamolabs/dainamo-browser` (shown and linked in
-  Settings → About, `src/shared/project.ts`) is a placeholder. Confirm it before the first
-  public build.
+- **Project URL:** confirmed in D14: `https://github.com/DainamoLabs/dainamo-browser`
+  (Settings → About and the deb's Homepage field, `src/shared/project.ts`).

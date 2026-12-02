@@ -1005,6 +1005,18 @@ environment and its command line cannot change them.
 - Development runs use a separate profile directory (D-034), so a packaged build's
   encrypted cookies never meet an unpackaged Electron.
 
+### Tests and CI
+
+The sandbox is on in every test run too (D-091). Playwright's `_electron.launch` adds
+`--no-sandbox` on Linux by default; `launchApp()` passes `chromiumSandbox: true`, and
+`security.spec.ts` fails if the app's command line has `--no-sandbox` or
+`--no-zygote-sandbox`. On Linux the same test and the packaged smoke test require every
+renderer to show `Seccomp: 2` and a PID namespace of its own in `/proc/<pid>/status`. CI's
+Linux runners keep Ubuntu's user-namespace restriction on and give the Electron binaries
+an AppArmor profile, as the deb does for the installed app; the workflow never sets
+`ELECTRON_DISABLE_SANDBOX`, never weakens a fuse, and has read-only repository access
+with no secrets (D-090).
+
 ### Containers
 
 Production protections are never disabled for development convenience. No `--no-sandbox`

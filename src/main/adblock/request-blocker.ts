@@ -117,7 +117,11 @@ export function decideRequest(request: BlockableRequest, context: DecisionContex
   if (initiator.startsWith(`${INTERNAL_SCHEME}:`) || initiator.startsWith(EXTENSION_SCHEME))
     return { block: false, skipped: 'internal' }
   const pageUrl = request.webContents?.getURL()
-  if (pageUrl?.startsWith(`${INTERNAL_SCHEME}:`) === true)
+  // A request with a web initiator comes from a web document even when the tab still shows a
+  // `dainamo:` page: the next page's subresources can arrive before main hears of its commit
+  // (D-093; CI saw a tracker let through on the first page after the new-tab page). Only an
+  // opaque initiator is taken to belong to the internal page shown.
+  if (initiator === 'null' && pageUrl?.startsWith(`${INTERNAL_SCHEME}:`) === true)
     return { block: false, skipped: 'internal' }
   if (!context.enabled) return { block: false, skipped: 'disabled' }
   const page = pageUrl !== undefined && pageUrl !== '' ? pageUrl : initiator

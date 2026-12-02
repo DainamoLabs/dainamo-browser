@@ -33,7 +33,7 @@ test.beforeEach(async () => {
 })
 
 test.afterEach(async () => {
-  for (const launched of running.splice(0)) await launched.app.close().catch(() => undefined)
+  for (const launched of running.splice(0)) await launched.close().catch(() => undefined)
   await fixtures.stop()
   await rm(profile, { recursive: true, force: true })
   await rm(files, { recursive: true, force: true })

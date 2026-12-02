@@ -14,7 +14,7 @@ test.beforeEach(async () => {
 })
 
 test.afterEach(async () => {
-  for (const launched of running.splice(0)) await launched.app.close().catch(() => undefined)
+  for (const launched of running.splice(0)) await launched.close().catch(() => undefined)
   await rm(profile, { recursive: true, force: true })
 })
 
@@ -93,7 +93,10 @@ test('window size and position, and maximized state, are restored with the sessi
   }, placed)
   await expect.poll(async () => (await windows(first.app))[0]?.bounds).toEqual(placed)
 
-  // A second window, maximized (its normal bounds are kept for un-maximizing).
+  // A second window, maximized (its normal bounds are kept for un-maximizing). On X11,
+  // maximizing is a request to the window manager, and CI's Xvfb runs none, so the window
+  // never becomes maximized there: on Linux the second window stays normal (D-093).
+  const maximize = process.platform !== 'linux'
   await clickMenuItem(first.app, 'new-window')
   await expect.poll(async () => (await windows(first.app)).length).toBe(2)
   const second = {
@@ -102,12 +105,16 @@ test('window size and position, and maximized state, are restored with the sessi
     width: Math.min(700, area.width - 200),
     height: Math.min(500, area.height - 120),
   }
-  await first.app.evaluate(({ BrowserWindow }, bounds) => {
-    const win = BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0]
-    win?.setBounds(bounds)
-    win?.maximize()
-  }, second)
-  await expect.poll(async () => (await windows(first.app))[1]?.maximized).toBe(true)
+  await first.app.evaluate(
+    ({ BrowserWindow }, { bounds, max }) => {
+      const win = BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0]
+      win?.setBounds(bounds)
+      if (max) win?.maximize()
+    },
+    { bounds: second, max: maximize },
+  )
+  if (maximize) await expect.poll(async () => (await windows(first.app))[1]?.maximized).toBe(true)
+  else await expect.poll(async () => (await windows(first.app))[1]?.bounds).toEqual(second)
   await quit(first)
 
   expect(
@@ -121,7 +128,7 @@ test('window size and position, and maximized state, are restored with the sessi
     ),
   ).toEqual([
     { window_ordinal: 0, ...placed, state: 'normal' },
-    { window_ordinal: 1, ...second, state: 'maximized' },
+    { window_ordinal: 1, ...second, state: maximize ? 'maximized' : 'normal' },
   ])
 
   const restored = await launch()
@@ -129,7 +136,9 @@ test('window size and position, and maximized state, are restored with the sessi
   const [one, two] = await windows(restored.app)
   expect(one?.bounds).toEqual(placed)
   expect(one?.maximized).toBe(false)
-  await expect.poll(async () => (await windows(restored.app))[1]?.maximized).toBe(true)
+  if (maximize)
+    await expect.poll(async () => (await windows(restored.app))[1]?.maximized).toBe(true)
+  else expect(two?.bounds).toEqual(second)
   expect(two?.normal).toEqual(second)
   await quit(restored)
 })

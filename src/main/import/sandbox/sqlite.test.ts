@@ -72,7 +72,11 @@ describe('SQLite in the import sandbox (D-088)', () => {
     try {
       writer.exec('PRAGMA journal_mode = DELETE; PRAGMA cache_size = 2; CREATE TABLE t (x)')
       const insert = writer.prepare('INSERT INTO t VALUES (?)')
+      // One transaction: 200 separate commits flush the journal and the file 200 times,
+      // which took over 5 s on a Windows CI runner.
+      writer.exec('BEGIN')
       for (let index = 0; index < 200; index += 1) insert.run(`${'a'.repeat(500)}${String(index)}`)
+      writer.exec('COMMIT')
       // Large enough to spill to the file before it commits: the database is torn, the
       // journal holds the pages as they were.
       writer.exec('BEGIN')

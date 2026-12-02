@@ -203,5 +203,8 @@ describe('Chrome profiles on disk', () => {
       '/cfg/google-chrome',
     )
     expect(chromeUserDataDir('win32', 'C:\\Users\\u', {})).toBeNull()
+    expect(
+      chromeUserDataDir('win32', 'C:\\Users\\u', { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }),
+    ).toBe('C:\\Users\\u\\AppData\\Local\\Google\\Chrome\\User Data')
   })
 })

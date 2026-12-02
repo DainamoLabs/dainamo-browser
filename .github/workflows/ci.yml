@@ -1,0 +1,194 @@
+# Continuous integration (docs/development.md, "Continuous integration"; D-090–D-094).
+#
+# On pushes to main, pull requests and manual runs, on macOS (arm64), Windows (x64) and
+# Linux (x64, Ubuntu 24.04): the checks and unit tests, the e2e suite, and packaging with a smoke test of the
+# unpacked app and of the installed one (deb, NSIS, dmg). Nothing is signed or published,
+# and no secret is used.
+#
+# Chromium's sandbox stays on everywhere: no --no-sandbox, no ELECTRON_DISABLE_SANDBOX, no
+# weakened fuse. Linux runners get an AppArmor profile for the Electron binaries instead
+# (.github/scripts/linux-sandbox-host.sh), like the one the deb installs.
+name: CI
+
+on:
+  # Pushes to main, and to milestone branches (`d1*`, such as d14-ci) that are pushed for CI
+  # before they have a pull request; other branches run through their pull request only,
+  # so a branch with one does not run twice.
+  push:
+    branches: [main, 'd1*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the older run; runs on main all
+# finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    name: check and e2e (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-15
+          - name: Windows x64
+            os: windows-2025
+          - name: Linux x64
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Check npm 11
+        shell: bash
+        run: |
+          node --version
+          npm --version
+          test "$(npm --version | cut -d. -f1)" = 11
+
+      - id: install
+        run: npm ci
+
+      - id: host
+        name: Linux sandbox host setup
+        if: runner.os == 'Linux'
+        run: |
+          .github/scripts/linux-sandbox-host.sh "$GITHUB_WORKSPACE/node_modules/electron/dist/electron"
+          # Tests crash renderers on purpose. The runner pipes core dumps to
+          # systemd-coredump, which holds a dying process until it has read the whole dump
+          # (the crash panel then took over 3.5 s); no dumps on this throwaway host (D-093).
+          # Ubuntu desktops that pipe dumps to a handler may show the same delay
+          # (docs/phase-1-plan.md, "Known platform limitations").
+          echo "core_pattern was: $(cat /proc/sys/kernel/core_pattern)"
+          sudo sysctl -w kernel.core_pattern='|/bin/false'
+
+      - name: Typecheck, lint, format check, unit tests
+        run: npm run check
+
+      # The e2e tests also run when the check failed, so one run reports both (the job
+      # still fails).
+      - name: e2e tests (Xvfb)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.host.outcome == 'success' && runner.os == 'Linux' }}
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" npm run test:e2e
+
+      - name: e2e tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os != 'Linux' }}
+        run: npm run test:e2e
+
+      # After every run, also a green one: a test that passed on its retry keeps the first
+      # attempt's trace and log (D-090). Kept for a week.
+      - name: Upload e2e traces and report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-results-${{ runner.os }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  package:
+    name: package and smoke test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-15
+          - name: Windows x64
+            os: windows-2025
+          - name: Linux x64
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Check npm 11
+        shell: bash
+        run: test "$(npm --version | cut -d. -f1)" = 11
+
+      - run: npm ci
+
+      - name: Linux sandbox host setup
+        if: runner.os == 'Linux'
+        run: .github/scripts/linux-sandbox-host.sh "$GITHUB_WORKSPACE/dist/linux-unpacked/dainamo-browser"
+
+      - id: unpacked
+        name: Package (unpacked app)
+        run: npm run dist:dir
+
+      - name: Check and smoke-test the unpacked app (Xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" npm run test:packaged
+
+      - name: Check and smoke-test the unpacked app
+        if: runner.os != 'Linux'
+        run: npm run test:packaged
+
+      # Installers are built and tested even when the unpacked app's smoke test failed.
+      - id: installers
+        name: Build the installers
+        if: ${{ !cancelled() && steps.unpacked.outcome == 'success' }}
+        run: npm run dist
+
+      # The installed copies: the deb's own AppArmor profile (D-036), the NSIS per-user
+      # install, and the app inside the dmg.
+      - name: Install the deb and smoke-test the installed app (Xvfb)
+        if: ${{ !cancelled() && steps.installers.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          sudo apt-get install -y ./dist/dainamo-browser-*-linux-*.deb
+          app="/opt/Dainamo Browser/dainamo-browser"
+          # The deb's post-install script installs an AppArmor profile where AppArmor can
+          # take one, and makes chrome-sandbox SUID only where it cannot (D-036).
+          grep -rl -- "$app" /etc/apparmor.d
+          if test -u "/opt/Dainamo Browser/chrome-sandbox"; then
+            echo "chrome-sandbox is SUID: the AppArmor profile was not used" >&2
+            exit 1
+          fi
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            node scripts/smoke-packaged.ts --executable "$app"
+
+      - name: Install with the NSIS installer and smoke-test the installed app
+        if: ${{ !cancelled() && steps.installers.outcome == 'success' && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist -Filter 'dainamo-browser-*-win-*.exe' | Select-Object -First 1
+          $process = Start-Process -Wait -PassThru -FilePath $installer.FullName -ArgumentList '/S'
+          if ($process.ExitCode -ne 0) { throw "installer exited with $($process.ExitCode)" }
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Dainamo Browser.exe' | Select-Object -First 1
+          if ($null -eq $app) { throw 'the installer did not install Dainamo Browser.exe' }
+          node scripts/smoke-packaged.ts --executable $app.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Mount the dmg and smoke-test the app in it
+        if: ${{ !cancelled() && steps.installers.outcome == 'success' && runner.os == 'macOS' }}
+        run: |
+          dmg=$(ls dist/dainamo-browser-*-mac-*.dmg)
+          mount=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\// { print $NF }')
+          app="$mount/Dainamo Browser.app"
+          codesign --verify --deep --strict "$app"
+          node scripts/smoke-packaged.ts --executable "$app/Contents/MacOS/Dainamo Browser"
+          hdiutil detach "$mount"

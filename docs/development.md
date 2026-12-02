@@ -4,16 +4,21 @@ How to set up a machine, run and test Dainamo Browser, build installers and fix 
 problems. Rules for changing code are in [AGENTS.md](../AGENTS.md); the design is in
 [architecture.md](architecture.md) and the security rules in [security.md](security.md).
 
-What has been verified where: development and every test run happen on **macOS (Apple
-silicon)**. Windows and Linux builds, the Linux e2e Docker image and code signing are
-written but **not verified**; this guide says so wherever it matters.
+What has been verified where: development happens on **macOS (Apple silicon)**. Since D14,
+[continuous integration](#continuous-integration) runs the checks, unit tests, e2e tests,
+packaging and a smoke test of the installed app on macOS (arm64), Windows (x64) and Linux
+(x64, Ubuntu 24.04). What only a person can check (real dialogs, real drags between
+windows, the OS's own integration) is still verified on macOS only. The Linux e2e Docker
+image and code signing are written but **not verified**; this guide says so wherever it
+matters.
 
 ## Host setup
 
 All platforms:
 
 - **Node.js 22.18 or newer** (scripts run TypeScript directly through Node's type
-  stripping) and **npm 11** (`npm install -g npm@11`). npm 11 enforces the `allowScripts`
+  stripping; CI uses Node 24 from `.nvmrc`, and on 22.18 some unit tests fail, D-090) and
+  **npm 11** (`npm install -g npm@11`). npm 11 enforces the `allowScripts`
   list in `package.json`: install scripts are denied unless approved there (D-008).
 - `npm install`. Electron downloads its binary the first time it runs, not at install time.
   Behind a proxy or offline, see [Troubleshooting](#electron-binary-download).
@@ -21,12 +26,16 @@ All platforms:
 macOS (verified): Xcode Command Line Tools (`xcode-select --install`) for `codesign`,
 `hdiutil` and `ditto`, which packaging uses.
 
-Windows (untested): a normal Node.js install should do; building the NSIS installer needs
-no extra tools. Windows long paths may need enabling for `node_modules`.
+Windows (verified on CI's `windows-2025` runners, not on a developer machine): a normal
+Node.js install does; building the NSIS installer needs no extra tools. Check out with
+LF line endings (`.gitattributes` asks for them; D-090). Windows long paths may need
+enabling for `node_modules`.
 
-Linux (untested on a host; see [Docker](#linux-e2e-in-docker-unverified)): Electron's
-runtime libraries (GTK 3, NSS, libgbm, ALSA, libsecret …) and, for headless runs, Xvfb.
-Chromium's sandbox must work: see [Linux sandbox errors](#linux-sandbox-errors).
+Linux (verified on CI's `ubuntu-24.04` runners, not on a desktop): Electron's runtime
+libraries (GTK 3, NSS, libgbm, ALSA, libsecret …; the runner image has them) and, for
+headless runs, Xvfb. Chromium's sandbox must work: on Ubuntu 23.10+ that takes an AppArmor
+profile for the Electron binary, see [Continuous integration](#continuous-integration) and
+[Linux sandbox errors](#linux-sandbox-errors).
 
 ## Everyday commands
 
@@ -40,8 +49,8 @@ Chromium's sandbox must work: see [Linux sandbox errors](#linux-sandbox-errors).
 | `npm run dist:dir`      | build + unpacked app in `dist/` (fastest packaging check)                  |
 | `npm run dist`          | build + installers for the host platform, then `scripts/verify-package.ts` |
 | `npm run dist:mac`      | … macOS dmg + zip (host architecture; `npm run dist:mac -- --universal`)   |
-| `npm run dist:win`      | … Windows NSIS installer (x64) — untested                                  |
-| `npm run dist:linux`    | … Linux deb (host architecture; `-- --x64`) — never installed or run       |
+| `npm run dist:win`      | … Windows NSIS installer (x64); built and installed by CI                  |
+| `npm run dist:linux`    | … Linux deb (host architecture; `-- --x64`); built and installed by CI     |
 | `npm run test:packaged` | checks the packaged app in `dist/` and smoke-tests it (needs `dist:dir`)   |
 | `npm run brand:icons`   | re-renders `resources/icons` from `resources/brand/dainamo-app-icon.svg`   |
 
@@ -115,6 +124,12 @@ keep logic in pure functions next to them and test those.
   `launchApp({ env })` for extra environment variables.
 - `launchApp()` turns off Playwright's default `prefers-color-scheme: light` emulation
   (`colorScheme: null`), so pages follow the app's own theme (D-059).
+- `launchApp()` passes `chromiumSandbox: true`: without it Playwright starts Electron with
+  `--no-sandbox` on Linux (D-091). `security.spec.ts` fails if the app's command line has
+  `--no-sandbox`, and on Linux checks each renderer's seccomp filter and PID namespace.
+- `killApp()` simulates a crash (SIGKILL; the whole process tree on Windows) and waits
+  until every process of the app has exited. A failed test gets the app's `main.log`
+  attached when it closes the app through `LaunchedApp.close()`.
 - Fixture servers are all on loopback, which the local network gate treats as local. To
   test a "public" site reaching the local network (D-060), pass
   `env: { DAINAMO_E2E_PUBLIC_ORIGINS: '<origin>' }` (exact http(s) origins, comma
@@ -133,7 +148,9 @@ keep logic in pure functions next to them and test those.
   instead of `toBeFocused`. Use `browserUi()` for the browser UI page: Playwright also lists
   every tab's webContents as a page.
 - Flakes: fix the cause. Wait on state (`expect.poll`, `tabsState`), not on timeouts. Close
-  apps in `afterEach` so a failure does not leak a running app into the next test.
+  apps in `afterEach` so a failure does not leak a running app into the next test. CI
+  retries a failed test once (local runs never do); a test that passes on its retry shows
+  as "flaky" in the run's log and annotations: treat it as a bug to look into (D-090).
 - Failure traces land in `test-results/` (`npx playwright show-trace <trace.zip>`).
 
 ### Packaged-app tests
@@ -166,7 +183,11 @@ EnableNodeCliInspectArguments fuse disables. After `npm run dist:dir` (or `dist`
   `ELECTRON_RUN_AS_NODE`,
   `NODE_OPTIONS`, `--inspect` and a dev-server URL set, which the app must ignore. Last:
   with `--no-sandbox`, which it must refuse (on macOS an error dialog appears briefly; the
-  test kills the app once the refusal is logged). POSIX only; verified on macOS.
+  test kills the app once the refusal is logged). It quits the app with SIGTERM on macOS
+  and Linux and with `taskkill` (no `/F`: a window close) on Windows, and on Linux also
+  checks that every renderer runs under seccomp-bpf (D-092). `--executable <path>` tests
+  another copy than the one in `dist/` (an installed app). Run on all three platforms by
+  CI.
 
 Run both with `npm run test:packaged`.
 
@@ -187,6 +208,59 @@ authors); keep their attribution in `THIRD_PARTY_NOTICES.md`, which `npm run not
 regenerates from the bundled packages (after `npm run build`) and the filter-list section in
 `scripts/third-party-notices.ts`. The build check fails if the notices miss a bundled
 package. Run `npm run notices` after adding or updating any bundled dependency.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pushes to `main` and to milestone branches (`d1*`), on
+pull requests and when started by hand (`workflow_dispatch`) (D-090). Each OS gets two
+jobs, side by side:
+
+| Job                      | Runner               | Steps                                                                                                              |
+| ------------------------ | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `check and e2e`          | `macos-15` (arm64)   | `npm ci`, `npm run check`, `npm run test:e2e`                                                                      |
+|                          | `windows-2025` (x64) | same                                                                                                               |
+|                          | `ubuntu-24.04` (x64) | same, after the sandbox host setup; e2e under `xvfb-run` (1920×1080×24)                                            |
+| `package and smoke test` | all three            | `npm run dist:dir`, `npm run test:packaged`, `npm run dist` (dmg + zip, NSIS, deb), then the installed app (below) |
+
+The installed app: on Linux the deb is installed with `sudo apt-get install ./dist/*.deb`
+and `/opt/Dainamo Browser/dainamo-browser` is smoke-tested (its own AppArmor profile, from
+the deb's post-install script, is what lets it sandbox; the job fails if `chrome-sandbox`
+came out SUID); on Windows the NSIS installer runs silently (`/S`) and the app it put under
+`%LOCALAPPDATA%\Programs\dainamo-browser` is smoke-tested; on macOS the dmg is mounted,
+its app passes `codesign --verify --deep --strict` and is smoke-tested in place. The smoke
+test takes `--executable <path>` for this (D-092).
+
+Node comes from `.nvmrc` (24) and npm must be 11 (the job checks). Nothing is signed or
+published and no secret is used; the workflow only has `contents: read`. The e2e tests
+also run when `npm run check` failed, and the installers are built even when the unpacked
+app's smoke test failed, so one run shows every failure (the job still fails).
+
+**Reading a failure:**
+
+- The job's log: Playwright's `list` output, with each failing test also annotated on the
+  run's summary page (`github` reporter). `gh run view <run id> --log-failed` prints the
+  failed steps' logs.
+- Every e2e run uploads an artifact `e2e-results-<OS>` (kept 7 days) with `test-results/`
+  (a trace and the app's `main.log` for each failed attempt, also when its retry passed:
+  `npx playwright show-trace <trace.zip>`) and `playwright-report/` (open `index.html`).
+  `gh run download <run id>` fetches it.
+- A failed smoke test prints each failed check and the app's stdout and stderr in the log.
+
+**Linux sandbox on the runners (D-091).** `.github/scripts/linux-sandbox-host.sh` runs
+before any Electron binary starts. It sets
+`kernel.apparmor_restrict_unprivileged_userns=1` (Ubuntu's default, whatever the runner
+image chose), checks that an unconfined `unshare -Ur true` now fails, and installs an
+AppArmor profile allowing `userns` for each binary it is given:
+`node_modules/electron/dist/electron` for the e2e tests, `dist/linux-unpacked/dainamo-browser`
+for the smoke test. That is the profile the deb installs for `/opt`, so Chromium uses the
+same namespace sandbox there as on a user's Ubuntu machine. `security.spec.ts` and the
+smoke test check it: every renderer must show `Seccomp: 2` and a PID namespace of its own
+in `/proc/<pid>/status`. Never "fix" a runner with `--no-sandbox`,
+`ELECTRON_DISABLE_SANDBOX` or by relaxing the sysctl.
+
+To reproduce a Linux CI failure on an Ubuntu 24.04 machine: run the script with the
+binaries' absolute paths (it needs sudo), then the same commands under
+`xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"`.
 
 ## Building and packaging
 
@@ -269,20 +343,26 @@ unsigned app. Linux packages are not signed.
 Untested: whether the entitlements are sufficient (for example for loading `sqlite-vec`
 under library validation in Phase 5) and the notarization round trip.
 
-### Windows (untested)
+### Windows
 
 Target: NSIS installer (x64), per-user, one-click. Packaged builds set the AppUserModelID
 to the app id (`app.setAppUserModelId` at startup), as Windows needs for notifications;
 unpackaged runs keep Electron's default so they never pose as the installed app. The Squirrel
 installer is not used, so `electron-winstaller`'s install script stays denied (D-008).
+CI builds the installer, installs it silently (`/S`, into
+`%LOCALAPPDATA%\Programs\dainamo-browser`) and smoke-tests the installed app; the
+installer's own UI, Start menu entries and uninstalling were never tried.
 
-### Linux (untested)
+### Linux
 
 Target: deb only (`dainamo-browser`, category Network), for the host architecture unless
 `-- --x64` or `-- --arm64` is passed. Debs built on macOS (arm64 and x64) were unpacked and
 inspected: its desktop entry runs
-`"/opt/Dainamo Browser/dainamo-browser" %U` and it contains the AppArmor profile below. It
-has never been installed or run.
+`"/opt/Dainamo Browser/dainamo-browser" %U` and it contains the AppArmor profile below. CI
+builds it on Ubuntu 24.04 (x64), installs it with apt and smoke-tests
+`/opt/Dainamo Browser/dainamo-browser` under the default user-namespace restriction: the
+post-install script's AppArmor profile is what lets it sandbox (D-092). It was never
+installed on a desktop (menus, MIME registration, a real session).
 
 **No AppImage (D-036).** electron-builder 26 writes `Exec=AppRun --no-sandbox %U` into an
 AppImage's desktop entry and generates an `AppRun` that adds `--no-sandbox` whenever user
@@ -303,7 +383,7 @@ Ubuntu 23.10+ restricts user namespaces through AppArmor
 ## Linux e2e in Docker (UNVERIFIED)
 
 Docker is not installed on the development machine, so `docker/e2e.Dockerfile` has never
-been built or run. It is a starting point: Debian bookworm with Node 24, npm 11, Electron's
+been built or run, and CI runs the suite on the Ubuntu runner itself instead (D-094). It is a starting point: Debian bookworm with Node 24, npm 11, Electron's
 libraries and Xvfb, running `npm run test:e2e` as the unprivileged `node` user under
 `xvfb-run`.
 

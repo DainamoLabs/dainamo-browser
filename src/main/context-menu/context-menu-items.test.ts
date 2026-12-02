@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SEARCH_ENGINES } from '@shared/search-engines'
+import { MAX_SELECTION_INPUT_LENGTH } from './menu-text'
 import {
   actsOnDocument,
   buildContextMenu,
@@ -258,14 +259,26 @@ describe('buildContextMenu: selections', () => {
     // Electron hands over the whole selection: 20 million characters when a page selects a
     // big body. Scanning it all took seconds on the main process.
     const huge = `start ${'\u200B word'.repeat(4_000_000)}`
-    const started = performance.now()
-    const menu = buildContextMenu(params({ selectionText: huge }), context())
-    const elapsed = performance.now() - started
-    expect(ids(menu)).toEqual(['copy', '-', 'search'])
-    expect(find(menu, 'search').label).toBe(
+    // Timed against the same selection cut to the length that is looked at, so the check
+    // does not depend on the machine's speed (a fixed 50 ms failed on a CI runner): scanning
+    // it all made the huge one take ~50 times as long (measured).
+    const fastest = (text: string) => {
+      let best = Infinity
+      let menu: ReturnType<typeof buildContextMenu> = []
+      for (let i = 0; i < 3; i += 1) {
+        const started = performance.now()
+        menu = buildContextMenu(params({ selectionText: text }), context())
+        best = Math.min(best, performance.now() - started)
+      }
+      return { menu, ms: best }
+    }
+    const atLimit = fastest(huge.slice(0, MAX_SELECTION_INPUT_LENGTH))
+    const whole = fastest(huge)
+    expect(ids(whole.menu)).toEqual(['copy', '-', 'search'])
+    expect(find(whole.menu, 'search').label).toBe(
       'Search DuckDuckGo for “start word word word word word…”',
     )
-    expect(elapsed).toBeLessThan(50)
+    expect(whole.ms).toBeLessThan(atLimit.ms * 5 + 10)
   })
 
   it.each(['javascript:alert(1)', 'file:///etc/passwd', 'dainamo://settings', 'two words.com'])(

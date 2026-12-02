@@ -14,7 +14,7 @@ test.beforeEach(async () => {
 })
 
 test.afterEach(async () => {
-  for (const launched of running.splice(0)) await launched.app.close().catch(() => undefined)
+  for (const launched of running.splice(0)) await launched.close().catch(() => undefined)
   await rm(profile, { recursive: true, force: true })
 })
 
@@ -73,11 +73,16 @@ test('the AI sidebar toggles, resizes the content view and remembers its width',
   await handle.press('ArrowRight')
   await expect(handle).toHaveAttribute('aria-valuenow', '424')
   await expect.poll(async () => (await viewLayout(app)).right).toBe(424)
-  // Never beyond the bounds.
+  // Never beyond the bounds: 560 px, or half the window in a narrower one (a CI display
+  // can be 1024 px wide).
+  const widest = Math.min(560, Math.floor((await ui.evaluate(() => window.innerWidth)) / 2))
+  expect(widest).toBeGreaterThan(440)
+  await expect(handle).toHaveAttribute('aria-valuemax', String(widest))
   for (let i = 0; i < 12; i += 1) await handle.press('ArrowLeft')
-  await expect(handle).toHaveAttribute('aria-valuenow', '560')
+  await expect(handle).toHaveAttribute('aria-valuenow', String(widest))
+  const kept = widest - 4 * 16
   for (let i = 0; i < 4; i += 1) await handle.press('ArrowRight')
-  await expect(handle).toHaveAttribute('aria-valuenow', '496')
+  await expect(handle).toHaveAttribute('aria-valuenow', String(kept))
 
   // Close from the sidebar, reopen with the shortcut from page content.
   await ui.getByTestId('ai-sidebar-close').click()
@@ -85,15 +90,18 @@ test('the AI sidebar toggles, resizes the content view and remembers its width',
   await expect.poll(async () => (await viewLayout(app)).right).toBe(0)
   await pressKey(app, await activeTabContentsId(app), '.', [PRIMARY, 'shift'])
   await expect(sidebar).toBeVisible()
-  await expect.poll(async () => (await viewLayout(app)).right).toBe(496)
+  await expect.poll(async () => (await viewLayout(app)).right).toBe(kept)
 
   // Open state and width survive a restart.
   running.splice(running.indexOf(launched), 1)
   await launched.close()
   const again = await launch()
   await expect(again.ui.getByTestId('ai-sidebar')).toBeVisible()
-  await expect(again.ui.getByTestId('ai-sidebar-resize')).toHaveAttribute('aria-valuenow', '496')
-  await expect.poll(async () => (await viewLayout(again.app)).right).toBe(496)
+  await expect(again.ui.getByTestId('ai-sidebar-resize')).toHaveAttribute(
+    'aria-valuenow',
+    String(kept),
+  )
+  await expect.poll(async () => (await viewLayout(again.app)).right).toBe(kept)
   // The shortcut closes it.
   await pressKey(again.app, await activeTabContentsId(again.app), '.', [PRIMARY, 'shift'])
   await expect(again.ui.getByTestId('ai-sidebar')).toHaveCount(0)

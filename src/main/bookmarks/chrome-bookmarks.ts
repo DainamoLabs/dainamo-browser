@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import type { Logger } from '../logging'
 
 // The JSON parser runs in the import sandbox and lives on its own, free of Node (D-087).
@@ -18,19 +18,21 @@ export function chromeUserDataDir(
   home: string,
   env: Readonly<Record<string, string | undefined>>,
 ): string | null {
+  // The target platform's path rules, not the host's (unit tests run on every OS).
+  const path = platform === 'win32' ? win32 : posix
   switch (platform) {
     case 'darwin':
-      return join(home, 'Library', 'Application Support', 'Google', 'Chrome')
+      return path.join(home, 'Library', 'Application Support', 'Google', 'Chrome')
     case 'win32': {
       const local = env.LOCALAPPDATA
       return local === undefined || local === ''
         ? null
-        : join(local, 'Google', 'Chrome', 'User Data')
+        : path.join(local, 'Google', 'Chrome', 'User Data')
     }
     case 'linux': {
       const config = env.XDG_CONFIG_HOME
-      return join(
-        config === undefined || config === '' ? join(home, '.config') : config,
+      return path.join(
+        config === undefined || config === '' ? path.join(home, '.config') : config,
         'google-chrome',
       )
     }

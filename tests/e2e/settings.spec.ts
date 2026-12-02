@@ -31,7 +31,7 @@ test.beforeEach(async () => {
 })
 
 test.afterEach(async () => {
-  for (const launched of running.splice(0)) await launched.app.close().catch(() => undefined)
+  for (const launched of running.splice(0)) await launched.close().catch(() => undefined)
   await fixtures.stop()
   await rm(profile, { recursive: true, force: true })
   await rm(files, { recursive: true, force: true })
@@ -573,7 +573,7 @@ test('appearance, AI and About: three themes, a placeholder, versions and the li
   await page.getByTestId('about-license').getByRole('button', { name: 'Close' }).click()
   await expect(page.getByTestId('about-license')).toBeHidden()
   await expect(page.getByTestId('about-project-url')).toHaveText(
-    'https://github.com/dainamolabs/dainamo-browser',
+    'https://github.com/DainamoLabs/dainamo-browser',
   )
 })
 

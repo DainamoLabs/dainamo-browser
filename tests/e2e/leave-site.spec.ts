@@ -3,9 +3,9 @@ import { expect, test, type ElectronApplication, type Page } from '@playwright/t
 import type { InternalBridge } from '../../src/shared/bridge/internal-bridge'
 import { FixtureServer } from './support/fixture-server'
 import { clickMenuItem, tabPage } from './support/pages'
-import { browserUi, createProfileDir, launchApp, type LaunchedApp } from './support/launch'
+import { browserUi, createProfileDir, killApp, launchApp, type LaunchedApp } from './support/launch'
 import { runInTabWithUrl, tabsState } from './support/tabs'
-import { browserUis, newBrowserUi } from './support/windows'
+import { browserUis, newBrowserUi, windowIdOf } from './support/windows'
 
 /**
  * "Leave site?" (D-081): a page whose `beforeunload` objects keeps the user only if the user
@@ -67,6 +67,22 @@ const dialogs = () =>
   app.evaluate(() => (globalThis as { __leaveDialogs?: ShownDialog[] }).__leaveDialogs ?? [])
 
 const windowCount = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+
+/**
+ * Closes the first window (the one `ui` belongs to) while another window keeps the app
+ * running: off macOS the app quits with its last window, and the dialogs and window count
+ * are read from the running app afterwards. Resolves once only the other window is left.
+ */
+const closeFirstWindow = async () => {
+  const firstId = await windowIdOf(app, ui)
+  const known = browserUis(app)
+  await clickMenuItem(app, 'new-window')
+  await newBrowserUi(app, known)
+  await app.evaluate(({ BrowserWindow }, id) => {
+    BrowserWindow.fromId(id)?.close()
+  }, firstId)
+  await expect.poll(windowCount).toBe(1)
+}
 
 const start = async () => {
   launched = await launchApp({ userDataDir: profile })
@@ -170,10 +186,7 @@ test('a page the user never acted on cannot keep them', async () => {
   await expect.poll(async () => (await tabsState(ui)).tabs.some((t) => t.id === second)).toBe(false)
   // Closing its window.
   await open(url)
-  await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0]?.close()
-  })
-  await expect.poll(windowCount).toBe(0)
+  await closeFirstWindow()
   expect(await dialogs()).toEqual([])
 })
 
@@ -263,10 +276,7 @@ test('closing a tab or its window asks a page the user acted on; Stay keeps it',
   await answer('stay')
   const again = await openUsedGuard('/guard2')
   await answer('leave')
-  await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0]?.close()
-  })
-  await expect.poll(windowCount).toBe(0)
+  await closeFirstWindow()
   expect((await dialogs()).length).toBeGreaterThanOrEqual(4)
   expect(again.id).toBeGreaterThan(0)
 })
@@ -625,9 +635,7 @@ test('a held quit has already saved the session when the process is killed', asy
   })
   await expect.poll(async () => (await dialogs()).length).toBe(1)
   // SIGTERM followed by the session manager's SIGKILL, or a crash: no more chances to save.
-  const exited = app.waitForEvent('close')
-  app.process().kill('SIGKILL')
-  await exited
+  await killApp(app)
   await start()
   await expect
     .poll(restoredUrls)

@@ -207,10 +207,12 @@ test('keys that are not browser shortcuts reach the page', async () => {
   await visit('/form')
   const field = await focusField()
   await pressKey(app, field, 'x')
-  await pressKey(app, field, 'F', [PRIMARY])
+  // Find goes to the page first on macOS only; Ctrl+F is a reserved shortcut on Windows and
+  // Linux (D-037), so it is not one of these keys there.
+  if (mac) await pressKey(app, field, 'F', [PRIMARY])
   await pressKey(app, field, 'S', [PRIMARY])
   await pressKey(app, field, 'Escape')
-  await expect.poll(seenByPage).toEqual(['x', 'f', 's', 'Escape'])
+  await expect.poll(seenByPage).toEqual(mac ? ['x', 'f', 's', 'Escape'] : ['x', 's', 'Escape'])
   expect(await runInActiveTab(app, `document.getElementById('field').value`)).toBe('x')
   expect((await activeTab()).count).toBe(1)
 })

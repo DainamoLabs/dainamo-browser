@@ -134,11 +134,18 @@ describe('decideRequest (D-095)', () => {
     expect(decideRequest(shaped, context())).toEqual({ block: false, skipped })
   })
 
-  it('never blocks in a tab showing a dainamo: page', () => {
+  it('never blocks what an internal page shown in the tab loads', () => {
     const contents = fakeContents('dainamo://settings/')
-    expect(decideRequest(request({ webContents: contents }), context())).toEqual({
-      block: false,
-      skipped: 'internal',
+    expect(
+      decideRequest(request({ initiatorOrigin: 'null', webContents: contents }), context()),
+    ).toEqual({ block: false, skipped: 'internal' })
+  })
+
+  it('blocks what a web page asks for while the tab still shows a dainamo: page', () => {
+    // The next page's subresources can arrive before main hears of its commit.
+    const contents = fakeContents('dainamo://newtab/')
+    expect(decideRequest(request({ webContents: contents }), context())).toMatchObject({
+      block: true,
     })
   })
 

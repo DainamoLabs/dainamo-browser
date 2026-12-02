@@ -74,10 +74,15 @@ describe('parseProfilesIni', () => {
       {
         section: 'Profile1',
         name: 'work',
-        path: '/ff/Profiles/def.default-release',
+        path: join('/ff', 'Profiles', 'def.default-release'),
         isDefault: true,
       },
-      { section: 'Profile0', name: 'default', path: '/ff/Profiles/abc.default', isDefault: false },
+      {
+        section: 'Profile0',
+        name: 'default',
+        path: join('/ff', 'Profiles', 'abc.default'),
+        isDefault: false,
+      },
     ])
   })
 })

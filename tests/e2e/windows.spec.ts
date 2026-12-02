@@ -110,7 +110,13 @@ test('a new window has its own tabs, and commands act on the window they come fr
 test('a menu command without a window acts on the most recently focused one', async () => {
   const { app, ui } = await launch()
   const second = await openWindow(app)
-  // The window opened last is the most recent one.
+  // The window opened last is the most recent one. The OS moves the focus to it
+  // asynchronously (later on a busy CI machine); until then the first window is still the
+  // focused one, which a command without a window rightly goes to.
+  const secondId = await windowIdOf(app, second)
+  await expect
+    .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.id))
+    .toBe(secondId)
   await clickMenuItem(app, 'new-tab')
   await expect(second.getByTestId('tab')).toHaveCount(2)
   await expect(ui.getByTestId('tab')).toHaveCount(1)
@@ -207,8 +213,9 @@ test('session restore brings back every regular window, never a private one', as
           .map((row) => `${String(row.window_ordinal)} ${String(row.entries)}`),
       )
     await expect.poll(() => saved().length).toBe(2)
-    expect(saved().join('\n')).toContain(fixtures.url('/a'))
-    expect(saved().join('\n')).toContain(fixtures.url('/b'))
+    // Each window's tabs are saved on their own schedule: wait for both pages.
+    await expect.poll(() => saved().join('\n')).toContain(fixtures.url('/a'))
+    await expect.poll(() => saved().join('\n')).toContain(fixtures.url('/b'))
     expect(saved().join('\n')).not.toContain(fixtures.url('/c'))
     await launched.close()
     running.splice(running.indexOf(launched), 1)

@@ -102,16 +102,34 @@ test.describe('browser UI renderer', () => {
   })
 
   test('runs in OS-sandboxed processes', async () => {
-    test.skip(
-      process.platform === 'linux',
-      'ProcessMetric.sandboxed is only reported on macOS/Windows',
-    )
     await browserUi(launched.app)
+    // Nothing turned the sandbox off for the whole app (Playwright would on Linux, D-091).
+    expect(
+      await launched.app.evaluate(({ app }) => [
+        app.commandLine.hasSwitch('no-sandbox'),
+        app.commandLine.hasSwitch('no-zygote-sandbox'),
+      ]),
+    ).toEqual([false, false])
     const renderers = await launched.app.evaluate(({ app }) =>
       app.getAppMetrics().filter((metric) => metric.type === 'Tab'),
     )
     expect(renderers.length).toBeGreaterThan(0)
-    for (const renderer of renderers) expect(renderer.sandboxed).toBe(true)
+    if (process.platform !== 'linux') {
+      for (const renderer of renderers) expect(renderer.sandboxed).toBe(true)
+      return
+    }
+    // ProcessMetric.sandboxed is only reported on macOS and Windows. On Linux the kernel
+    // tells: a sandboxed renderer is confined by seccomp-bpf (`Seccomp: 2`) and has a PID
+    // namespace of its own (`NSpid` lists its id in each namespace), which both layer-1
+    // sandboxes (user namespaces, or the SUID helper) set up. With --no-sandbox (which
+    // Playwright used to add) renderers kept seccomp-bpf but shared the browser's PID
+    // namespace: observed on CI, and how this check found it.
+    for (const renderer of renderers) {
+      const status = await readFile(`/proc/${renderer.pid}/status`, 'utf8')
+      const field = (name: string) => new RegExp(`^${name}:\\s*(.*)$`, 'm').exec(status)?.[1]
+      expect(field('Seccomp')?.trim()).toBe('2')
+      expect(field('NSpid')?.trim().split(/\s+/).length).toBeGreaterThan(1)
+    }
   })
 
   test('enforces the production CSP from the protocol response header', async () => {

@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import type { InternalBridge } from '../../src/shared/bridge/internal-bridge'
 import { FixtureServer } from './support/fixture-server'
-import { browserUi, createProfileDir, launchApp, type LaunchedApp } from './support/launch'
+import { browserUi, createProfileDir, killApp, launchApp, type LaunchedApp } from './support/launch'
 import { clickMenuItem, tabPage } from './support/pages'
 import { runInActiveTab, tabsState } from './support/tabs'
 
@@ -63,7 +63,7 @@ test.beforeEach(async () => {
 })
 
 test.afterEach(async () => {
-  for (const launched of running.splice(0)) await launched.app.close().catch(() => undefined)
+  for (const launched of running.splice(0)) await launched.close().catch(() => undefined)
   await fixtures.stop()
   await rm(profile, { recursive: true, force: true })
   await rm(folder, { recursive: true, force: true })
@@ -144,6 +144,9 @@ test('downloads are saved with safe, unique names, listed, and kept across a res
   await expect(ui.getByTestId('downloads-button')).toBeVisible()
 
   await download(ui, '/files/report')
+  // A second navigation sent before the first one turned into a download replaces it
+  // (seen on Windows CI): one download at a time.
+  await expect.poll(() => filesIn(folder)).toEqual(['_.._evil.sh', 'report.pdf'])
   await download(ui, '/files/report')
   await expect.poll(() => filesIn(folder)).toEqual(['_.._evil.sh', 'report (1).pdf', 'report.pdf'])
   expect(await readFile(join(folder, 'report (1).pdf'), 'utf8')).toBe(REPORT)
@@ -408,9 +411,8 @@ test('a download cut off by a crash leaves no file under its final name', async 
   await expect.poll(() => filesIn(folder)).toEqual(['slow.bin.dainamo-partial'])
   // Wait until the download is in the list (its row records the path).
   await session.ui.getByTestId('downloads-button').waitFor()
-  session.app.process().kill('SIGKILL')
   running.splice(running.indexOf(session.launched), 1)
-  await new Promise((resolve) => setTimeout(resolve, 500))
+  await killApp(session.app)
   expect(await filesIn(folder)).toEqual(['slow.bin.dainamo-partial'])
 
   const again = await launch()

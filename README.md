@@ -2,6 +2,8 @@
 
 **Your web. Your models. Your rules.**
 
+[![CI](https://github.com/DainamoLabs/dainamo-browser/actions/workflows/ci.yml/badge.svg)](https://github.com/DainamoLabs/dainamo-browser/actions/workflows/ci.yml)
+
 Dainamo Browser is an open-source, AI-first desktop web browser from Dainamo Labs. It is
 built around these principles:
 
@@ -16,8 +18,9 @@ built around these principles:
 > page, address-bar suggestions, printing and PDF viewing, multiple and private windows,
 > tab groups, browser import, local network protection and built-in ad and tracker
 > blocking (EasyList and EasyPrivacy, no extension needed). AI features arrive in
-> later phases (see the [roadmap](docs/roadmap.md)). Windows and Linux builds are configured
-> but untested, and builds are unsigned.
+> later phases (see the [roadmap](docs/roadmap.md)). Continuous integration builds and
+> tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
+> are unsigned.
 
 ## Documentation
 

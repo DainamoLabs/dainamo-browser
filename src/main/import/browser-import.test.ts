@@ -544,23 +544,42 @@ describe('import pacing on the main thread (D-070)', () => {
    * the arrival of each message from the process): how long main is busy at a time.
    */
   const timedPause = () => {
+    // Main's own CPU time per slice, reported next to the wall time: it tells a slice main
+    // spent working from one where the OS ran other processes (Node 23.9+; CI runs 24).
+    const threadCpu = (
+      process as { threadCpuUsage?: (previous?: NodeJS.CpuUsage) => NodeJS.CpuUsage }
+    ).threadCpuUsage
+    const cpuNow = () => threadCpu?.call(process)
     let last = performance.now()
+    let lastCpu = cpuNow()
     const slices: number[] = []
+    const cpu: number[] = []
     const sorted = () => [...slices].sort((a, b) => a - b)
     const at = (share: number) =>
       sorted()[Math.min(slices.length - 1, Math.floor(slices.length * share))] ?? 0
+    const longestIndex = () => slices.indexOf(at(1))
     return {
+      /** Starts the clock: the test's own setup before the import is not main's work. */
+      start: () => {
+        last = performance.now()
+        lastCpu = cpuNow()
+      },
       pause: async () => {
         slices.push(performance.now() - last)
+        const used = lastCpu === undefined ? undefined : threadCpu?.call(process, lastCpu)
+        cpu.push(used === undefined ? Number.NaN : (used.user + used.system) / 1000)
         await new Promise<void>((resolve) => {
           setImmediate(resolve)
         })
         last = performance.now()
+        lastCpu = cpuNow()
       },
       longest: () => at(1),
+      /** Main's longest time on the CPU in one slice (undefined without the counter). */
+      longestCpu: () => (threadCpu === undefined ? undefined : Math.max(0, ...cpu)),
       median: () => at(0.5),
       describe: () =>
-        `median ${at(0.5).toFixed(1)} ms, p95 ${at(0.95).toFixed(1)} ms, longest ${at(1).toFixed(1)} ms over ${String(slices.length)} slices`,
+        `median ${at(0.5).toFixed(1)} ms, p95 ${at(0.95).toFixed(1)} ms, longest ${at(1).toFixed(1)} ms (slice ${String(longestIndex() + 1)}, main thread on CPU ${(cpu[longestIndex()] ?? Number.NaN).toFixed(1)} ms) over ${String(slices.length)} slices`,
     }
   }
 
@@ -569,11 +588,17 @@ describe('import pacing on the main thread (D-070)', () => {
    * longest slice stays well under it (docs/phase-1-plan.md, D8). In the full suite other
    * test workers share the CPU and garbage collection lands in some slices, so the test
    * holds the typical slice to half the budget and fails outright on a slice that does a
-   * large part of the work at once.
+   * large part of the work at once: more than a quarter of the whole import, or more than
+   * 250 ms. Shared CI runners stall a process now and then (once a 258 ms slice on macOS,
+   * D-093), so on CI the 250 ms applies to main's own CPU time in each slice, which a stall
+   * does not add to; elsewhere to the wall time.
    */
-  const expectPaced = (timing: ReturnType<typeof timedPause>) => {
+  const expectPaced = (timing: ReturnType<typeof timedPause>, total: number) => {
     expect(timing.median()).toBeLessThan(25)
-    expect(timing.longest()).toBeLessThan(250)
+    expect(timing.longest()).toBeLessThan(total / 4)
+    const cpu = timing.longestCpu()
+    if (process.env.CI === 'true' && cpu !== undefined) expect(cpu).toBeLessThan(250)
+    else expect(timing.longest()).toBeLessThan(250)
   }
 
   it('saves 100,000 visits without holding main for more than 50 ms at a time', async () => {
@@ -601,12 +626,13 @@ describe('import pacing on the main thread (D-070)', () => {
       pause: timing.pause,
     })
     const started = performance.now()
+    timing.start()
     const result = await importer.start({ ...firefox, bookmarks: false }, 1, () => undefined)
     const total = performance.now() - started
     expect(result).toMatchObject({ history: { added: visits } })
     // Printed for docs/phase-1-plan.md (D8 verified results).
     process.stdout.write(`100k visits: ${timing.describe()}, total ${total.toFixed(0)} ms\n`)
-    expectPaced(timing)
+    expectPaced(timing, total)
   }, 60_000)
 
   it(`saves 99,000 bookmarks and folders in batches without holding main for more than 50 ms at a time`, async () => {
@@ -637,11 +663,12 @@ describe('import pacing on the main thread (D-070)', () => {
       pause: timing.pause,
     })
     const started = performance.now()
+    timing.start()
     const result = await importer.start({ ...firefox, history: false }, 1, () => undefined)
     const total = performance.now() - started
     expect(result).toMatchObject({ bookmarks: { added: 98_901, folders: 99 } })
     await expect(bookmarks.count()).resolves.toBe(99_001)
     process.stdout.write(`99k bookmarks: ${timing.describe()}, total ${total.toFixed(0)} ms\n`)
-    expectPaced(timing)
+    expectPaced(timing, total)
   }, 60_000)
 })

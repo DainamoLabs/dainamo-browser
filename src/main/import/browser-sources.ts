@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, posix, win32 } from 'node:path'
 import type { ImportBrowser } from '@shared/import'
 import {
   chromeUserDataDir,
@@ -35,12 +35,14 @@ export function browserLocations(
   env: Readonly<Record<string, string | undefined>>,
 ): BrowserLocations {
   const chrome = chromeUserDataDir(platform, home, env)
+  // The target platform's path rules, not the host's (unit tests run on every OS).
+  const path = platform === 'win32' ? win32 : posix
   switch (platform) {
     case 'darwin':
       return {
         chrome,
-        firefox: [{ dir: join(home, 'Library', 'Application Support', 'Firefox'), label: '' }],
-        safari: join(home, 'Library', 'Safari'),
+        firefox: [{ dir: path.join(home, 'Library', 'Application Support', 'Firefox'), label: '' }],
+        safari: path.join(home, 'Library', 'Safari'),
       }
     case 'win32': {
       const appData = env.APPDATA
@@ -49,7 +51,7 @@ export function browserLocations(
         firefox:
           appData === undefined || appData === ''
             ? []
-            : [{ dir: join(appData, 'Mozilla', 'Firefox'), label: '' }],
+            : [{ dir: path.join(appData, 'Mozilla', 'Firefox'), label: '' }],
         safari: null,
       }
     }
@@ -58,18 +60,21 @@ export function browserLocations(
       return {
         chrome,
         firefox: [
-          { dir: join(home, '.mozilla', 'firefox'), label: '' },
+          { dir: path.join(home, '.mozilla', 'firefox'), label: '' },
           {
-            dir: join(
-              config === undefined || config === '' ? join(home, '.config') : config,
+            dir: path.join(
+              config === undefined || config === '' ? path.join(home, '.config') : config,
               'mozilla',
               'firefox',
             ),
             label: '',
           },
-          { dir: join(home, 'snap', 'firefox', 'common', '.mozilla', 'firefox'), label: 'Snap' },
           {
-            dir: join(home, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox'),
+            dir: path.join(home, 'snap', 'firefox', 'common', '.mozilla', 'firefox'),
+            label: 'Snap',
+          },
+          {
+            dir: path.join(home, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox'),
             label: 'Flatpak',
           },
         ],
