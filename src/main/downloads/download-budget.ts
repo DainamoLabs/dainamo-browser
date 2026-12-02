@@ -77,6 +77,15 @@ export class DownloadBudget {
   }
 
   /**
+   * Whether the user asked the browser to download `url` and it has not started yet
+   * (nothing is used up). The ad blocker lets that request through (D-098).
+   */
+  isUserRequested(url: string): boolean {
+    const now = this.now()
+    return this.requested.some((grant) => grant.url === url && grant.expires > now)
+  }
+
+  /**
    * The tab shows its own document `url` in the built-in PDF viewer (D-047), or no longer
    * (null). The viewer's Download button saves that URL. Clicks in the viewer (an
    * out-of-process frame) never reach the tab's `input-event`, so they cannot refill the

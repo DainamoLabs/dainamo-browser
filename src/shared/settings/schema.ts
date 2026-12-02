@@ -78,6 +78,13 @@ export const SETTINGS = {
   'bookmarks.lastFolder': define(z.number().int().positive().nullable(), null),
   /** Discard background tabs when the system is low on memory (D7, D-066). */
   'performance.discardTabs': define(z.boolean(), true),
+  /** Block ads and trackers with the bundled filter lists (D15, D-095). */
+  'adblock.enabled': define(z.boolean(), true),
+  /**
+   * Download the filter lists from their authors once a day (D-096). Off by default: Dainamo
+   * sends nothing on its own until the user turns this on.
+   */
+  'adblock.updateLists': define(z.boolean(), false),
 } as const
 
 export type SettingKey = keyof typeof SETTINGS

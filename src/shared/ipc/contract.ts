@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ADBLOCK_TAB_STATUSES, MAX_ADBLOCK_EXCEPTIONS, MAX_ADBLOCK_SITE_LENGTH } from '../adblock'
 import {
   BOOKMARK_DRAG_TOKEN_PATTERN,
   BOOKMARK_LIST_PAGE,
@@ -215,6 +216,36 @@ export const mutedSiteSchema = z.object({
   origin: z.string(),
   /** ms since epoch. */
   mutedAt: z.number().int(),
+})
+
+/** A tab's ad and tracker blocking (D15): the toolbar shield and its panel. */
+export const adblockTabStateSchema = z.object({
+  tabId: tabIdSchema,
+  status: z.enum(ADBLOCK_TAB_STATUSES),
+  /** Requests blocked on the tab's current page (reset when it navigates). */
+  blocked: z.number().int().min(0),
+  /** The page's site (a host name), for "Allow ads on this site"; null for non-web pages. */
+  site: z.string().max(MAX_ADBLOCK_SITE_LENGTH).nullable(),
+})
+
+/** A site where the user allowed ads and trackers (D-097), as Settings lists it. */
+export const adblockExceptionSchema = z.object({
+  site: z.string(),
+  /** ms since epoch. */
+  addedAt: z.number().int(),
+})
+
+/** The filter lists in use and their updates (D-096), for Settings. */
+export const adblockListsStateSchema = z.object({
+  /** Where the lists in use came from; null when no engine could be loaded. */
+  source: z.enum(['bundled', 'downloaded', 'test']).nullable(),
+  lists: z.array(z.object({ id: z.string(), version: z.string() })).max(16),
+  /** When the lists in use were fetched (bundled: when the release's copies were), ms. */
+  listsFetchedAt: z.number().nullable(),
+  /** When an update check last started, ms; null if never. */
+  lastCheckAt: z.number().nullable(),
+  lastOutcome: z.enum(['updated', 'unchanged', 'failed']).nullable(),
+  checking: z.boolean(),
 })
 
 const inset = z.number().int().min(0).max(10_000)
@@ -499,6 +530,8 @@ export const PAGE_SETTABLE_SETTING_KEYS = [
   'appearance.theme',
   'bookmarksBar.visible',
   'performance.discardTabs',
+  'adblock.enabled',
+  'adblock.updateLists',
 ] as const satisfies readonly SettingKey[]
 
 /**
@@ -736,6 +769,40 @@ export const invokeContract = {
   'muted-sites:remove': {
     request: z.strictObject({ origin: z.string().min(1).max(MAX_PERMISSION_ORIGIN_LENGTH) }),
     response: noResponse,
+    access: { internal: ['settings'] },
+  },
+  /** The toolbar shield of a tab of this window (D15): its status and blocked count. */
+  'adblock:get-tab-state': {
+    request: tabRequest,
+    response: adblockTabStateSchema,
+    access: { chrome: true },
+  },
+  /**
+   * "Allow ads on this site" in the shield's panel: an exception for the tab's site (main
+   * reads it from the tab, never from the UI), kept in the profile (private windows: in
+   * memory). The tab reloads.
+   */
+  'adblock:set-site-allowed': {
+    request: z.strictObject({ tabId: tabIdSchema, allowed: z.boolean() }),
+    response: adblockTabStateSchema,
+    access: { chrome: true },
+  },
+  /** Sites with an exception, in the profile (not private windows'). */
+  'adblock:list-exceptions': {
+    request: noRequest,
+    response: z.array(adblockExceptionSchema).max(MAX_ADBLOCK_EXCEPTIONS),
+    access: { internal: ['settings'] },
+  },
+  /** Blocks ads on a site again. */
+  'adblock:remove-exception': {
+    request: z.strictObject({ site: z.string().min(1).max(MAX_ADBLOCK_SITE_LENGTH) }),
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
+  /** The filter lists in use and the last update check. */
+  'adblock:get-lists': {
+    request: noRequest,
+    response: adblockListsStateSchema,
     access: { internal: ['settings'] },
   },
   /** Forgets a decision, so the site is asked again next time. */
@@ -1525,6 +1592,11 @@ export const eventContract = {
     payload: downloadSummarySchema,
     access: { chrome: true },
   },
+  /** A tab's shield changed: its page, its blocked count, the setting or its site's exception. */
+  'adblock:tab-state-changed': {
+    payload: adblockTabStateSchema,
+    access: { chrome: true },
+  },
   /** The AI sidebar was opened, closed or resized (from any window, or a shortcut). */
   'sidebar:state-changed': {
     payload: aiSidebarStateSchema,
@@ -1581,6 +1653,9 @@ export type TabStripLayout = z.output<typeof tabStripLayoutSchema>
 export type TabDragSubject = z.output<typeof tabDragSubjectSchema>
 export type TabDropOutcome = InvokeResponse<'tabs:drag-drop'>
 export type MutedSite = z.output<typeof mutedSiteSchema>
+export type AdblockTabState = z.output<typeof adblockTabStateSchema>
+export type AdblockException = z.output<typeof adblockExceptionSchema>
+export type AdblockListsState = z.output<typeof adblockListsStateSchema>
 export type ContentInsets = z.output<typeof contentInsetsSchema>
 export type SearchEngineInfo = z.output<typeof searchEngineInfoSchema>
 export type TabLoadError = NonNullable<TabState['error']>

@@ -41,7 +41,9 @@ describe('the tabs’ sessions are configured in one place', () => {
         count(text, /setupBrowsingSession\(\s*session\.fromPartition\(partition\)/g) +
         count(text, /sessionOf: \(partition\) => session\.fromPartition\(partition\)/g) +
         // The import sandbox's own in-memory partition, never a tab's (D-087).
-        count(text, /session\.fromPartition\(IMPORT_SANDBOX_PARTITION\)/g)
+        count(text, /session\.fromPartition\(IMPORT_SANDBOX_PARTITION\)/g) +
+        // Filter list downloads' own in-memory partition, never a tab's (D-096).
+        count(text, /session\.fromPartition\(FILTER_LISTS_PARTITION\)/g)
       expect({ name, uses }).toEqual({ name, uses: allowed })
     }
   })
@@ -50,6 +52,11 @@ describe('the tabs’ sessions are configured in one place', () => {
     const view = files.find(({ name }) => name === 'import/sandbox-view.ts')
     // In memory (no `persist:` prefix), and not a private window's partition name.
     expect(view?.text).toMatch(/IMPORT_SANDBOX_PARTITION = 'dainamo-import-sandbox'\n/)
+  })
+
+  it('keeps the filter list downloads’ partition apart from the tabs’ (D-096)', () => {
+    const setup = files.find(({ name }) => name === 'adblock/setup.ts')
+    expect(setup?.text).toMatch(/FILTER_LISTS_PARTITION = 'dainamo-filter-lists'\n/)
   })
 
   it('installs session handlers only from the modules setupBrowsingSession uses', () => {

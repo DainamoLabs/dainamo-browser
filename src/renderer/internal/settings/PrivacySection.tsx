@@ -2,13 +2,18 @@ import { useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import { Button } from '../../ui/components/Button'
 import { bridge } from '../bridge'
+import { AdBlockingCard } from './AdBlockingCard'
 import { ClearBrowsingDataDialog } from './ClearBrowsingDataDialog'
 import { MutedSitesCard } from './MutedSitesCard'
 import { SettingsCard, SettingsSection, StatusLine } from './SettingsControls'
 import { SitePermissionsCard } from './SitePermissionsCard'
+import type { SettingsState } from './use-settings'
 
-/** Clearing browsing data, per-site permission decisions (D-032) and muted sites (D-067). */
-export function PrivacySection() {
+/**
+ * Clearing browsing data, ad and tracker blocking (D15), per-site permission decisions
+ * (D-032) and muted sites (D-067).
+ */
+export function PrivacySection({ state }: { readonly state: SettingsState }) {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [cleared, setCleared] = useState(false)
 
@@ -39,6 +44,7 @@ export function PrivacySection() {
           Browsing data cleared.
         </StatusLine>
       )}
+      <AdBlockingCard state={state} />
       <SitePermissionsCard />
       <MutedSitesCard />
       <ClearBrowsingDataDialog

@@ -1,6 +1,7 @@
 import type { DownloadItem, Event as ElectronEvent, Session, WebContents } from 'electron'
 import { PRIVATE_INTERNAL_HOSTS } from '@shared/internal-url'
 import type { Platform } from '@shared/platform'
+import type { SessionBlocker } from '../adblock/request-blocker'
 import type { DownloadManager } from '../downloads/download-manager'
 import type { Logger } from '../logging'
 import {
@@ -43,6 +44,8 @@ export interface BrowsingSessionDeps {
   readonly onNetworkChange?: (listener: () => void) => () => void
   /** Downloads started in the session's tabs. */
   readonly downloads: Pick<DownloadManager, 'handle'>
+  /** Ad and tracker blocking for the session's requests (D-095); off if absent. */
+  readonly adblock?: Pick<SessionBlocker, 'check' | 'responseStarted'>
   readonly log: Logger
 }
 
@@ -53,8 +56,9 @@ export interface BrowsingSessionDeps {
  * - the Chrome-compatible user agent;
  * - spell checking policy (D-038; also applied on `session-created`);
  * - internal pages (`pages` zone; a private session serves only newtab and downloads, D-050)
- *   and the request gate: web pages load no internal resources, and public sites reach the
- *   local network only with the user's permission (D-060; decisions kept like the others);
+ *   and the request gate: web pages load no internal resources, the filter lists' ads and
+ *   trackers are blocked (D-095; exceptions kept like the others), and public sites reach
+ *   the local network only with the user's permission (D-060);
  * - downloads through the download manager (save path, budget D-028, quarantine).
  *
  * App-wide protections cover every session without per-session setup: certificate errors
@@ -98,6 +102,7 @@ export function setupBrowsingSession(target: Session, deps: BrowsingSessionDeps)
         resolver,
         log: deps.permissions.log,
       }),
+      ...(deps.adblock !== undefined && { adblock: deps.adblock }),
       log: deps.log,
     }),
   )

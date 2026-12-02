@@ -6,6 +6,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { developmentCsp } from './src/shared/security/csp'
 import { inlineWasmPlugin, sqliteWasmAlias } from './scripts/vite/sqlite-wasm'
 import { bundledPackagesPlugin } from './scripts/vite/bundled-packages'
+import { filterEnginePlugin } from './scripts/vite/filter-engine'
 
 const root = import.meta.dirname
 
@@ -50,7 +51,8 @@ export default defineConfig({
         sqliteWasmAlias(root),
       ],
     },
-    plugins: [inlineWasmPlugin(), bundledPackagesPlugin()],
+    // The filter engine is built from the bundled lists into out/main/adblock (D-095).
+    plugins: [inlineWasmPlugin(), bundledPackagesPlugin(), filterEnginePlugin(root)],
     build: {
       // Bundle zod and any other library into the main bundle, so the packaged app ships
       // no node_modules (D-036). scripts/verify-build.ts checks the result.

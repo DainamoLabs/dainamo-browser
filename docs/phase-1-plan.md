@@ -1970,6 +1970,115 @@ logging have no test of their own (they need a real renderer that hangs or is cl
 mid-load); the packaged smoke run logs no warning or error.
 Real browser profiles were still not tried (fixtures only). Migration 014 was not needed.
 
+### D15 — Ad and tracker blocking
+
+- Engine (D-095): `@ghostery/adblocker` 2.20.3's pure-JS `FiltersEngine` (MPL-2.0; its
+  dependencies MPL-2.0 and MIT, all with license files, about 8.5 MB in `node_modules`,
+  bundled into main), not its Electron adapter. The build parses the bundled lists into
+  `out/main/adblock/engine.bin` (5.3 MB) after checking their sha256; main loads it, or the
+  profile's newer downloaded engine, at startup without parsing (deserializing blocks main
+  for about 76 ms, at startup and after each update).
+- Lists (D-096): EasyList and EasyPrivacy in `resources/filter-lists/` (CC BY-SA 3.0,
+  attributed in `THIRD_PARTY_NOTICES.md`, Settings and the README), refreshed in the
+  repository with `npm run lists:update`. Optional daily updates (off by default): one GET
+  per list to easylist.to through an in-memory partition without cookies, 8 MB and 60 s
+  bounds, header, title, version and rule-count checks, parsed in a utility process
+  (empty environment, killed when updates are turned off or the app quits), re-checked
+  rule by rule in main, stored with an atomic rename; any failure keeps the current
+  engine. Trust model: TLS to the canonical source, a JS parser in a utility process
+  without an OS sandbox, main deserializing and re-checking its answer (D-096).
+- Matching (D-095): in the tab sessions' single `onBeforeRequest`, before the local
+  network gate. Never blocked: top-level navigations, browser-started requests,
+  `dainamo:` pages and their requests, the PDF viewer, other sessions (browser UI, import
+  sandbox), and a context-menu download the user asked for (Save Image). A blocker error
+  blocks nothing; the local network gate still runs.
+- Element hiding (D-098): CSS only, through `insertCSS` (user origin); generic rules chosen
+  from class names and ids read by a read-only isolated-world script. No scriptlets and no
+  list-supplied CSS: `:style()` rules are dropped, selectors are validated (nothing that
+  can close or open a rule), and main writes every rule as `display: none !important`.
+  List regular expressions are bounded (length, count, no backreferences or nested
+  quantifiers). Checked at build time, in the parser and in main.
+- UI (D-097, D-099): a toolbar shield with the page's blocked count (following the
+  committed page)
+  and a bar with "Block on <site>" (a per-site exception, migration 011; in memory only in
+  private windows) and a link to Settings; Settings → Privacy → "Ads and trackers": master
+  switch, list update switch with the lists in use and the last check, exceptions with
+  remove. IPC: `adblock:get-tab-state`, `adblock:set-site-allowed` and the event
+  `adblock:tab-state-changed` for the browser UI; `adblock:list-exceptions`,
+  `adblock:remove-exception`, `adblock:get-lists` for `dainamo://settings`.
+- Checks: `verify-build.ts` parses the import list of the main bundle with TypeScript (a
+  text search matched `case "from":` in the engine's code), requires the parser chunk to
+  import nothing, and requires `engine.bin` to decode, hold the bundled versions and block
+  a known ad script and hold only rules that pass the checks above; the import scan also
+  catches member calls such as `module.require(…)`. The package check requires both in
+  `app.asar`.
+
+**Status: done (2026-12-01).** Verified results on macOS arm64:
+
+- `npm run check` passes: 2,253 unit tests in 180 files (2,070 in 166 before). New (180
+  tests in 14 files): site names; list header, title, version, size, binary and
+  rule-count checks; the engine file format (round trip, wrong magic, version, metadata
+  and a damaged engine); the engine store (bundled, newer download, an app update with
+  newer lists, fallback from a damaged file, no engine, test rules, atomic replace and a
+  failed write); the blocker's decisions (subresources, subframes, `$redirect`, exception
+  rules, first-party rules, never-block cases, off, allowed site, opaque initiators, a
+  user-requested download), its counters (throttled, following the committed page: blocks
+  between the next page's response and its commit count for it, and go back to the shown
+  page when it never commits; listeners removed), waiting for the first load, failing
+  open and element hiding (site, generic and DOM rules, no scriptlets, nothing when off or
+  allowed, a stale answer dropped, only `display: none` from an engine holding the
+  review's hostile `:style()` and selector rules); the rule checks (safe and unsafe
+  selectors and regular expressions, `buildEngine` dropping them, `engineIsSafe` catching
+  an unchecked engine, the store refusing one, at most 1,000 regexes); update scheduling
+  (off, but the last check read for Settings, startup delay, a day after the last check
+  across restarts, switch on and off, a running parse cancelled, one at a time, dispose)
+  and bounds (HTML, wrong list, HTTP errors, declared and actual size, non-UTF-8,
+  cancel, timeout, unchanged lists not parsed); the parser protocol (cancelled before and
+  while running); exceptions (stored, bounded, private overlay forgotten, a private tab
+  without one fails closed); the repository; the e2e overrides; the IPC handlers (valid,
+  invalid payloads, wrong surfaces); the request gate (blocked before the local network
+  gate, a throwing blocker still reaching it once, responses reported for the count); the
+  download budget's user grants read without being used; the build's import scan. Updated: migration 011 test, the session guard, the archive rules.
+- `npm run test:e2e` passes: 230 tests (223 before). New: `adblock.spec.ts` (7, with
+  rules from `DAINAMO_E2E_FILTER_RULES`): a tracker script and pixel blocked and counted
+  (2, never reaching the server), the site and a generic hiding rule applied, the count
+  reset by a navigation; a page on a listed host opens; "Allow ads on this site" reloads
+  with the tracker, is stored, still applies after a restart, and is removed in Settings;
+  the master switch turns blocking off (an internal page unaffected by a rule naming its
+  element, no shield on internal pages); with blocking on the local network gate still
+  prompts, and a listed host on this machine is blocked without a prompt; "Save Image" of
+  an image the lists block, and a click on an `<a download>` link to a listed host, both
+  download (neither is counted); a list update from a fixture
+  (`DAINAMO_E2E_FILTER_LIST_URLS`) downloads both lists once without sending the browsing
+  session's cookie or the one the first list response set, parses them in the utility process, switches engines, and the next start uses
+  the stored engine without downloading again. Updated: bridge key lists, the schema
+  version in `storage.spec.ts`, and `local-network.spec.ts`'s image fixture (renamed from
+  `/pixel.gif`, which EasyPrivacy's `/dot.gif?`-style rules block with the query string the
+  test adds).
+- `npm run dist:dir && npm run test:packaged` passes: 21 archived files (the engine and the
+  parser chunk included), and a new smoke run logs "filter engine loaded" with source
+  `bundled` from the packaged app while the e2e overrides are set (ignored).
+- Mutation checks (each restored and compared byte for byte): with the gate's block
+  decision ignored, 1 unit test and 4 of the 6 adblock e2e tests then present fail; with
+  `isSafeSelector` always true, 18 unit tests fail; with `isSafeRegexSource` always true,
+  13; with `:style()` rules kept, 1.
+- Measured: loading the bundled engine (5.3 MB, 79,511 + 56,918 rules) takes about 6 ms in
+  Node and 76 ms in the app (logged); matching takes about 2 µs per request (Node, 50,000
+  requests); the first cosmetic lookup about 0.9 ms; parsing both lists 150–260 ms (build
+  time, or the utility process); re-checking a downloaded engine's rules in main about
+  60 ms. The rule checks drop 223 of the bundled lists' 24,632 cosmetic rules (4 custom
+  styles, most others backslash-escaped selectors) and none of their 26 regular
+  expressions.
+
+Limitations: **Windows and Linux were never run.** Not tried on real sites (fixtures
+only); the bundled lists' real-world blocking is checked only by the build's probe. No
+scriptlets, procedural selectors, HTML or `$csp` filtering, redirect resources,
+anti-adblock circumvention or YouTube-specific handling; no element hiding in subframes.
+The private-window exception overlay, its fail-closed fallback, parse cancellation and
+the utility process timeout have unit tests only. The list parser's utility process has no
+OS sandbox (D-096).
+List updates use the partition's default User-Agent. Migration 011 only.
+
 ## Out of scope for Phase 1 (tracked)
 
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)

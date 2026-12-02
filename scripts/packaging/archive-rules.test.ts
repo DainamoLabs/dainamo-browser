@@ -7,6 +7,7 @@ const manifest = { main: './out/main/index.js' }
 const good = [
   ...REQUIRED_FILES.map((path) => file(path)),
   file('out/main/chunks/import-sandbox-0123abcd.js'),
+  file('out/main/chunks/filter-parser-4567ef89.js'),
   file('out/renderer/assets/chrome-abc.js'),
   file('node_modules/zod/package.json'),
   file('node_modules/zod/index.js'),
@@ -40,6 +41,16 @@ describe('checkArchive', () => {
     const without = good.filter((entry) => !entry.path.includes('chunks/import-sandbox'))
     expect(checkArchive(without, allowed, manifest)).toEqual([
       'app.asar lacks the import sandbox (out/main/chunks/import-sandbox-*.js)',
+    ])
+  })
+
+  it('requires the filter list parser and the bundled filter engine (D-095)', () => {
+    const without = good.filter(
+      (entry) => !entry.path.includes('chunks/filter-parser') && !entry.path.endsWith('engine.bin'),
+    )
+    expect(checkArchive(without, allowed, manifest)).toEqual([
+      'app.asar lacks out/main/adblock/engine.bin',
+      'app.asar lacks the filter list parser (out/main/chunks/filter-parser-*.js)',
     ])
   })
 

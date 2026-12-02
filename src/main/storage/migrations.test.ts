@@ -116,6 +116,10 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       "INSERT INTO session_windows (window_ordinal, x, y, width, height, state) VALUES (0, 10, 20, 900, 700, 'maximized')",
     ).run()
   },
+  10: (db) => {
+    db.prepare("INSERT INTO muted_sites VALUES ('https://a.example', 7)").run()
+    db.prepare("INSERT INTO session_tab_groups VALUES (0, 1, 'G', 'blue', 0)").run()
+  },
 }
 
 /**
@@ -303,6 +307,17 @@ describe('migrate', () => {
     ])
     expect(db.prepare('SELECT * FROM session_tab_groups').all()).toEqual([])
     expect(db.prepare('SELECT * FROM muted_sites').all()).toEqual([])
+  })
+
+  it('starts with no ad blocking exceptions, keeping muted sites (011)', () => {
+    const db = fresh()
+    migrate(db, MIGRATIONS.slice(0, 10), testLogger())
+    SEEDS[10]?.(db)
+    migrate(db, MIGRATIONS, testLogger())
+    expect(db.prepare('SELECT * FROM adblock_exceptions').all()).toEqual([])
+    expect(db.prepare('SELECT origin FROM muted_sites').all()).toEqual([
+      { origin: 'https://a.example' },
+    ])
   })
 
   it('keeps the bookmark tree well-formed (008 triggers)', () => {

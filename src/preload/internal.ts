@@ -176,6 +176,11 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
       list: () => invoke('muted-sites:list'),
       remove: (origin: string) => invoke('muted-sites:remove', { origin }),
     }),
+    adblock: Object.freeze({
+      listExceptions: () => invoke('adblock:list-exceptions'),
+      removeException: (site: string) => invoke('adblock:remove-exception', { site }),
+      getLists: () => invoke('adblock:get-lists'),
+    }),
     downloads: Object.freeze({
       list: () => invoke('downloads:list'),
       cancel: (id: number) => invoke('downloads:cancel', { id }),

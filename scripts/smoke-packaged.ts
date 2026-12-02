@@ -39,6 +39,14 @@ interface LogEntry {
   readonly level: string
   readonly scope: string
   readonly message: string
+  readonly context?: Readonly<Record<string, unknown>>
+}
+
+/** A log entry a run waits for; `context` values must match exactly. */
+interface ExpectedLog {
+  readonly scope: string
+  readonly message: string
+  readonly context?: Readonly<Record<string, string>>
 }
 
 interface Launch {
@@ -112,8 +120,15 @@ async function waitFor(what: string, launched: Launch, check: () => Promise<bool
   throw new Error(`timed out waiting for ${what}`)
 }
 
-const hasLog = (profile: string, scope: string, message: string) => async () =>
-  (await logEntries(profile)).some((entry) => entry.scope === scope && entry.message === message)
+const hasLog =
+  (profile: string, scope: string, message: string, context: ExpectedLog['context'] = {}) =>
+  async () =>
+    (await logEntries(profile)).some(
+      (entry) =>
+        entry.scope === scope &&
+        entry.message === message &&
+        Object.entries(context).every(([key, value]) => entry.context?.[key] === value),
+    )
 
 async function latestSchemaVersion(): Promise<number> {
   const files = await readdir(join(root, 'src', 'main', 'storage', 'migrations'))
@@ -139,7 +154,7 @@ async function run(
     env?: NodeJS.ProcessEnv
     afterStart?: (l: Launch) => string[]
     /** Log entries the app must write before it is quit. */
-    waitForLogs?: readonly { scope: string; message: string }[]
+    waitForLogs?: readonly ExpectedLog[]
   },
 ): Promise<string[]> {
   const profile = await mkdtemp(join(tmpdir(), 'dainamo-smoke-'))
@@ -154,8 +169,8 @@ async function run(
       launched,
       hasLog(profile, 'window', 'browser UI loaded'),
     )
-    for (const { scope, message } of options.waitForLogs ?? []) {
-      await waitFor(`"${message}"`, launched, hasLog(profile, scope, message))
+    for (const { scope, message, context } of options.waitForLogs ?? []) {
+      await waitFor(`"${message}"`, launched, hasLog(profile, scope, message, context))
     }
     const expected = await latestSchemaVersion()
     const version = schemaVersion(profile)
@@ -247,6 +262,22 @@ if (app === undefined || !existsSync(app.executable)) {
 console.log(`Smoke-testing ${app.executable}`)
 
 const failures = await run('starts, stays up and quits cleanly', app.executable, {})
+
+// The ad and tracker blocker's engine (D-095) is built from the bundled lists at build time
+// and loaded from the archive; the e2e tests' rule and list overrides (D-099) are ignored by
+// a packaged app.
+failures.push(
+  ...(await run('loads the bundled filter engine, ignoring test overrides', app.executable, {
+    env: {
+      DAINAMO_E2E_FILTER_RULES: '||example.com^',
+      DAINAMO_E2E_FILTER_LIST_URLS:
+        'easylist=http://127.0.0.1:9/easylist.txt,easyprivacy=http://127.0.0.1:9/easyprivacy.txt',
+    },
+    waitForLogs: [
+      { scope: 'adblock', message: 'filter engine loaded', context: { source: 'bundled' } },
+    ],
+  })),
+)
 
 // The import sandbox (D-071, D-087) is a hidden renderer running a separate bundle main
 // serves from the archive: it must load from the packaged app, parse a bookmark file and an

@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { createAdblockExceptions, type AdblockExceptions } from '../adblock/exceptions'
 import { createBookmarkService, type BookmarkService } from '../services/bookmarks'
 import { createHistoryService, type HistoryService } from '../services/history'
 import { createMutedSites, type MutedSites } from '../services/muted-sites'
@@ -9,6 +10,7 @@ import {
   type SitePermissionService,
 } from '../services/site-permissions'
 import type { Logger } from '../logging'
+import { createAdblockExceptionRepository } from './adblock-exception-repository'
 import { createBookmarkRepository } from './bookmark-repository'
 import { openDatabase } from './database'
 import { createDownloadRepository, type DownloadRepository } from './download-repository'
@@ -33,6 +35,8 @@ export interface ProfileStorage {
   readonly sitePermissions: SitePermissionService
   /** Sites muted from the tab menu (D-067). */
   readonly mutedSites: MutedSites
+  /** Sites where the user allowed ads and trackers (D-097). */
+  readonly adblockExceptions: AdblockExceptions
   /** Final paths of downloads a crash or forced quit cut off (their partial files remain). */
   readonly interruptedDownloads: readonly string[]
   close(): void
@@ -94,6 +98,10 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
         log,
       )
       const mutedSites = await createMutedSites(createMutedSiteRepository(db), log)
+      const adblockExceptions = await createAdblockExceptions(
+        createAdblockExceptionRepository(db),
+        log,
+      )
       return {
         settings,
         favicons,
@@ -104,6 +112,7 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
         downloads,
         sitePermissions,
         mutedSites,
+        adblockExceptions,
         interruptedDownloads: recovered.interrupted,
         close: () => {
           if (db.isOpen) db.close()

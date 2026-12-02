@@ -131,7 +131,7 @@ function SectionContent({
   // Sections that only send intents need no settings snapshot.
   switch (section) {
     case 'privacy':
-      return <PrivacySection />
+      return <PrivacySection state={state} />
     case 'ai':
       return <AiSection />
     case 'about':

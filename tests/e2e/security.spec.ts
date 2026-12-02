@@ -80,6 +80,7 @@ test.describe('browser UI renderer', () => {
       process: 'undefined',
       bridgeFrozen: true,
       bridgeKeys: [
+        'adblock',
         'app',
         'auth',
         'bookmarks',

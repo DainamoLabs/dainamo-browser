@@ -366,6 +366,68 @@ tabs alike.
   answer.
 - Windows and Linux were never run.
 
+### Ad and tracker blocking (D15)
+
+Filter lists decide which requests a tab may make and which elements are hidden. Lists are
+data from a third party (EasyList and EasyPrivacy, D-096) and are treated as untrusted:
+they can block and hide, never run code.
+
+- **What is matched where (D-095):** the tab sessions' single `onBeforeRequest`
+  (`src/main/security/request-gate.ts`) asks the blocker (`src/main/adblock/request-blocker.ts`)
+  after the `dainamo:` check and **before** the local network gate. A blocked request is
+  cancelled there; anything else goes on to the local network gate unchanged, which still
+  decides alone whether a public page may reach this machine. Blocking fails open (a
+  matcher error, or a blocker that throws, blocks nothing and the request goes on to that
+  gate); the local network gate still runs and fails closed as before.
+- **Never blocked:** top-level navigations (including download links), requests the
+  browser starts (no initiator: typed addresses, bookmarks, favicons), a context-menu
+  download the user asked for (type `other`, for a URL with an unexpired user grant in the
+  tab's download budget), `dainamo:` pages and
+  everything they load, the PDF viewer's requests, and every session other than the tab
+  sessions (browser UI, import sandbox, list downloads). Blocking is off for sites the
+  user allowed and when the master switch is off.
+- **Element hiding is CSS only (D-098):** `insertCSS` with the user origin, main frame
+  only. A read-only script in isolated world 1095 reads class names, ids and link targets
+  (bounded, validated in main) to choose generic rules; it writes nothing. **No scriptlets,
+  no list-supplied JavaScript, no procedural selectors, no HTML filtering, no `$csp`
+  rules, no redirect resources, no list-supplied CSS**: `:style()` rules are dropped and
+  main writes the CSS itself from selectors that cannot close a rule or open another
+  (`isSafeSelector`: no `{ } ; @ < /` outside quotes, no backslash, balanced brackets and
+  quotes), so the only declaration that reaches a page is `display: none !important`.
+  List regular expressions are bounded (at most 256 characters and 1,000 rules, no
+  backreferences or nested quantifiers) because they run on main for every request. So a
+  malicious or compromised list update cannot run code in pages, inject styles or stall
+  main; it can at most block or hide too much (the user can allow the site or turn
+  blocking off). These rules are applied at build time, in the parser process and again
+  by main on every downloaded engine (D-098).
+- **What list updates send (D-096):** nothing unless Settings → Privacy → "Update the
+  filter lists daily" is on (off by default). Then at most once a day: one GET per list to
+  `https://easylist.to/easylist/easylist.txt` and `…/easyprivacy.txt`, through an
+  in-memory partition used for nothing else, without cookies, credentials or cache,
+  redirects refused. No identifier, browsing data or exception is sent; the server sees
+  the IP address, a User-Agent and the two requests. Private windows make no requests of
+  their own. Downloads are bounded (8 MB, 60 s), must be UTF-8 text with the expected
+  header, title, version and 1,000–500,000 rules, are parsed in a utility process, and are
+  stored with an atomic rename only after the result deserializes and passes main's rule
+  checks. A failure keeps the current engine.
+- **Trust model for downloaded lists (D-096):** the source is trusted as far as TLS
+  authenticates easylist.to (lists are not signed). The parser is memory-safe JavaScript
+  in a utility process **without an OS sandbox** (D-087: a utility process keeps the
+  user's file access), forked with an empty environment and given nothing but the list
+  texts; import parsing, which reads arbitrary user files, is in a sandboxed renderer
+  instead. Main treats the parser's answer as untrusted: it deserializes it itself (the
+  engine's internal checksum is computed by the parser and proves nothing about its
+  content), re-checks every rule, and only then stores and uses it. Deserializing costs
+  main about 76 ms at startup and after each update (D-095).
+- **Exceptions (D-097):** the browser UI names one of its window's tabs; main reads the
+  site (host name) from the tab, so no renderer names a site. Settings removes exceptions
+  by a validated host name (`internal:settings` only). Private windows keep their
+  exceptions in memory only; without that in-memory list a private tab gets no exceptions
+  at all (fails closed), never the profile's.
+- **Test overrides (D-099):** `DAINAMO_E2E_FILTER_RULES` and `DAINAMO_E2E_FILTER_LIST_URLS`
+  (loopback http only) are read only by unpackaged builds; the packaged smoke test checks
+  that the packaged app ignores them.
+
 ### WebRTC (D6)
 
 Every webContents gets the WebRTC IP handling policy `default_public_interface_only`

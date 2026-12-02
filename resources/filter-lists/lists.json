@@ -1,0 +1,21 @@
+{
+  "fetchedAt": "2026-12-02T02:28:28.019Z",
+  "lists": [
+    {
+      "id": "easylist",
+      "file": "easylist.txt",
+      "url": "https://easylist.to/easylist/easylist.txt",
+      "version": "202612020219",
+      "rules": 79511,
+      "sha256": "7c0a18b8821fb169ed522ec7f129c2a5ddac84dc7e5238d2ef843c51fa0d58ed"
+    },
+    {
+      "id": "easyprivacy",
+      "file": "easyprivacy.txt",
+      "url": "https://easylist.to/easylist/easyprivacy.txt",
+      "version": "202612020212",
+      "rules": 56918,
+      "sha256": "c3c62bd2ec8772c9b95453989f731c44ab13d3580256ef9e436640a2b1cde7ce"
+    }
+  ]
+}

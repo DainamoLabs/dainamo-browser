@@ -29,12 +29,14 @@
     "dist:win": "npm run build && node scripts/dist.ts --win",
     "dist:linux": "npm run build && node scripts/dist.ts --linux",
     "test:packaged": "node scripts/verify-package.ts && node scripts/smoke-packaged.ts",
+    "lists:update": "node scripts/update-filter-lists.ts",
     "notices": "node scripts/third-party-notices.ts",
     "brand:icons": "electron scripts/brand/render-icons.mjs"
   },
   "devDependencies": {
     "@electron/fuses": "^2.1.3",
     "@eslint/js": "^10.0.1",
+    "@ghostery/adblocker": "2.20.3",
     "@playwright/test": "^1.65.1",
     "@sqlite.org/sqlite-wasm": "3.54.1-build1",
     "@tailwindcss/vite": "^4.3.5",

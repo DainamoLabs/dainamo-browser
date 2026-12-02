@@ -12,7 +12,10 @@ built around these principles:
 
 > **Status: pre-alpha.** Phase 1 (browser foundation) is complete on macOS: tabs,
 > navigation, history, bookmarks, a new-tab page, settings, session restore, downloads,
-> site permissions, keyboard shortcuts and a placeholder AI sidebar. AI features arrive in
+> site permissions, keyboard shortcuts and a placeholder AI sidebar. Since then: find in
+> page, address-bar suggestions, printing and PDF viewing, multiple and private windows,
+> tab groups, browser import, local network protection and built-in ad and tracker
+> blocking (EasyList and EasyPrivacy, no extension needed). AI features arrive in
 > later phases (see the [roadmap](docs/roadmap.md)). Windows and Linux builds are configured
 > but untested, and builds are unsigned.
 
@@ -41,3 +44,7 @@ signing and Linux/Docker notes, and [AGENTS.md](AGENTS.md#commands) for all comm
 ## License
 
 [MIT](LICENSE) © 2026 Dainamo Labs
+
+Third-party code and data bundled into the app are listed with their licenses in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), including the EasyList and EasyPrivacy
+filter lists by The EasyList authors (https://easylist.to/), used under CC BY-SA 3.0.

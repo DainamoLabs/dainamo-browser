@@ -17,12 +17,13 @@ import { selectActiveTab, useTabs } from '../state/tabs'
 import { useWindowState } from '../state/window-state'
 import { AddressBar } from './AddressBar'
 import { DownloadsButton } from './DownloadsButton'
+import { ShieldButton } from './ShieldButton'
 
 const ICON = { size: 16, strokeWidth: 1.75, 'aria-hidden': true } as const
 
 /**
- * Navigation row under the title bar: back, forward, reload/stop, the address bar, (once
- * there are downloads) the downloads button, the AI sidebar toggle and, on Windows and
+ * Navigation row under the title bar: back, forward, reload/stop, the address bar, the ad
+ * blocking shield (web pages), (once there are downloads) the downloads button, the AI sidebar toggle and, on Windows and
  * Linux, the application menu button.
  */
 export function Toolbar() {
@@ -58,6 +59,7 @@ export function Toolbar() {
       <div className="ml-1.5 flex min-w-0 flex-1">
         <AddressBar />
       </div>
+      <ShieldButton />
       <PrivateBadge />
       <DownloadsButton />
       <AiSidebarButton />

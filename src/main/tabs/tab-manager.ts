@@ -831,6 +831,11 @@ export class TabManager {
     this.schedulePublish()
   }
 
+  /** The webContents id of tab `id`; undefined if it has none (discarded, or not here). */
+  contentsIdOf(id: TabId): number | undefined {
+    return this.loadedTab(id)?.contentsId
+  }
+
   pageOf(id: TabId): TabPage | undefined {
     const state = this.tabs.get(id)?.snapshot()
     if (state === undefined) return undefined

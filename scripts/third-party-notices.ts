@@ -37,6 +37,34 @@ const EXTRA: Readonly<Record<string, { licenseFile?: string; notes: string }>> =
   },
 }
 
+/** What MPL-2.0 (section 3.2) asks of an executable form: where the source is. */
+const MPL_NOTE = [
+  'Bundled unmodified into the app; its Source Code Form is available from the source above',
+  '(MPL-2.0, section 3.2) and from the npm registry.',
+].join('\n')
+
+/**
+ * Data the app ships that is not an npm package: the filter lists the ad and tracker
+ * blocker is built from (D-096). Their versions are in resources/filter-lists/lists.json.
+ */
+const DATA_NOTICES = [
+  [
+    '## EasyList and EasyPrivacy (filter lists)',
+    '',
+    'Source: https://easylist.to/ (lists: https://easylist.to/easylist/easylist.txt and',
+    'https://easylist.to/easylist/easyprivacy.txt). By The EasyList authors',
+    '(https://easylist.to/).',
+    '',
+    'The lists are dual licensed under the GNU General Public License version 3 and the',
+    'Creative Commons Attribution-ShareAlike 3.0 Unported license; Dainamo Browser uses them',
+    'under **CC BY-SA 3.0** (https://creativecommons.org/licenses/by-sa/3.0/). Unmodified copies',
+    'are kept in `resources/filter-lists/` of the source repository. The app ships them parsed',
+    'into its filter engine (`out/main/adblock/engine.bin` in `app.asar`), an adaptation of the',
+    'lists that is licensed under the same CC BY-SA 3.0 license. When list updates are turned',
+    'on, the app downloads the current lists from the URLs above.',
+  ].join('\n'),
+]
+
 const LICENSE_FILES = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'license', 'LICENCE']
 
 interface PackageInfo {
@@ -99,9 +127,11 @@ export async function renderNotices(names: readonly string[]): Promise<string> {
       .replace(/\r\n/g, '\n')
       .replace(/[ \t]+$/gm, '')
       .trim()
-    const notes = [ALSO_BUNDLED[name], EXTRA[name]?.notes].filter(
-      (note): note is string => note !== undefined,
-    )
+    const notes = [
+      ALSO_BUNDLED[name],
+      EXTRA[name]?.notes,
+      info.license === 'MPL-2.0' ? MPL_NOTE : undefined,
+    ].filter((note): note is string => note !== undefined)
     sections.push(
       [
         `## ${name} ${info.version}`,
@@ -123,9 +153,10 @@ export async function renderNotices(names: readonly string[]): Promise<string> {
     'Dainamo Browser (MIT, see LICENSE) bundles the following third-party code into the app.',
     'Electron and Chromium ship their own licenses with the app (`LICENSE` and',
     '`LICENSES.chromium.html` next to it). Build tools that do not end up in the app are not',
-    'listed.',
+    'listed. Data the app ships (filter lists) follows the packages.',
     '',
     ...sections.flatMap((section) => [section, '']),
+    ...DATA_NOTICES.flatMap((section) => [section, '']),
   ].join('\n')
   const path = join(root, NOTICES_FILE)
   return format(text, { ...(await resolveConfig(path)), filepath: path })

@@ -1,5 +1,10 @@
 import type { Session } from 'electron'
 import { INTERNAL_SCHEME } from '@shared/internal-url'
+import type {
+  BlockableRequest,
+  BlockedCountResponse,
+  SessionBlocker,
+} from '../adblock/request-blocker'
 import type { Logger } from '../logging'
 import type { GateRequest, GateResponse, LocalNetworkGate } from '../permissions/local-network-gate'
 import {
@@ -12,17 +17,31 @@ const NETWORK_SCHEMES = ['http:', 'https:', 'ws:', 'wss:'] as const
 
 export interface RequestGateDeps {
   readonly localNetwork: LocalNetworkGate
+  /**
+   * Ad and tracker blocking (D-095): asked before the local network gate, so a blocked
+   * request costs no host name lookup and never prompts. Absent: nothing is blocked by lists.
+   */
+  readonly adblock?: Pick<SessionBlocker, 'check' | 'responseStarted'>
   readonly log: Logger
 }
 
-/** The request as both gates read it (structurally Electron's onBeforeRequest details). */
-export type GatedRequest = InternalRequestDetails & GateRequest
+/** The request as the gates read it (structurally Electron's onBeforeRequest details). */
+export type GatedRequest = InternalRequestDetails & GateRequest & BlockableRequest
+
+/** The response as the gates read it (structurally Electron's onHeadersReceived details). */
+export type GatedResponse = GateResponse & {
+  readonly statusCode?: number
+  readonly webContents?: BlockedCountResponse['webContents']
+}
 
 /**
  * Decides one request of a tabs' session: `dainamo://` requests by the internal request gate
- * (only internal pages load internal resources), http(s) and ws(s) by the local network
- * gate (D-060), anything else is let through. `respond(true)` cancels the request; the local
- * network gate may call it later, after the user answers a prompt. A gate that throws
+ * (only internal pages load internal resources); http(s) and ws(s) first by the ad and
+ * tracker blocker (D-095; a blocked request is cancelled there), then by the local network
+ * gate (D-060); anything else is let through. `respond(true)` cancels the request; the
+ * blocker may answer after the engine's first load, and the local network gate after the
+ * user answers a prompt. A blocker that throws blocks nothing: the request goes on to the
+ * local network gate (blocking ads is not a security boundary). Any other gate that throws
  * cancels the request.
  */
 export function gateRequest(
@@ -39,7 +58,31 @@ export function gateRequest(
       respond(false)
       return
     }
-    deps.localNetwork.check(request, respond)
+    const checkLocalNetwork = () => {
+      try {
+        deps.localNetwork.check(request, respond)
+      } catch (error) {
+        deps.log.error('request gate failed; request cancelled', { error })
+        respond(true)
+      }
+    }
+    if (deps.adblock === undefined) {
+      checkLocalNetwork()
+      return
+    }
+    let decided = false
+    const afterBlocker = (block: boolean) => {
+      if (decided) return
+      decided = true
+      if (block) respond(true)
+      else checkLocalNetwork()
+    }
+    try {
+      deps.adblock.check(request, afterBlocker)
+    } catch (error) {
+      deps.log.error('ad blocking failed; the request goes on unblocked', { error })
+      afterBlocker(false)
+    }
   } catch (error) {
     deps.log.error('request gate failed; request cancelled', { error })
     respond(true)
@@ -52,10 +95,23 @@ export function gateRequest(
  * it; a throwing gate cancels it.
  */
 export function gateResponse(
-  response: GateResponse,
+  response: GatedResponse,
   deps: RequestGateDeps,
   respond: (cancel: boolean) => void,
 ): void {
+  // The blocker only counts with it (D-099); it never decides the response.
+  try {
+    const { resourceType, statusCode, webContents } = response
+    if (statusCode !== undefined) {
+      deps.adblock?.responseStarted({
+        resourceType,
+        statusCode,
+        ...(webContents !== undefined && { webContents }),
+      })
+    }
+  } catch (error) {
+    deps.log.error('ad blocking could not follow a response', { error })
+  }
   try {
     deps.localNetwork.checkResponse(response, respond)
   } catch (error) {
@@ -83,7 +139,7 @@ export function installRequestGate(target: Session, deps: RequestGateDeps): () =
     let answered = false
     // `ip` is present at runtime although Electron 45's typings leave it out (observed).
     const { ip } = details as typeof details & { readonly ip?: unknown }
-    const response: GateResponse = {
+    const response: GatedResponse = {
       ...details,
       ...(typeof ip === 'string' && { ip }),
     }

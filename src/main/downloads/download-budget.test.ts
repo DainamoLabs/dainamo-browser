@@ -53,6 +53,20 @@ describe('DownloadBudget: downloads the user asked the browser for', () => {
     expect(budget.take('https://a.example/cat.png')).toBe(false)
   })
 
+  it('says which URLs the user asked for, without using them up', () => {
+    let now = 0
+    const budget = new DownloadBudget(() => now)
+    budget.userRequested('https://a.example/cat.png')
+    expect(budget.isUserRequested('https://a.example/cat.png')).toBe(true)
+    expect(budget.isUserRequested('https://a.example/cat.png')).toBe(true)
+    expect(budget.isUserRequested('https://a.example/dog.png')).toBe(false)
+    expect(budget.take('https://a.example/cat.png')).toBe(true)
+    expect(budget.isUserRequested('https://a.example/cat.png')).toBe(false)
+    budget.userRequested('https://a.example/cat.png')
+    now = 31_000
+    expect(budget.isUserRequested('https://a.example/cat.png')).toBe(false)
+  })
+
   it('does not let other URLs through', () => {
     const budget = new DownloadBudget()
     takeAll(budget)

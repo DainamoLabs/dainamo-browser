@@ -10,6 +10,7 @@ import {
   session,
   shell,
   systemPreferences,
+  utilityProcess,
   webContents,
   type Event as ElectronEvent,
 } from 'electron'
@@ -21,6 +22,9 @@ import { resolveSearchEngine } from '@shared/settings/schema'
 import { parsePlatform } from '@shared/platform'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
+import { FILTER_PARSER_PATH } from './adblock/parser-path'
+import { FILTER_LISTS_PARTITION, setupAdblock } from './adblock/setup'
+import { testFilterListUrls, testFilterRules } from './adblock/test-overrides'
 import { setupBookmarkFeatures } from './bookmarks/setup'
 import { importCheckRequested } from './import/self-check'
 import { setupBrowserImport } from './import/setup'
@@ -519,6 +523,65 @@ function start(): void {
       const downloads = makeDownloadManager(storage.downloads, downloadsLog)
       onShutdown('downloads', () => downloads.dispose())
 
+      // Ad and tracker blocking (D15): one engine for every tabs' session; the profile's
+      // exceptions, or the running private session's in memory (D-095 to D-099). e2e tests
+      // may replace the lists and their download URLs (unpackaged builds only, D-099).
+      const testRules = testFilterRules(process.env, app.isPackaged)
+      const testListUrls = testFilterListUrls(process.env, app.isPackaged)
+      const adblock = setupAdblock({
+        router,
+        settings: storage.settings,
+        exceptions: storage.adblockExceptions,
+        bundledEnginePath: buildPaths.adblockEngine,
+        profileDir: join(app.getPath('userData'), 'adblock'),
+        tabIn: (uiId, tabId) => {
+          const manager = tabManagers.get(uiId)
+          if (manager?.has(tabId) !== true) return undefined
+          return {
+            contentsId: manager.contentsIdOf(tabId),
+            url: manager.pageOf(tabId)?.url ?? '',
+            isPrivate: manager.isPrivate,
+            reload: () => {
+              manager.reload(tabId)
+            },
+          }
+        },
+        locate: (contentsId) => {
+          const tab = tabForContents(contentsId)
+          const uiId = windowUiOf(contentsId)
+          return tab === undefined || uiId === undefined ? undefined : { tabId: tab.id, uiId }
+        },
+        isUserDownload: (contentsId, url) =>
+          tabForContents(contentsId)?.downloadBudget.isUserRequested(url) ?? false,
+        allTabs: () =>
+          [...tabManagers].flatMap(([uiId, manager]) =>
+            manager.tabIds.map((tabId) => ({ uiId, tabId })),
+          ),
+        emit: (uiId, state) => {
+          const win = windowOfUi(uiId)
+          if (win === undefined) return
+          router.emit(win.webContents, { kind: 'chrome' }, 'adblock:tab-state-changed', state)
+        },
+        // List updates use their own in-memory session: no cookies or cache kept (D-096).
+        updateFetch: () => {
+          const target = session.fromPartition(FILTER_LISTS_PARTITION)
+          return (url, init) => target.fetch(url, init)
+        },
+        forkParser: () =>
+          utilityProcess.fork(FILTER_PARSER_PATH, [], {
+            serviceName: 'Dainamo Filter Lists',
+            stdio: 'ignore',
+            // Nothing of main's environment: the parser needs none (D-096).
+            env: {},
+          }),
+        ...(testRules !== undefined && { testRules }),
+        ...(testListUrls !== undefined && { testListUrls }),
+        log: createLogger('adblock'),
+      })
+      onShutdown('adblock', () => {
+        adblock.dispose()
+      })
+
       // The tabs' sessions (docs/architecture.md, "Sessions and storage partitioning"): the
       // regular one and each private one get the same protections from one function (D-049).
       const permissionsLog = createLogger('permissions')
@@ -549,13 +612,16 @@ function start(): void {
             log: permissionsLog,
           },
           downloads,
+          adblock: adblock.sessionBlocker('regular'),
           log: securityLog,
         }),
       )
       const privateBrowsing = createPrivateBrowsing({
         sessionOf: (partition) => session.fromPartition(partition),
-        setup: (partition, parts) =>
-          setupBrowsingSession(session.fromPartition(partition), {
+        setup: (partition, parts) => {
+          // Exceptions made in private windows stay in memory, for this session (D-097).
+          const blocker = adblock.sessionBlocker('private')
+          const removeSetup = setupBrowsingSession(session.fromPartition(partition), {
             ...sessionSetup,
             kind: 'private',
             permissions: {
@@ -564,8 +630,14 @@ function start(): void {
               log: privateLogger(permissionsLog),
             },
             downloads: parts.downloads,
+            adblock: blocker,
             log: privateLogger(securityLog),
-          }),
+          })
+          return () => {
+            removeSetup()
+            blocker.dispose()
+          }
+        },
         // Icons of a private session are kept by its own loader, never the profile's store.
         createFavicons: () =>
           createFaviconLoader({ log: privateLogger(createLogger('favicons')), store: null }),

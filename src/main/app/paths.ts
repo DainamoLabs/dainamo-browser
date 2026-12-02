@@ -14,6 +14,8 @@ export const buildPaths = {
     importSandbox: join(outDir, 'preload', 'import-sandbox.cjs'),
   },
   rendererDir: join(outDir, 'renderer'),
+  /** The filter engine built from the bundled lists at build time (D-095). */
+  adblockEngine: join(outDir, 'main', 'adblock', 'engine.bin'),
 } as const
 
 /**

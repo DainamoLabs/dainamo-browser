@@ -17,6 +17,8 @@ export const REQUIRED_FILES = [
   'out/preload/import-sandbox.cjs',
   'out/renderer/chrome/index.html',
   'out/renderer/internal/index.html',
+  // The filter engine built from the bundled lists (D-095).
+  'out/main/adblock/engine.bin',
 ]
 
 /** Files matched by pattern (hashed names): the import sandbox's script (D-087). */
@@ -24,6 +26,10 @@ export const REQUIRED_PATTERNS: readonly { readonly name: string; readonly patte
   {
     name: 'the import sandbox (out/main/chunks/import-sandbox-*.js)',
     pattern: /^out\/main\/chunks\/import-sandbox-[0-9a-f]+\.js$/,
+  },
+  {
+    name: 'the filter list parser (out/main/chunks/filter-parser-*.js)',
+    pattern: /^out\/main\/chunks\/filter-parser-[0-9a-f]+\.js$/,
   },
 ]
 

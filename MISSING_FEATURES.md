@@ -156,6 +156,22 @@ or smaller.
     `NSLocalNetworkUsageDescription`, D4) still appears once, independently of Dainamo's
     per-site prompt.
   - Never run on Windows or Linux.
+- **Ad and tracker blocking: leftovers (D15).** Shipped in D15 (D-095 to D-099):
+  EasyList and EasyPrivacy, network blocking, CSS element hiding, per-site exceptions and
+  optional daily list updates. Deliberately missing or not done:
+  - **No scriptlets** or other list-supplied JavaScript, no procedural (extended)
+    selectors, no HTML filtering, no `$csp` or `$removeparam` rules and no redirect
+    resources (a `$redirect` rule just blocks). Sites whose ads need scriptlets to remove
+    keep showing them, and some break where uBlock Origin would substitute a stub.
+  - **No anti-adblock circumvention**, and no YouTube-specific handling: video ads on
+    YouTube are not blocked.
+  - Element hiding applies to the main frame only, not to subframes; elements added after
+    the load are hidden only by rules already inserted.
+  - Only EasyList and EasyPrivacy: no regional lists, cookie-banner lists or user rules, and
+    no per-site element picker. Exceptions are per host name (`www.` is a separate site).
+  - List updates are off by default; the bundled lists age with each release.
+  - Never run on Windows or Linux, and not tried on real sites (fixtures and the build's
+    probe only).
 
 ## Bigger gaps
 
@@ -166,9 +182,6 @@ licences or API terms.
   users can only use a password manager's separate desktop app. A built-in manager must
   keep secrets in `safeStorage` only. Autofill must never fill cross-origin frames or
   without user action.
-- **Ad and tracker blocking.** None. This is feasible without extensions through the
-  browsing session's `webRequest` and filter lists, e.g. an Electron ad-blocker library.
-  That would be a new runtime dependency, so record the reason.
 - **Phishing and malware protection.** There is no Safe Browsing, so there are no warnings
   for deceptive or malicious sites or downloads. Downloads get the OS quarantine flag
   (macOS) and Mark-of-the-Web (Windows, untested), but no reputation check. Any provider
@@ -191,6 +204,6 @@ licences or API terms.
 
 ## Rough sizing (as of 2026-11-30)
 
-The "Missing features" list, plus ad blocking and automatic updates, is about four
+The "Missing features" list, plus automatic updates, is about four
 milestones the size of M5–M9. The other bigger gaps are larger, and some are blocked on
 outside parties.

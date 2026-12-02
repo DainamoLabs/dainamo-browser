@@ -9,6 +9,7 @@ import historySuggestions from './007_history_suggestions.sql?raw'
 import bookmarkFoldersPinnedTabs from './008_bookmark_folders_pinned_tabs.sql?raw'
 import sessionWindowPlacement from './009_session_window_placement.sql?raw'
 import tabGroupsMutedSites from './010_tab_groups_muted_sites.sql?raw'
+import adblockExceptions from './011_adblock_exceptions.sql?raw'
 
 /**
  * Every schema migration, in order. Append only: a released migration is never edited,
@@ -26,4 +27,5 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 8, name: 'bookmark_folders_pinned_tabs', sql: bookmarkFoldersPinnedTabs },
   { version: 9, name: 'session_window_placement', sql: sessionWindowPlacement },
   { version: 10, name: 'tab_groups_muted_sites', sql: tabGroupsMutedSites },
+  { version: 11, name: 'adblock_exceptions', sql: adblockExceptions },
 ]

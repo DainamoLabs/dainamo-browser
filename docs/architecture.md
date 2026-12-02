@@ -83,7 +83,8 @@ dainamo-browser/
 ├── docs/                       architecture, security, roadmap, plans, decisions
 ├── resources/
 │   ├── brand/                  logo source PNG + parametric SVGs (mark, mono, app icon)
-│   └── icons/                  generated app icons (PNG; electron-builder converts them)
+│   ├── icons/                  generated app icons (PNG; electron-builder converts them)
+│   └── filter-lists/           bundled EasyList and EasyPrivacy + lists.json (D-096)
 ├── src/
 │   ├── main/                   Electron main process
 │   │   ├── index.ts            bootstrap only — wires modules together
@@ -98,6 +99,7 @@ dainamo-browser/
 │   │   ├── suggestions/        address-bar suggestions: provider, session, overlay view
 │   │   ├── downloads/          download tracking
 │   │   ├── permissions/        permission request/check handlers, prompts
+│   │   ├── adblock/            ad and tracker blocking: engine, blocker, lists, updates
 │   │   ├── services/           history, bookmarks, settings, session, shortcuts, favicons
 │   │   ├── storage/            SQLite connection, migrations/, repositories
 │   │   └── logging/            structured logger with secret redaction
@@ -1130,6 +1132,47 @@ normal `will-download` pipeline.
   in-memory overlay of the profile's list per private session. Settings → Privacy lists and
   removes muted sites (`muted-sites:list`/`remove`).
 
+### Ad and tracker blocking (D15)
+
+`src/main/adblock/`, wired by `setupAdblock` (`setup.ts`) from `index.ts` before the
+browsing sessions are set up (D-095 to D-099):
+
+- **Engine** (`engine-file.ts`, `engine-store.ts`): `@ghostery/adblocker`'s `FiltersEngine`.
+  The build parses `resources/filter-lists/` into `out/main/adblock/engine.bin`
+  (`scripts/vite/filter-engine.ts`). The store reads it and `<userData>/adblock/engine.bin`
+  (the last list update), deserializes the one with newer lists and exposes `current()`,
+  `ready` and `replace(file)` (checked, then written with a rename).
+- **Blocker** (`request-blocker.ts`): `decideRequest` is the pure decision;
+  `createAdBlocker` gives each browsing session a `SessionBlocker` that the request gate
+  (`src/main/security/request-gate.ts`) calls before the local network gate. Requests
+  wait for the first engine load (top-level navigations never do). It tracks each tab
+  webContents it sees: the blocked count (blocks after a tab's top-level non-redirect
+  response count for the next page once `did-navigate` commits it, or go back to the
+  shown page on `did-stop-loading` without a commit; the gate's `onHeadersReceived` reports
+  responses through `SessionBlocker.responseStarted`; reported throttled to 150 ms), and
+  element hiding on `dom-ready`/`did-finish-load` (`insertCSS` of CSS main builds from
+  validated selectors, plus the isolated-world token collector for generic rules). A
+  blocker that throws blocks nothing; the local network gate still runs.
+- **Rule checks** (`engine-file.ts`): `buildEngine` keeps only plain hiding rules with
+  safe selectors and bounded regular expressions (D-098); `engineIsSafe` re-checks a
+  downloaded engine in main before `replace` stores it, and `hidingCss` checks each
+  selector again.
+- **Exceptions** (`exceptions.ts`, `storage/adblock-exception-repository.ts`, migration
+  011): host names, in memory and in the profile; a private session gets an in-memory
+  overlay created with its gate and disposed with it.
+- **Updates** (`list-updater.ts`, `list-download.ts`, `parser-protocol.ts`,
+  `parser/filter-parser.ts`): the `adblock.updateLists` setting schedules at most one check
+  a day; downloads go through the `dainamo-filter-lists` in-memory partition's
+  `session.fetch`; a `utilityProcess` (its own import-free bundle, empty environment)
+  parses, and is killed when updates are turned off or on dispose; the store switches
+  engines. State (`lastCheckAt`, `lastOutcome`) is in `<userData>/adblock/update-state.json`,
+  read at startup whatever the setting.
+- **UI:** the browser UI's `ShieldButton` (toolbar) and `ShieldPanel` (a bar above the
+  page, D-020) mirror main's per-tab state (`state/shield.ts`, `adblock:get-tab-state`,
+  `adblock:set-site-allowed`, event `adblock:tab-state-changed`). Settings → Privacy's
+  `AdBlockingCard` uses `adblock.enabled`, `adblock.updateLists` and
+  `adblock:list-exceptions`, `adblock:remove-exception`, `adblock:get-lists`.
+
 ### Window chrome
 
 Every platform uses `titleBarStyle: "hidden"` plus `titleBarOverlay`, which turns on the
@@ -1321,7 +1364,10 @@ becomes instructions. Sensitive actions need explicit user approval (see
   `node_modules` ship (D-036; `scripts/verify-build.ts` checks the main bundle imports only
   `electron` and Node built-ins, and that the import sandbox's bundle,
   `out/main/chunks/import-sandbox-<hash>.js`, is the only chunk and imports nothing and
-  uses no Node names; D-087). The
+  uses no Node names; D-087; the filter list parser's bundle,
+  `out/main/chunks/filter-parser-<hash>.js`, is the other allowed chunk under the same
+  rules, and `out/main/adblock/engine.bin` must decode, hold the bundled lists' versions
+  and block a known ad script; D-095). The
   main process, preloads and renderer files all load from inside the archive:
   `buildPaths` resolves from `import.meta.dirname`, and the `dainamo://` handler reads
   renderer files with `fs.readFile`, which Electron serves from asar. Migrations are

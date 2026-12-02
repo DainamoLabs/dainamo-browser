@@ -216,6 +216,13 @@ const bridge: ChromeBridge = Object.freeze({
         listener()
       }),
   }),
+  adblock: Object.freeze({
+    getTabState: (tabId: number) => invoke('adblock:get-tab-state', { tabId }),
+    setSiteAllowed: (tabId: number, allowed: boolean) =>
+      invoke('adblock:set-site-allowed', { tabId, allowed }),
+    onTabStateChanged: (listener: Parameters<ChromeBridge['adblock']['onTabStateChanged']>[0]) =>
+      subscribe('adblock:tab-state-changed', listener),
+  }),
   downloads: Object.freeze({
     getSummary: () => invoke('downloads:get-summary'),
     showPage: () => invoke('downloads:show-page'),

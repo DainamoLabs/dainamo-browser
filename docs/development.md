@@ -119,6 +119,13 @@ keep logic in pure functions next to them and test those.
   test a "public" site reaching the local network (D-060), pass
   `env: { DAINAMO_E2E_PUBLIC_ORIGINS: '<origin>' }` (exact http(s) origins, comma
   separated, at most 8; ignored by packaged builds), as `local-network.spec.ts` does.
+- Ad and tracker blocking (D15) is on in every e2e test with the bundled EasyList and
+  EasyPrivacy. A fixture whose path or class names a list rule matches will be blocked or
+  hidden there too. `adblock.spec.ts` builds the engine from its own rules with
+  `env: { DAINAMO_E2E_FILTER_RULES: '<rules, one per line>' }` (at most 16 KB) and points
+  list updates at a fixture with `DAINAMO_E2E_FILTER_LIST_URLS` set to
+  `easylist=http://127.0.0.1:<port>/…,easyprivacy=http://127.0.0.1:<port>/…` (D-099).
+  Both are ignored by packaged builds.
 - Tests never use the internet. `tests/e2e/support/fixture-server.ts` serves pages from
   `127.0.0.1` (and https with a self-signed certificate where needed), records requests
   and can delay responses.
@@ -143,7 +150,7 @@ EnableNodeCliInspectArguments fuse disables. After `npm run dist:dir` (or `dist`
   (not the integrity hash embedded in the exe). It unpacks every `.deb` with `ar` and `tar`
   and fails if a desktop entry or install script passes a sandbox-disabling switch, and it
   fails on any AppImage (D-036).
-- `scripts/smoke-packaged.ts` launches the host's packaged app four times with a
+- `scripts/smoke-packaged.ts` launches the host's packaged app five times with a
   throwaway profile and `--use-mock-keychain` (so a rebuilt, differently signed app never
   waits on a keychain prompt for its cookie key). First: it must log "browser UI loaded",
   migrate the database to the latest schema, stay up for 5 s, quit with exit code 0 on
@@ -153,13 +160,33 @@ EnableNodeCliInspectArguments fuse disables. After `npm run dist:dir` (or `dist`
   sandbox's page, script and WebAssembly SQLite load from `app.asar` and parse a bookmark
   file and a database with a write-ahead log) and "import sandbox isolation check passed"
   (fetch, XHR, WebSocket, images, module imports, beacons and `file://` reads from inside
-  the sandbox all fail and reach a local server zero times; D-087, D-089). Third: with
+  the sandbox all fail and reach a local server zero times; D-087, D-089). Then with the
+  e2e filter overrides set, which must log "filter engine loaded" with source `bundled`
+  (the engine loads from `app.asar` and the overrides are ignored; D-095, D-099). Then: with
   `ELECTRON_RUN_AS_NODE`,
-  `NODE_OPTIONS`, `--inspect` and a dev-server URL set, which the app must ignore. Fourth:
+  `NODE_OPTIONS`, `--inspect` and a dev-server URL set, which the app must ignore. Last:
   with `--no-sandbox`, which it must refuse (on macOS an error dialog appears briefly; the
   test kills the app once the refusal is logged). POSIX only; verified on macOS.
 
 Run both with `npm run test:packaged`.
+
+## Filter lists and third-party notices
+
+The ad and tracker blocker (D15) ships EasyList and EasyPrivacy in
+`resources/filter-lists/` with `lists.json` (versions, rule counts, sha256). The build
+checks them against `lists.json` and parses them into `out/main/adblock/engine.bin`;
+`scripts/verify-build.ts` checks that file. To refresh them (for a release, say):
+
+```bash
+npm run lists:update   # downloads both lists from easylist.to, checks them, rewrites lists.json
+npm run build          # rebuilds the engine
+```
+
+Commit the lists and `lists.json` together. The lists are CC BY-SA 3.0 (The EasyList
+authors); keep their attribution in `THIRD_PARTY_NOTICES.md`, which `npm run notices`
+regenerates from the bundled packages (after `npm run build`) and the filter-list section in
+`scripts/third-party-notices.ts`. The build check fails if the notices miss a bundled
+package. Run `npm run notices` after adding or updating any bundled dependency.
 
 ## Building and packaging
 

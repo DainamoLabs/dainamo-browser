@@ -3,9 +3,18 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
 import { join } from 'node:path'
+import { FiltersEngine, Request } from '@ghostery/adblocker'
 import ts from 'typescript'
+import { decodeEngineFile, engineIsSafe } from '../src/main/adblock/engine-file.ts'
+import { importsOf } from './bundle-imports.ts'
 import { bundledPackages, NOTICES_FILE, renderNotices } from './third-party-notices.ts'
 import { BUNDLED_PACKAGES_FILE } from './vite/bundled-packages.ts'
+import {
+  ENGINE_ASSET,
+  FILTER_LISTS_DIR,
+  LISTS_MANIFEST,
+  type BundledListsManifest,
+} from './vite/filter-engine.ts'
 
 const out = join(import.meta.dirname, '..', 'out')
 const failures: string[] = []
@@ -58,16 +67,7 @@ for (const page of ['chrome', 'internal', 'suggestions']) {
 
 // 4. The packaged app ships no node_modules (D-036): the main bundle may import only
 //    Electron and Node built-ins (electron-vite's `?modulePath` helper imports a bare
-//    `path`); libraries must be bundled into it.
-const importsOf = (code: string) => [
-  ...new Set(
-    [
-      ...code.matchAll(
-        /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm,
-      ),
-    ].map((m) => m[1] ?? ''),
-  ),
-]
+//    `path`); libraries must be bundled into it (`importsOf` reads the syntax tree).
 const mainCode = await readFile(join(out, 'main', 'index.js'), 'utf8')
 const external = importsOf(mainCode).filter(
   (id) => !id.startsWith('.') && id !== 'electron' && !isBuiltin(id),
@@ -102,9 +102,59 @@ if (sandboxRefs.length !== 1 || sandboxFile === undefined) {
     )
   }
 }
-const strayChunks = chunks.filter((file) => file !== sandboxFile)
+// 6. The filter list parser (D-095) runs in a utility process from its own bundle, which
+//    must import nothing: everything it needs is bundled into it.
+const parserRefs = [...mainCode.matchAll(/["']\.\/chunks\/(filter-parser-[0-9a-f]+\.js)["']/g)]
+const parserFile = parserRefs[0]?.[1]
+if (parserRefs.length !== 1 || parserFile === undefined) {
+  failures.push(
+    'main/index.js must refer to exactly one filter list parser (chunks/filter-parser-*.js)',
+  )
+} else if (!chunks.includes(parserFile)) {
+  failures.push(`main/chunks/${parserFile} is missing`)
+} else {
+  const parserCode = await readFile(join(out, 'main', 'chunks', parserFile), 'utf8')
+  const links = moduleLinksAndNodeNames(parserCode).filter(
+    (found) => found !== 'Buffer' && found !== '__dirname' && found !== '__filename',
+  )
+  if (links.length > 0) {
+    failures.push(`main/chunks/${parserFile} has ${links.join(', ')}; it must import nothing`)
+  }
+}
+const strayChunks = chunks.filter((file) => file !== sandboxFile && file !== parserFile)
 if (strayChunks.length > 0) {
   failures.push(`unexpected main chunks: ${strayChunks.join(', ')} (main must stay one bundle)`)
+}
+
+// 7. The bundled filter engine (D-095) is there, loads, and holds the repository's lists.
+{
+  const manifest = JSON.parse(
+    await readFile(join(out, '..', FILTER_LISTS_DIR, LISTS_MANIFEST), 'utf8'),
+  ) as BundledListsManifest
+  const file = await readFile(join(out, 'main', ENGINE_ASSET)).catch(() => null)
+  const decoded = file === null ? null : decodeEngineFile(file)
+  if (decoded === null) {
+    failures.push(`main/${ENGINE_ASSET} is missing or not an engine file of this library version`)
+  } else {
+    const engine = FiltersEngine.deserialize(decoded.engine)
+    const versions = (lists: readonly { id: string; version: string }[]) =>
+      lists.map(({ id, version }) => `${id} ${version}`).join(', ')
+    if (decoded.meta.source !== 'bundled') failures.push(`main/${ENGINE_ASSET} is not bundled`)
+    if (versions(decoded.meta.lists) !== versions(manifest.lists))
+      failures.push(
+        `main/${ENGINE_ASSET} holds ${versions(decoded.meta.lists)}, not the bundled lists`,
+      )
+    const probe = engine.match(
+      Request.fromRawDetails({
+        url: 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js',
+        sourceUrl: 'https://example.com/',
+        type: 'script',
+      }),
+    )
+    if (!probe.match) failures.push(`main/${ENGINE_ASSET} does not block a well-known ad script`)
+    // Only plain hiding rules with safe selectors and bounded regular expressions (D-098).
+    if (!engineIsSafe(engine)) failures.push(`main/${ENGINE_ASSET} holds unsafe rules`)
+  }
 }
 
 /**
@@ -143,7 +193,7 @@ function moduleLinksAndNodeNames(code: string): string[] {
   return [...found]
 }
 
-// 6. THIRD_PARTY_NOTICES.md names every package this build bundled, with its license, and
+// 8. THIRD_PARTY_NOTICES.md names every package this build bundled, with its license, and
 //    nothing else (D-088).
 {
   const expected = await renderNotices(await bundledPackages(out))

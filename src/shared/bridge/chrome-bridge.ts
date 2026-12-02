@@ -1,4 +1,5 @@
 import type {
+  AdblockTabState,
   AiSidebarState,
   AppInfo,
   AuthCredentials,
@@ -235,6 +236,17 @@ export interface ChromeBridge {
     onPointer(listener: (pointer: SuggestionPointer) => void): () => void
     /** Main closed the dropdown (focus left, resize, tab switch). Returns an unsubscribe. */
     onDismissed(listener: () => void): () => void
+  }
+  /**
+   * The toolbar's ad and tracker blocking shield (D15). Tabs are named by id; the site of an
+   * exception is the tab's own, read by main.
+   */
+  readonly adblock: {
+    getTabState(tabId: TabId): Promise<AdblockTabState>
+    /** "Allow ads on this site" (or block them again); the tab reloads. */
+    setSiteAllowed(tabId: TabId, allowed: boolean): Promise<AdblockTabState>
+    /** A tab's shield changed. Returns an unsubscribe function. */
+    onTabStateChanged(listener: (state: AdblockTabState) => void): () => void
   }
   /** The toolbar's downloads button. */
   readonly downloads: {

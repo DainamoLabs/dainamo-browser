@@ -82,7 +82,8 @@ test.beforeEach(async () => {
   device = await FixtureServer.start({
     '/data': { body: 'device data', type: 'text/plain', headers: CORS },
     '/more': { body: 'more data', type: 'text/plain', headers: CORS },
-    '/pixel.gif': { body: GIF, type: 'image/gif', headers: CORS },
+    // Not `/pixel.gif?…` or `/dot.gif?…`: EasyPrivacy (on in every test, D15) blocks those.
+    '/image.gif': { body: GIF, type: 'image/gif', headers: CORS },
     '/post': '<!doctype html><title>Posted</title>',
     '/admin': '<!doctype html><title>Router admin</title><p>admin</p>',
   })
@@ -162,10 +163,10 @@ test('a public site reaches the local network only after the user allows it', as
   await expect(prompt()).toContainText('wants to connect to devices on your local network')
   // Requests made while the prompt shows are refused at once, images and redirects included.
   expect(await runInActiveTab(app, `get(${JSON.stringify(device.url('/more'))})`)).toBe('failed')
-  expect(await runInActiveTab(app, `image(${JSON.stringify(device.url('/pixel.gif'))})`)).toBe(
+  expect(await runInActiveTab(app, `image(${JSON.stringify(device.url('/image.gif'))})`)).toBe(
     'failed',
   )
-  expect(reached('/data') + reached('/more') + reached('/pixel.gif')).toBe(0)
+  expect(reached('/data') + reached('/more') + reached('/image.gif')).toBe(0)
 
   await expect(allow()).toHaveAttribute('data-armed', 'true')
   await allow().click()
@@ -178,7 +179,7 @@ test('a public site reaches the local network only after the user allows it', as
   expect(await runInActiveTab(app, `get(${JSON.stringify(device.url('/more'))})`)).toBe(
     'ok more data',
   )
-  expect(await runInActiveTab(app, `image(${JSON.stringify(device.url('/pixel.gif'))})`)).toBe(
+  expect(await runInActiveTab(app, `image(${JSON.stringify(device.url('/image.gif'))})`)).toBe(
     'loaded',
   )
   expect(await runInActiveTab(app, `get(${JSON.stringify(site.url('/redirect'))})`)).toBe(
@@ -215,7 +216,7 @@ test('a public site reaches the local network only after the user allows it', as
   const before = reached('/data')
   expect(await runInActiveTab(app, `get(${JSON.stringify(device.url('/data'))})`)).toBe('failed')
   expect(await runInActiveTab(app, `get(${JSON.stringify(site.url('/redirect'))})`)).toBe('failed')
-  expect(await runInActiveTab(app, `image(${JSON.stringify(device.url('/pixel.gif'))})`)).toBe(
+  expect(await runInActiveTab(app, `image(${JSON.stringify(device.url('/image.gif'))})`)).toBe(
     'failed',
   )
   await expect(prompt()).toHaveCount(0)

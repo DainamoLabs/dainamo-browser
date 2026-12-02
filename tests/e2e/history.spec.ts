@@ -259,6 +259,7 @@ test('only the history and bookmarks pages can use their APIs; web pages get no 
   })
   expect(bridgeShape).toEqual({
     keys: [
+      'adblock',
       'app',
       'bookmarks',
       'downloads',

@@ -1,4 +1,6 @@
 import type {
+  AdblockException,
+  AdblockListsState,
   AppInfo,
   Bookmark,
   BookmarkExportOutcome,
@@ -181,6 +183,14 @@ export interface InternalBridge {
     list(): Promise<MutedSite[]>
     /** Unmutes a site: its tabs that it muted play sound again. */
     remove(origin: string): Promise<void>
+  }
+  /** dainamo://settings only: ad and tracker blocking's site exceptions and lists (D15). */
+  readonly adblock: {
+    listExceptions(): Promise<AdblockException[]>
+    /** Blocks ads and trackers on the site again. */
+    removeException(site: string): Promise<void>
+    /** The filter lists in use and the last update check. */
+    getLists(): Promise<AdblockListsState>
   }
   /** dainamo://downloads only. Downloads are named by id; a page never sends a path. */
   readonly downloads: {
