@@ -119,7 +119,41 @@ Replaces the M9 placeholder sidebar: model picker, streaming responses, cancella
 states, safe rendering of model output. Conversations live in memory only (persistence is
 Phase 3).
 
-**Status: planned.**
+**Status: done (2026-12-02).** Verified results:
+
+- A streaming chat in the AI sidebar, owned by main, one conversation per window, in memory
+  only (D-115). Send, stop (button and Esc), regenerate, new chat, and copy (through main).
+  Errors (no model, each provider error code, network, timeout) have friendly copy and link
+  to Settings → AI where that helps.
+- Bounds, timeouts, a stream cap and coalesced deltas with offsets (D-116). The model's
+  Markdown goes through our own parser: no HTML, no images, and http(s) links only, opened
+  on a click through main (D-117). A model picker with local and remote badges and a "Sent
+  to …" destination label; the shortcut focuses the input from a page; a throttled polite
+  live region (D-118). The placeholder's WIP badge is gone.
+- Unit tests: 77 new tests (session state machine, coalescer, catalog, IPC handlers
+  including another window's conversation, the fake-model switch, Markdown hostile and
+  fuzzed input, the cumulative cost of re-parsing streamed hostile answers, rendering,
+  deltas); `npm run check` passes with 2712 tests (with P2-1's). e2e: `chat.spec.ts` (8 tests, with
+  fake providers, D-119) covers streaming, Stop and Esc, no model, providers without a
+  default model, unauthorized, network and rate-limited errors, the picker, hostile
+  Markdown (no request in the fixture server's log, no navigation, a link that opens a
+  tab only on click), a private window, and two windows with independent chats;
+  `sidebar.spec.ts` and `security.spec.ts` were updated. `chat-providers.spec.ts` runs the
+  whole path with P2-1: the sidebar's settings link lands on Settings → AI, an OpenAI
+  provider is added there with a key (fixture server, D-114) and made the default, and a
+  message from the sidebar streams its answer back, sent with the key; the picker lists
+  through P2-1's listing without a second request. The full e2e suite (252 passed) passed apart
+  from `windows.spec.ts` › "a menu command without a window…", which fails the same way on
+  `main` on this machine (the OS did not give the window focus). Mutation checks: making an
+  image an `<img>`, or dropping the link-scheme check, fails unit and e2e tests; restoring
+  the quadratic trailing-parenthesis count, dropping the destination scan bounds or the
+  bare-URL run cache makes the streaming perf test take 37 s, 17 s and 28 s against its
+  budget of about 1.1 s (6 times ordinary Markdown, measured in the same run). The packaged
+  smoke test checks that a packaged app ignores the fake models.
+
+Limitations: conversations are lost when a window closes (persistence is Phase 3). No
+page content is sent (P2-3). Before the picker is first opened, the default model is named by
+its id. Only macOS was tested locally; Windows and Linux rely on CI.
 
 ### P2-3 — Page awareness and selected-text actions
 

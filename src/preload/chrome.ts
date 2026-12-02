@@ -200,6 +200,27 @@ const bridge: ChromeBridge = Object.freeze({
     onStateChanged: (listener: Parameters<ChromeBridge['sidebar']['onStateChanged']>[0]) =>
       subscribe('sidebar:state-changed', listener),
   }),
+  chat: Object.freeze({
+    getState: () => invoke('chat:get-state'),
+    send: (conversationId: string, text: string) => invoke('chat:send', { conversationId, text }),
+    stop: (conversationId: string) => invoke('chat:stop', { conversationId }),
+    regenerate: (conversationId: string) => invoke('chat:regenerate', { conversationId }),
+    newChat: () => invoke('chat:new'),
+    listModels: () => invoke('chat:list-models'),
+    selectModel: (conversationId: string, providerId: string, modelId: string) =>
+      invoke('chat:select-model', { conversationId, providerId, modelId }),
+    openLink: (url: string) => invoke('chat:open-link', { url }),
+    openSettings: () => invoke('chat:open-settings'),
+    copyText: (text: string) => invoke('chat:copy-text', { text }),
+    onStateChanged: (listener: Parameters<ChromeBridge['chat']['onStateChanged']>[0]) =>
+      subscribe('chat:state-changed', listener),
+    onDelta: (listener: Parameters<ChromeBridge['chat']['onDelta']>[0]) =>
+      subscribe('chat:delta', listener),
+    onFocusInput: (listener: () => void) =>
+      subscribe('chat:focus-input', () => {
+        listener()
+      }),
+  }),
   layout: Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>
       invoke('layout:set-content-insets', { ...insets }),

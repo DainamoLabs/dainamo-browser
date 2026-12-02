@@ -11,6 +11,7 @@ import type { TabState } from '@shared/ipc/contract'
 import { IconButton } from '../../ui/components/IconButton'
 import { cx } from '../../ui/cx'
 import { bridge } from '../bridge'
+import { requestInputFocus } from '../state/chat'
 import { setSidebarOpen, useSidebar } from '../state/sidebar'
 import { goBack, goForward, reloadTab, stopTab } from '../state/tab-actions'
 import { selectActiveTab, useTabs } from '../state/tabs'
@@ -131,6 +132,8 @@ function AiSidebarButton() {
       className={cx('ml-0.5', open && 'bg-surface-3 text-accent hover:text-accent')}
       onClick={() => {
         setSidebarOpen(!open)
+        // Opening it is about to chat: the input takes the focus.
+        if (!open) requestInputFocus()
       }}
     >
       <Sparkles {...ICON} />

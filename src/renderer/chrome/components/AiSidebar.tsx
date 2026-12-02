@@ -4,14 +4,13 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
   type PointerEvent,
-  type ReactNode,
 } from 'react'
-import { Cpu, HardDrive, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { SquarePen, Sparkles, X } from 'lucide-react'
 import { AI_SIDEBAR_WIDTH } from '@shared/settings/schema'
-import { DainamoMark } from '../../ui/brand/DainamoMark'
 import { IconButton } from '../../ui/components/IconButton'
-import { WipBadge } from '../../ui/components/WipBadge'
 import { cx } from '../../ui/cx'
+import { newChat, useChat } from '../state/chat'
+import { ChatPanel } from './chat/ChatPanel'
 import {
   clampSidebarWidth,
   draggedSidebarWidth,
@@ -31,7 +30,7 @@ const viewportWidth = () => window.innerWidth
 /**
  * The AI sidebar (D-033): a panel to the right of the web content, part of the browser UI.
  * The content area beside it shrinks, so main lays the page out around it (content insets).
- * Phase 1 shows what is coming, clearly marked WIP: there is no chat and nothing is sent.
+ * It holds the window's chat (P2-2), which main keeps while the sidebar is closed.
  */
 export function AiSidebar() {
   const open = useSidebar((state) => state.open)
@@ -43,6 +42,7 @@ export function AiSidebar() {
     readonly startWidth: number
   } | null>(null)
   const viewport = useSyncExternalStore(subscribeToResize, viewportWidth)
+  const hasMessages = useChat((state) => (state.snapshot?.messages.length ?? 0) > 0)
   if (!open) return null
   // At most half the window; the saved width comes back when the window is wide again.
   const width = Math.min(dragWidth ?? savedWidth, maxSidebarWidth(viewport))
@@ -109,8 +109,15 @@ export function AiSidebar() {
       <header className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-1.5 pl-3.5">
         <Sparkles size={15} strokeWidth={1.75} aria-hidden="true" className="text-accent" />
         <h2 className="text-[13px] font-semibold text-text">Dainamo AI</h2>
-        <WipBadge data-testid="ai-sidebar-wip" />
         <div className="flex-1" />
+        <IconButton
+          data-testid="chat-new"
+          label="New chat"
+          disabled={!hasMessages}
+          onClick={newChat}
+        >
+          <SquarePen size={15} strokeWidth={1.75} aria-hidden="true" />
+        </IconButton>
         <IconButton
           data-testid="ai-sidebar-close"
           label="Close the AI sidebar"
@@ -121,63 +128,7 @@ export function AiSidebar() {
           <X size={16} strokeWidth={1.75} aria-hidden="true" />
         </IconButton>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6">
-        <DainamoMark size={36} className="opacity-90" />
-        <h3 className="mt-4 text-[15px] font-semibold tracking-tight text-text">
-          Your web. Your models. Your rules.
-        </h3>
-        <p className="mt-2 text-[13px] leading-relaxed text-text-muted">
-          This is where Dainamo&apos;s assistant will live: ask about the page you are on, research
-          across your tabs and hand off tasks, with you in charge of every step.
-        </p>
-        <ul className="mt-5 flex flex-col gap-3.5">
-          <Point icon={<Cpu size={15} strokeWidth={1.75} aria-hidden="true" />} title="Any model">
-            Local models (Ollama, LM Studio, llama.cpp) or a provider you choose. No account
-            required.
-          </Point>
-          <Point
-            icon={<HardDrive size={15} strokeWidth={1.75} aria-hidden="true" />}
-            title="Local-first"
-          >
-            Nothing leaves your device unless you pick a cloud model.
-          </Point>
-          <Point
-            icon={<ShieldCheck size={15} strokeWidth={1.75} aria-hidden="true" />}
-            title="You approve"
-          >
-            Actions with real effects, like purchases or sending messages, wait for your approval.
-          </Point>
-        </ul>
-        <p
-          data-testid="ai-sidebar-status"
-          className="mt-auto rounded-lg border border-border bg-surface-2/60 px-3.5 py-3 text-[12px] leading-relaxed text-text-muted"
-        >
-          AI is not available yet. It arrives in a later version; nothing you do here is sent
-          anywhere.
-        </p>
-      </div>
+      <ChatPanel />
     </aside>
-  )
-}
-
-function Point({
-  icon,
-  title,
-  children,
-}: {
-  readonly icon: ReactNode
-  readonly title: string
-  readonly children: ReactNode
-}) {
-  return (
-    <li className="flex gap-3">
-      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface-2 text-text-muted">
-        {icon}
-      </span>
-      <span className="flex min-w-0 flex-col">
-        <span className="text-[13px] font-medium text-text">{title}</span>
-        <span className="text-[12px] leading-relaxed text-text-muted">{children}</span>
-      </span>
-    </li>
   )
 }

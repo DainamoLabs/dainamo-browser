@@ -1,0 +1,169 @@
+import { AlertCircle, Check, Copy, RotateCcw } from 'lucide-react'
+import type { ChatMessageState } from '@shared/ipc/contract'
+import { Button } from '../../../ui/components/Button'
+import { IconButton } from '../../../ui/components/IconButton'
+import { cx } from '../../../ui/cx'
+import { useFlash } from '../../../ui/hooks/use-flash'
+import { Markdown } from '../../../ui/markdown/Markdown'
+import {
+  copyChatText,
+  openChatLink,
+  openModelSettings,
+  regenerateAnswer,
+  setLinkPreview,
+} from '../../state/chat'
+import { failureCopy } from './chat-copy'
+
+/**
+ * One message. The user's text is shown as typed (plain text); an answer is model output,
+ * rendered as limited Markdown (D-117).
+ */
+export function ChatMessage({
+  message,
+  isLast,
+  canRegenerate,
+}: {
+  readonly message: ChatMessageState
+  readonly isLast: boolean
+  readonly canRegenerate: boolean
+}) {
+  if (message.role === 'user') {
+    return (
+      <div data-testid="chat-message" data-role="user" className="group flex flex-col items-end">
+        <div className="max-w-[92%] rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
+          {message.text}
+        </div>
+        <div className="mt-0.5 flex h-6 opacity-0 transition-opacity duration-100 group-focus-within:opacity-100 group-hover:opacity-100">
+          <CopyButton text={message.text} label="Copy message" />
+        </div>
+      </div>
+    )
+  }
+
+  const streaming = message.status === 'streaming'
+  return (
+    <div
+      data-testid="chat-message"
+      data-role="assistant"
+      data-status={message.status}
+      className="group flex flex-col"
+      aria-busy={streaming}
+    >
+      {message.model !== null && (
+        <span className="mb-1 truncate text-[11px] text-text-subtle">
+          {message.model.modelName}
+          {message.model.location === 'remote' ? ` · ${message.model.providerName}` : ''}
+        </span>
+      )}
+      {message.text !== '' && (
+        <Markdown
+          source={message.text}
+          streaming={message.status === 'streaming'}
+          onOpenLink={openChatLink}
+          onCopy={copyChatText}
+          onLinkPreview={setLinkPreview}
+          className="text-[13px] leading-relaxed text-text"
+        />
+      )}
+      {streaming && message.text === '' && (
+        <span data-testid="chat-thinking" className="text-[13px] text-text-subtle">
+          Thinking…
+        </span>
+      )}
+      {message.status === 'stopped' && (
+        <span data-testid="chat-stopped" className="mt-1.5 text-[12px] text-text-subtle">
+          Stopped
+        </span>
+      )}
+      {message.truncated && (
+        <span className="mt-1.5 text-[12px] text-text-subtle">
+          The answer was cut off at its length limit.
+        </span>
+      )}
+      {message.error !== null && (
+        <div
+          data-testid="chat-error"
+          data-code={message.error.code}
+          role="alert"
+          className="mt-2 flex gap-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2.5"
+        >
+          <AlertCircle
+            size={15}
+            strokeWidth={1.75}
+            aria-hidden="true"
+            className="mt-px shrink-0 text-danger"
+          />
+          <ErrorText code={message.error.code} detail={message.error.detail} message={message} />
+        </div>
+      )}
+      {!streaming && (
+        <div
+          className={cx(
+            'mt-1 flex h-6 items-center gap-0.5 transition-opacity duration-100',
+            isLast
+              ? 'opacity-100'
+              : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100',
+          )}
+        >
+          {message.text !== '' && <CopyButton text={message.text} label="Copy answer" />}
+          {isLast && canRegenerate && (
+            <IconButton
+              data-testid="chat-regenerate"
+              label={message.error === null ? 'Regenerate the answer' : 'Try again'}
+              className="size-6"
+              onClick={regenerateAnswer}
+            >
+              <RotateCcw size={13} strokeWidth={1.75} aria-hidden="true" />
+            </IconButton>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ErrorText({
+  code,
+  detail,
+  message,
+}: {
+  readonly code: NonNullable<ChatMessageState['error']>['code']
+  readonly detail: string
+  readonly message: ChatMessageState
+}) {
+  const copy = failureCopy(code, message.model)
+  return (
+    <div className="flex min-w-0 flex-col gap-1 text-[12px] leading-relaxed">
+      <span className="font-medium text-text">{copy.title}</span>
+      <span className="text-text-muted">{copy.hint}</span>
+      {detail !== '' && <span className="text-text-subtle [overflow-wrap:anywhere]">{detail}</span>}
+      {copy.settings && (
+        <Button className="mt-1 h-7 self-start px-2.5 text-[12px]" onClick={openModelSettings}>
+          Open AI settings
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function CopyButton({ text, label }: { readonly text: string; readonly label: string }) {
+  const [copied, flashCopied] = useFlash(1500)
+  return (
+    <IconButton
+      data-testid="chat-copy"
+      label={copied ? 'Copied' : label}
+      className="size-6"
+      onClick={() => {
+        void copyChatText(text).then((done) => {
+          if (done) flashCopied()
+        })
+      }}
+    >
+      {copied ? (
+        <Check size={13} strokeWidth={1.75} aria-hidden="true" />
+      ) : (
+        <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+      )}
+    </IconButton>
+  )
+}

@@ -39,8 +39,9 @@ export interface BrowserCommandDeps {
   readonly toggleBookmarksBar: () => void
   /** Whether the bookmarks bar is shown and has something to focus (D-077). */
   readonly bookmarksBarFocusable: () => Promise<boolean>
-  /** Opens or closes the AI sidebar (every window shows the same state). */
-  readonly toggleAiSidebar: () => void
+  /** Whether the AI sidebar is open (every window shows the same state). */
+  readonly aiSidebarOpen: () => boolean
+  readonly setAiSidebarOpen: (open: boolean) => void
 }
 
 /**
@@ -56,7 +57,8 @@ export function createBrowserCommands({
   privateClosedTabs,
   openWindow,
   windowOrder,
-  toggleAiSidebar,
+  aiSidebarOpen,
+  setAiSidebarOpen,
   toggleBookmarksBar,
   bookmarksBarFocusable,
 }: BrowserCommandDeps): CommandHandlers {
@@ -242,8 +244,22 @@ export function createBrowserCommands({
     'zoom-reset': withActiveTab((manager, tabId) => {
       manager.zoom(tabId, 'reset')
     }),
-    'toggle-ai-sidebar': () => {
-      toggleAiSidebar()
+    // From a page (or with the sidebar closed) the shortcut goes to the chat's input; from
+    // the browser UI, where the input may already have the focus, it closes the sidebar (D-118).
+    'toggle-ai-sidebar': (context) => {
+      const target = targetOf(context)
+      const open = aiSidebarOpen()
+      const fromUi =
+        context.from === 'browser-ui' ||
+        (context.from === undefined && target?.ui.isFocused() === true)
+      if (open && (fromUi || target === undefined)) {
+        setAiSidebarOpen(false)
+        return
+      }
+      if (!open) setAiSidebarOpen(true)
+      if (target === undefined) return
+      target.ui.focus()
+      router.emit(target.ui, { kind: 'chrome' }, 'chat:focus-input', {})
     },
     // The system print dialog for the active tab; one per window at a time (D-045).
     print: withActiveTab((manager, tabId) => {

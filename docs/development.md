@@ -168,6 +168,14 @@ keep logic in pure functions next to them and test those.
   list updates at a fixture with `DAINAMO_E2E_FILTER_LIST_URLS` set to
   `easylist=http://127.0.0.1:<port>/…,easyprivacy=http://127.0.0.1:<port>/…` (D-099).
   Both are ignored by packaged builds.
+- The AI chat (P2-2) has no model in e2e tests unless one asks for fake ones:
+  `env: { DAINAMO_E2E_FAKE_MODELS: 'local' }` (a local and a remote fake provider, the
+  local one the default), `'remote'` (the remote one the default), `'no-default'` (both,
+  no default model) or `'none'` (D-119;
+  ignored by packaged builds). The fake answers depend on the message: `/echo <text>`,
+  `/slow`, `/hang`, `/error <code>`, `/network`, `/burst <n>`; anything else is echoed as
+  `<model> heard: <text>`. `chat.spec.ts` copies an answer, so it also overwrites the
+  system clipboard. To try the chat by hand, run `DAINAMO_E2E_FAKE_MODELS=local npm run dev`.
 - The password manager (D17) is on in every e2e test and uses the OS keychain only once a
   login is saved or read. `passwords.spec.ts` replaces it with
   `env: { DAINAMO_E2E_FAKE_SAFE_STORAGE: '1', DAINAMO_E2E_REAUTH: 'allow' }` (or `'deny'`,

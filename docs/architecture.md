@@ -1403,16 +1403,69 @@ Providers run in the main process, never in a renderer, so API keys never reach 
     list to pick the default from, and removal;
   - where data goes, in words.
 
-The AI sidebar (M9, `AiSidebar.tsx`) is a panel on the right of the browser UI with
-placeholder content (WIP, no input). It is toggled by the toolbar button, Cmd/Ctrl+Shift+.
-and the new-tab page's Ask AI, and resized by dragging (or the arrow keys on) its left
-edge, between 280 and 560 px and at most half the window (clamped in
-`layout/sidebar-width.ts`, so the drag, the arrow keys and `aria-valuenow` agree; the saved
-width comes back when the window is wide enough again). Its open state and width are
-the settings `aiSidebar.open` and `aiSidebar.width`, global to all windows, served to the
-UI by `sidebar:*` channels; main sends `sidebar:state-changed` when they change. Its width
-is part of the right layout inset, so a real chat view can drop in later without
-restructuring.
+The AI sidebar (M9, `AiSidebar.tsx`) is a panel on the right of the browser UI. It is
+toggled by the toolbar button, Cmd/Ctrl+Shift+. and the new-tab page's Ask AI, and resized
+by dragging (or the arrow keys on) its left edge, between 280 and 560 px and at most half the
+window (clamped in `layout/sidebar-width.ts`, so the drag, the arrow keys and
+`aria-valuenow` agree; the saved width comes back when the window is wide enough again). Its
+open state and width are the settings `aiSidebar.open` and `aiSidebar.width`, global to all
+windows, served to the UI by `sidebar:*` channels; main sends `sidebar:state-changed` when
+they change. Its width is part of the right layout inset.
+
+### Chat (P2-2)
+
+The sidebar holds a streaming chat (D-115 to D-119) over the models of Settings → AI
+(P2-1). The whole path, from a provider the user adds to an answer in the sidebar:
+
+```
+Settings → AI (dainamo://settings/ai)
+  ai:add-provider / ai:set-key /     →  provider store (profile, keys via safeStorage, D-112)
+  ai:set-default-model                    → ModelRegistry (one adapter per enabled provider,
+                                            the user's default or null, D-110)
+                                          → onChange: ai:models-changed to browser UIs,
+                                            ChatService → every session re-checks its model
+browser UI picker opened             →  chat:list-models → ModelCatalog → ModelListing
+                                          (P2-1's: shared calls, 60 s per provider, 10 s each)
+```
+
+Then, for each message:
+
+```
+browser UI (ChatPanel)          main (src/main/ai/chat)                 provider adapter
+  chat:send {conversationId,  →  ChatService.owned(uiId, id)
+             text}               ChatSession.send → buildChatRequest  →  chat(request, {signal})
+                                                                     ←  text-delta / done / error
+  chat:delta {offset, text}   ←  DeltaCoalescer (first at once, ≤ 1 per 50 ms)
+  chat:state-changed snapshot ←  every status change (sent, ended, stopped, new chat)
+  chat:stop / Esc             →  abort the signal; the answer ends "stopped"
+```
+
+- `ChatService` (`chat-service.ts`) keeps one `ChatSession` per browser window, keyed by the
+  browser UI's webContents id, creates it on first use and disposes it when the window
+  closes. It holds the app-wide stream gate (at most 4 answers at once), the
+  `ModelCatalog` and the registry subscription: when connections, enabled providers or the
+  default change (not on a rename, D-110), every session re-checks its model, and an answer
+  whose provider was removed ends with its own error. Nothing is listed again then.
+- `ModelCatalog` (`model-catalog.ts`) lists through P2-1's `ModelListing` (whose cache is
+  the only one) when the picker opens, and remembers only the last answer: to name models,
+  and to accept only a model the user was shown, or the default (D-118).
+- `ChatSession` (`chat-session.ts`) is the state machine: messages, the streaming answer,
+  bounds and timeouts (D-116), and one `finish` path for every ending (complete, stopped,
+  error, timeout, truncated). `chat-request.ts` turns the conversation into a `ChatRequest`
+  (system prompt, alternating roles, `untrusted-text` context parts first, P2-3's hook).
+- `setup.ts` wires the service to IPC (`ipc/handlers/chat.ts`), opening links and Settings →
+  AI in the window's tab manager and copying through Electron's clipboard (the browser UI
+  has no clipboard permission).
+- The renderer mirrors the snapshot in `state/chat.ts` and appends deltas with
+  `applyDelta` (`state/chat-deltas.ts`), re-reading the snapshot when an offset does not
+  line up. Model output is rendered by `ui/markdown/Markdown.tsx` from the tree
+  `shared/markdown/parse.ts` builds (D-117); while an answer streams it is re-parsed at
+  most every 150 ms (`use-streaming-source.ts`), and exactly once it ends.
+- `src/main/index.ts` passes the chat P2-1's registry and listing (`setupAi`), set up
+  first so the chat is disposed before them at quit. Unpackaged e2e runs may swap in fake
+  providers and an uncached fake listing instead (D-119). The adapters frame untrusted
+  context parts (D-113) and enforce the provider-side bounds (D-112); the chat's own
+  bounds (D-116) apply on top.
 
 ## Browser automation (seams only in Phase 1)
 

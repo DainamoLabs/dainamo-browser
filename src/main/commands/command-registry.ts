@@ -1,10 +1,13 @@
 import type { Platform } from '@shared/platform'
 import type { Logger } from '../logging'
 import { commandDefinitions, type CommandDefinition, type CommandId } from './bindings'
+import type { ShortcutTarget } from './keyboard-dispatcher'
 
 /** Where a command applies: the window (by id) it was used from, if any. */
 export interface CommandContext {
   readonly windowId: number | undefined
+  /** For a key press: whether it came from the browser UI or a tab; unknown for the menu. */
+  readonly from?: ShortcutTarget
 }
 
 /**

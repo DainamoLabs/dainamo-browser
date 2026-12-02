@@ -19,11 +19,13 @@ built around these principles:
 > tab groups, browser import, local network protection, built-in ad and tracker
 > blocking (EasyList and EasyPrivacy, no extension needed) and a built-in password
 > manager (encrypted with the system keychain, filled only when you click the key). Phase 2
-> (AI) has started with model connections: Settings → AI connects Ollama, LM Studio,
-> llama.cpp, any OpenAI-compatible server, OpenAI, Anthropic and Gemini, with API keys
-> encrypted by the system keychain and nothing contacted until you ask. Chat and other AI
-> features arrive next (see the [roadmap](docs/roadmap.md) and
-> [Phase 2 plan](docs/phase-2-plan.md)). Continuous integration builds and
+> (AI) has started. Settings → AI connects Ollama, LM Studio, llama.cpp, any
+> OpenAI-compatible server, OpenAI, Anthropic and Gemini, with API keys encrypted by the
+> system keychain and nothing contacted until you ask. The sidebar is a streaming chat with
+> those models: a model picker that shows whether a message stays on your machine or is
+> sent to a provider, safe rendering of model output (no HTML, no images, links open only
+> on a click) and conversations kept in memory only. Page awareness arrives next (see the
+> [roadmap](docs/roadmap.md) and [Phase 2 plan](docs/phase-2-plan.md)). Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned.
 

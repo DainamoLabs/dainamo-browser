@@ -14,6 +14,7 @@ import { ShieldPanel } from './components/ShieldPanel'
 import { TitleBar } from './components/TitleBar'
 import { Toolbar } from './components/Toolbar'
 import { syncBookmarksBar } from './state/bookmarks-bar'
+import { syncChat } from './state/chat'
 import { syncDownloads } from './state/downloads'
 import { syncFindFocus } from './state/find-focus'
 import { syncPasswords } from './state/passwords'
@@ -34,6 +35,7 @@ export function App() {
   useEffect(() => syncTabs(), [])
   useEffect(() => syncDownloads(), [])
   useEffect(() => syncSidebar(), [])
+  useEffect(() => syncChat(), [])
   useEffect(() => syncFindFocus(), [])
   useEffect(() => syncBookmarksBar(), [])
   useEffect(() => syncShield(), [])

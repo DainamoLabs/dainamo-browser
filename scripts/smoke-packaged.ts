@@ -457,6 +457,15 @@ failures.push(
   })),
 )
 
+// The chat (P2-2) talks to the models the user set up: the e2e tests' fake models (D-119)
+// are ignored by a packaged app.
+failures.push(
+  ...(await run('ignores the fake chat models of the e2e tests', executable, {
+    env: { DAINAMO_E2E_FAKE_MODELS: 'local' },
+    waitForLogs: [{ scope: 'chat', message: 'chat ready', context: { fakeModels: false } }],
+  })),
+)
+
 // The import sandbox (D-071, D-087) is a hidden renderer running a separate bundle main
 // serves from the archive: it must load from the packaged app, parse a bookmark file and an
 // SQLite database with a write-ahead log, and answer main; and from inside it, fetch, XHR,

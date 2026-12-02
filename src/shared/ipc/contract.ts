@@ -22,6 +22,19 @@ import {
   MAX_BOOKMARK_TITLE_LENGTH,
   MAX_BOOKMARK_URL_LENGTH,
 } from '../bookmarks'
+import {
+  CHAT_FAILURES,
+  CHAT_LIMITS,
+  CHAT_MESSAGE_ROLES,
+  CHAT_MESSAGE_STATUSES,
+  CHAT_SEND_OUTCOMES,
+  MAX_CHAT_LINK_LENGTH,
+  MAX_CHAT_MODELS,
+  MAX_ERROR_DETAIL_LENGTH,
+  MAX_FAILED_PROVIDERS,
+  MAX_MODEL_NAME_LENGTH,
+  MAX_PROVIDER_ID_LENGTH,
+} from '../chat'
 import { FIND_DIRECTIONS, FIND_STATUSES, MAX_FIND_QUERY_LENGTH } from '../find'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
 import { IMPORT_BROWSERS, IMPORT_FAILURES, IMPORT_SOURCES } from '../import'
@@ -772,6 +785,78 @@ export const modelViewSchema = z.object({
 /** A base URL as typed: main checks it (`checkEndpoint`), so only its length is bounded here. */
 const baseUrlInput = z.string().min(1).max(MAX_BASE_URL_LENGTH)
 
+/** A model the chat can use (P2-2): ids for requests, names and location for the UI. */
+export const chatModelSchema = z.object({
+  providerId: z.string().min(1).max(MAX_PROVIDER_ID_LENGTH),
+  modelId: z.string().min(1).max(MAX_MODEL_ID_LENGTH),
+  /** Cleaned in main (no control or bidi characters). Shown as text only. */
+  providerName: z.string().max(MAX_PROVIDER_NAME_LENGTH),
+  modelName: z.string().max(MAX_MODEL_NAME_LENGTH),
+  /** Where requests go: `remote` models show their destination ("Sent to …"). */
+  location: z.enum(['local', 'remote']),
+})
+
+export const chatConversationIdSchema = z.uuid()
+export const chatMessageIdSchema = z.number().int().positive()
+
+const MAX_CHAT_MESSAGE_LENGTH = Math.max(CHAT_LIMITS.maxInputLength, CHAT_LIMITS.maxAnswerLength)
+
+/** One message of the window's conversation. Its text is untrusted (model output). */
+export const chatMessageSchema = z.object({
+  id: chatMessageIdSchema,
+  role: z.enum(CHAT_MESSAGE_ROLES),
+  text: z.string().max(MAX_CHAT_MESSAGE_LENGTH),
+  status: z.enum(CHAT_MESSAGE_STATUSES),
+  /** The model that wrote an answer (null for the user's messages). */
+  model: chatModelSchema.nullable(),
+  /** The answer was cut: the model's own limit or the chat's (`CHAT_LIMITS`). */
+  truncated: z.boolean(),
+  error: z
+    .object({
+      code: z.enum(CHAT_FAILURES),
+      /** The provider's own words, cleaned; may be empty. Shown as text only. */
+      detail: z.string().max(MAX_ERROR_DETAIL_LENGTH),
+    })
+    .nullable(),
+})
+
+/**
+ * A window's chat as the AI sidebar renders it (D-115). Main owns it; the sidebar renders this
+ * snapshot and appends `chat:delta` events to the streaming answer.
+ */
+export const chatSnapshotSchema = z.object({
+  conversationId: chatConversationIdSchema,
+  /** The window is private (the chat is kept in memory either way). */
+  isPrivate: z.boolean(),
+  messages: z.array(chatMessageSchema).max(CHAT_LIMITS.maxMessages),
+  /** An answer is streaming (the last message). */
+  streaming: z.boolean(),
+  /** The model the next message goes to; null when no model is set up. */
+  model: chatModelSchema.nullable(),
+  /** Some provider is set up: the model picker has something to list. */
+  hasProviders: z.boolean(),
+  canRegenerate: z.boolean(),
+  /** The conversation reached its limits: only a new chat continues. */
+  full: z.boolean(),
+})
+
+/** Text appended to a streaming answer: `offset` is the answer's length before it. */
+export const chatDeltaSchema = z.object({
+  conversationId: chatConversationIdSchema,
+  messageId: chatMessageIdSchema,
+  offset: z.number().int().min(0).max(CHAT_LIMITS.maxAnswerLength),
+  text: z.string().min(1).max(CHAT_LIMITS.maxAnswerLength),
+})
+
+/** The model picker's list: every provider's models, and the providers that could not list. */
+export const chatModelListingSchema = z.object({
+  models: z.array(chatModelSchema).max(MAX_CHAT_MODELS),
+  failed: z.array(z.string().max(MAX_PROVIDER_NAME_LENGTH)).max(MAX_FAILED_PROVIDERS),
+})
+
+const chatSendResponse = z.object({ outcome: z.enum(CHAT_SEND_OUTCOMES) })
+const conversationRequest = z.strictObject({ conversationId: chatConversationIdSchema })
+
 const noRequest = z.undefined()
 const noResponse = z.void()
 const tabRequest = z.strictObject({ tabId: tabIdSchema })
@@ -1240,12 +1325,88 @@ export const invokeContract = {
   },
   /**
    * Ask AI on the new-tab page: opens the AI sidebar. Carries nothing (not the typed text):
-   * the sidebar is a placeholder until AI arrives.
+   * a page cannot put words in the chat (P2-2).
    */
   'newtab:open-ai-sidebar': {
     request: noRequest,
     response: noResponse,
     access: { internal: ['newtab'] },
+  },
+  /**
+   * The AI sidebar's chat (P2-2, D-115, D-116): the browser UI only, and always the sender's
+   * own window's conversation. A conversation id names it; another window's (or a replaced
+   * one's) is refused.
+   */
+  'chat:get-state': {
+    request: noRequest,
+    response: chatSnapshotSchema,
+    access: { chrome: true },
+  },
+  'chat:send': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      text: z.string().min(1).max(CHAT_LIMITS.maxInputLength),
+    }),
+    response: chatSendResponse,
+    access: { chrome: true },
+  },
+  /** Stops the streaming answer (Stop, Esc); what arrived is kept. */
+  'chat:stop': {
+    request: conversationRequest,
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Answers the last question again (replacing the last answer). */
+  'chat:regenerate': {
+    request: conversationRequest,
+    response: chatSendResponse,
+    access: { chrome: true },
+  },
+  /** A new, empty conversation for the window (stopping any answer). */
+  'chat:new': {
+    request: noRequest,
+    response: chatSnapshotSchema,
+    access: { chrome: true },
+  },
+  /**
+   * The model picker's list. Asking providers for their models is the user's action of
+   * opening the picker (D-118); nothing is listed before.
+   */
+  'chat:list-models': {
+    request: noRequest,
+    response: chatModelListingSchema,
+    access: { chrome: true },
+  },
+  /** The model for the window's next messages: one the picker listed, or the default. */
+  'chat:select-model': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      providerId: z.string().min(1).max(MAX_PROVIDER_ID_LENGTH),
+      modelId: z.string().min(1).max(MAX_MODEL_ID_LENGTH),
+    }),
+    response: chatSnapshotSchema,
+    access: { chrome: true },
+  },
+  /**
+   * A link in an answer, clicked: opens in a new foreground tab of the sender's window. Only
+   * http(s) URLs, checked again in main (D-117).
+   */
+  'chat:open-link': {
+    request: z.strictObject({ url: z.string().min(1).max(MAX_CHAT_LINK_LENGTH) }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** "Set up a model": opens Settings → AI. */
+  'chat:open-settings': {
+    request: noRequest,
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Copies a message or a code block (the browser UI has no clipboard permission). */
+  'chat:copy-text': {
+    request: z.strictObject({ text: z.string().min(1).max(MAX_CHAT_MESSAGE_LENGTH) }),
+    response: noResponse,
+    access: { chrome: true },
   },
   'search:get-engine': {
     request: noRequest,
@@ -2032,6 +2193,21 @@ export const eventContract = {
     payload: aiSidebarStateSchema,
     access: { chrome: true },
   },
+  /** The window's chat changed: a message, an answer's end, the model (P2-2). */
+  'chat:state-changed': {
+    payload: chatSnapshotSchema,
+    access: { chrome: true },
+  },
+  /** Text for the streaming answer, coalesced by main (at most one event per 50 ms, D-116). */
+  'chat:delta': {
+    payload: chatDeltaSchema,
+    access: { chrome: true },
+  },
+  /** The sidebar shortcut asks for the chat's input (D-118). */
+  'chat:focus-input': {
+    payload: z.strictObject({}),
+    access: { chrome: true },
+  },
   /** The user clicked a dropdown row (relayed from the overlay). */
   'suggestions:pointer': {
     payload: suggestionPointerSchema,
@@ -2113,6 +2289,11 @@ export type AuthCredentials = NonNullable<InvokeRequest<'auth:resolve-request'>[
 export type FindState = z.output<typeof findStateSchema>
 export type ZoomDirection = InvokeRequest<'tabs:zoom'>['direction']
 export type AiSidebarState = z.output<typeof aiSidebarStateSchema>
+export type ChatModel = z.output<typeof chatModelSchema>
+export type ChatMessageState = z.output<typeof chatMessageSchema>
+export type ChatSnapshot = z.output<typeof chatSnapshotSchema>
+export type ChatDelta = z.output<typeof chatDeltaSchema>
+export type ChatModelListing = z.output<typeof chatModelListingSchema>
 export type HistoryEntry = z.output<typeof historyEntrySchema>
 export type HistoryCursor = z.output<typeof historyCursorSchema>
 export type HistoryPage = z.output<typeof historyPageSchema>

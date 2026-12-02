@@ -38,13 +38,13 @@ export function dispatchKeyPress(
   if (command === undefined || command.pageFirst) return false
   if (command.passThrough) {
     if (target === 'tab' && !input.isAutoRepeat) {
-      registry.run(command.id, { windowId: windowId() }, 'keyboard')
+      registry.run(command.id, { windowId: windowId(), from: target }, 'keyboard')
     }
     return false
   }
   event.preventDefault()
   if (input.isAutoRepeat && !command.repeats) return true
-  registry.run(command.id, { windowId: windowId() }, 'keyboard')
+  registry.run(command.id, { windowId: windowId(), from: target }, 'keyboard')
   return true
 }
 

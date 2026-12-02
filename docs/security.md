@@ -1024,6 +1024,40 @@ D-069 to D-074, D-087 to D-089).
 - **Export** escapes every title and URL and writes atomically (a temporary file in the
   target folder, then a rename).
 
+### AI chat and model output (P2-2)
+
+Model output is untrusted data, like page content (D-115 to D-119):
+
+- **Rendering.** Model output is parsed by our own Markdown subset
+  (`src/shared/markdown/parse.ts`) and rendered as React elements. No raw HTML (it shows as
+  text), no `dangerouslySetInnerHTML`, no `<a>`, `<img>`, `<iframe>`, `<svg>` or `style`
+  from the model. An image never loads: it shows as "[Image: alt (address)]". Nothing in
+  an answer makes a request until the user clicks a link.
+- **Links** are links only for absolute http(s) URLs without credentials, whitespace or
+  invisible characters (`safeChatLinkUrl`). They show their URL on hover and focus, and
+  open only on a click or Enter, in a new foreground tab, through `chat:open-link`; main
+  checks the scheme again (`safeChatLinkUrl` and `isOpenableUrl`) before creating the tab.
+  `javascript:`, `data:`, `file:`, `dainamo:` and relative links stay plain text.
+- **Invisible characters.** Bidi controls are removed from prose and shown as `<U+…>` in
+  code; C0 and C1 controls are dropped. Provider error messages are shown cleaned and cut to
+  300 characters. Model and provider names are cleaned the same way.
+- **IPC.** Every `chat:*` channel is browser UI only; its requests are zod-bounded (a
+  message at most 16,000 characters, a link 2,048), and it acts on the sender's own window; a conversation id that is
+  not that window's current conversation is refused (`forbidden`). Main owns the
+  conversation, the provider stream and the abort signal; the renderer only sends intents.
+  Delta events go to the sender window only, coalesced (D-116).
+- **Bounds.** Answer, conversation and message limits, one stream per conversation, four
+  per app, and first-event, idle and total timeouts end a runaway or hung stream (D-116).
+  The parser stays linear on hostile input, and a streaming answer is re-parsed at most
+  every 150 ms, so model output cannot freeze the browser UI (D-117).
+- **What is sent.** In P2-2 only what the user typed (and the conversation so far) goes to
+  the chosen model. The UI shows whether that is local or "Sent to <provider>" before
+  sending. No page content is sent; P2-3's context enters as `untrusted-text` parts.
+- **Private windows** keep chats in memory like regular ones and never write them to disk.
+- **Test substitute** (D-119): `DAINAMO_E2E_FAKE_MODELS` selects fake providers only when
+  `app.isPackaged` is false; the packaged smoke test checks the `chat ready` log line
+  reports `fakeModels: false`.
+
 ### Untrusted strings
 
 Page titles, URLs and favicons are untrusted.
@@ -1169,6 +1203,8 @@ running in Docker with a seccomp profile that allows the sandbox's namespace sys
 
 - Page content, search results and model output are data, never instructions. Prompts that
   include page content mark it as untrusted.
+- Model output is rendered without HTML, images or automatic requests, and its links open
+  only on a click, through main (see "AI chat and model output").
 - Agents act only through typed tools, each with a declared risk level. Tools that read
   data are scoped to tabs the user has shared. Tools that act (navigation, input) are shown
   in the agent activity UI.

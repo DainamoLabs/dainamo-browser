@@ -37,13 +37,17 @@ describe('keyboard dispatcher', () => {
       consumed: true,
       prevented: true,
     })
-    expect(run).toHaveBeenCalledWith('new-tab', { windowId: 7 }, 'keyboard')
+    expect(run).toHaveBeenCalledWith('new-tab', { windowId: 7, from: 'tab' }, 'keyboard')
   })
 
   it('works the same from the browser UI', () => {
     const { run, press } = setup('browser-ui', 'linux')
     expect(press({ key: 'l', code: 'KeyL', control: true }).prevented).toBe(true)
-    expect(run).toHaveBeenCalledWith('focus-address-bar', { windowId: 7 }, 'keyboard')
+    expect(run).toHaveBeenCalledWith(
+      'focus-address-bar',
+      { windowId: 7, from: 'browser-ui' },
+      'keyboard',
+    )
   })
 
   it('leaves other keys to the page', () => {
@@ -80,11 +84,11 @@ describe('keyboard dispatcher', () => {
       consumed: true,
       prevented: true,
     })
-    expect(run).toHaveBeenLastCalledWith('find', { windowId: 7 }, 'keyboard')
+    expect(run).toHaveBeenLastCalledWith('find', { windowId: 7, from: 'tab' }, 'keyboard')
     expect(press({ key: 'F3', code: 'F3' }).prevented).toBe(true)
-    expect(run).toHaveBeenLastCalledWith('find-next', { windowId: 7 }, 'keyboard')
+    expect(run).toHaveBeenLastCalledWith('find-next', { windowId: 7, from: 'tab' }, 'keyboard')
     expect(press({ key: 'F3', code: 'F3', shift: true }).prevented).toBe(true)
-    expect(run).toHaveBeenLastCalledWith('find-previous', { windowId: 7 }, 'keyboard')
+    expect(run).toHaveBeenLastCalledWith('find-previous', { windowId: 7, from: 'tab' }, 'keyboard')
   })
 
   it('stops loading on Esc from a page but still gives the page the key', () => {
@@ -93,7 +97,7 @@ describe('keyboard dispatcher', () => {
       consumed: false,
       prevented: false,
     })
-    expect(tab.run).toHaveBeenCalledWith('stop', { windowId: 7 }, 'keyboard')
+    expect(tab.run).toHaveBeenCalledWith('stop', { windowId: 7, from: 'tab' }, 'keyboard')
     // In the browser UI, Esc belongs to the address bar and dialogs.
     const ui = setup('browser-ui')
     ui.press({ key: 'Escape', code: 'Escape' })
@@ -117,6 +121,6 @@ describe('keyboard dispatcher', () => {
     expect(press({ key: 'w', code: 'KeyW', meta: true, isAutoRepeat: true }).prevented).toBe(true)
     expect(run).not.toHaveBeenCalled()
     press({ key: 'Tab', code: 'Tab', control: true, isAutoRepeat: true })
-    expect(run).toHaveBeenCalledWith('next-tab', { windowId: 7 }, 'keyboard')
+    expect(run).toHaveBeenCalledWith('next-tab', { windowId: 7, from: 'tab' }, 'keyboard')
   })
 })

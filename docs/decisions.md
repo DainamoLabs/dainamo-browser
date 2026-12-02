@@ -3844,3 +3844,118 @@ combine it with D-109's keychain substitute. The packaged smoke test sets it and
 
 **Why:** tests must never reach the internet or need real keys, and the cloud addresses are
 deliberately not editable in the UI.
+
+### D-115 — One chat per window, owned by main, in memory only (2026-12-02)
+
+**Decision:** the AI sidebar's chat (P2-2) is a `ChatSession` in main
+(`src/main/ai/chat/`), one per browser window, keyed by the window's browser UI webContents.
+The sidebar mirrors the session's snapshot and sends intents (`chat:*`, browser UI only);
+every intent carries the conversation's id (a random UUID), and main refuses one that is not
+the sender window's current conversation, so a window can never act on another window's
+chat or on a conversation that New chat replaced. Conversations live in memory only: closing
+the window (or New chat) discards them, nothing is written to the profile, and the sidebar
+says so. Private windows chat the same way, log through the private logger, and say the chat
+is not kept. Page content is never sent in P2-2; `send(text, { context })` takes
+`untrusted-text` parts and places them before the question, the hook P2-3 uses for page
+awareness (the adapters frame such parts, D-113). The chat uses P2-1's `ModelRegistry`
+(`src/main/ai/model-registry-types.ts`, D-110), wired in `src/main/index.ts`.
+
+**Why:** a window is the user's working context: one shared chat would mix conversations
+across windows (and private and regular ones), and one per tab would reset whenever the user
+switched tabs. Main owning the state follows the architecture rules (renderers render
+snapshots), keeps provider streams and API keys out of renderers, and lets main enforce the
+bounds. Persistence is Phase 3; keeping chats out of the profile until then means nothing
+needs a retention policy yet.
+
+### D-116 — Chat bounds, timeouts and coalesced deltas (2026-12-02)
+
+**Decision:** a message is at most 16,000 characters, an answer 32,000, a conversation
+200,000 characters or 100 messages (then it is full and offers New chat). One answer streams
+per conversation, and at most 4 across the app. An answer that sends nothing for 120 s
+(first event), goes quiet for 60 s, or runs for 10 minutes ends with a timeout error; an
+answer past a limit is cut there (marked truncated) and the provider's stream is aborted.
+Every ending goes through one path that runs once: it clears the timers, releases the
+stream slot and aborts the provider. Text deltas go to the renderer coalesced (the first at
+once, then at most one event per 50 ms) and carry their offset; the renderer appends a delta
+only where its copy of the answer ends and otherwise re-reads the snapshot. Failed answers
+are left out of later requests, and consecutive user turns are merged so roles alternate.
+A short system prompt asks for Markdown without HTML or images. Provider error messages are
+shown cleaned (controls and bidi characters removed, at most 300 characters). A cancellation
+reported by the provider when the user did not stop the answer is shown as an error ("ended
+the answer early"), not as "Stopped"; an answer whose provider is removed from the registry
+while it streams ends at once with its own error. Only a `TypeError` that `fetch` raises for
+a request without a response ("fetch failed"), or a socket error code, reads as "couldn't
+reach"; other thrown errors are "something went wrong".
+
+**Why:** a misbehaving or hostile model (or endpoint) must not exhaust memory, IPC or the
+renderer, and a hung local server must not leave a Stop button spinning forever. Coalescing
+keeps a fast model from sending thousands of IPC messages a second; offsets make a lost or
+duplicated delta harmless.
+
+### D-117 — Model output rendered by our own Markdown subset; links through main (2026-12-02)
+
+**Decision:** model output is parsed by `src/shared/markdown/parse.ts` (own code, no
+dependency) into a tree that `Markdown.tsx` renders as React elements: paragraphs,
+headings, emphasis, strikethrough, inline and fenced code, quotes, lists, tables, rules and
+links. There is no raw HTML (it shows as text) and no `dangerouslySetInnerHTML`. Images are
+never rendered: `![alt](src)` shows as "[Image: alt (src)]". A link becomes a link only when
+its destination is an absolute http(s) URL without credentials, whitespace or invisible
+characters (`safeChatLinkUrl`); it is a `span` with `role="link"`, its URL in the tooltip and
+in a preview line on hover and focus, and a click (or Enter) asks main to open it in a new
+foreground tab (`chat:open-link`), where main checks the URL again. Bidi controls are
+removed from prose and shown as `<U+202E>` in code (with the LRM, RLM and ALM marks). The
+parser caps input length, nesting, node count, table size and link length. Each parse is
+linear in its input: destinations are scanned only when a `)` is in reach, with at most 32
+nested parentheses, against a scan budget of twice the text's length (past it, the
+remaining links stay text); a bare URL's run of characters is found once per run, and its
+trailing parentheses are counted once. While an answer streams, the renderer re-parses it at
+most every 150 ms (the final text is parsed exactly once it ends). The unit tests time
+hostile input against ordinary Markdown of the same size parsed in the same run, so they
+hold on slow CI machines: 30,000-character hostile answers re-parsed after every 100
+characters, and single parses of 100,000 characters, may each cost at most 6 times the
+ordinary text. Measured on an M-series Mac they cost at most 1.4 and 2.3 times as much
+(about 180 ms per streamed answer, 3 ms per ordinary 100,000-character parse); each
+quadratic path the tests guard against costs hundreds of times as much. A link is keyed by
+its URL, so a preview cannot show one URL while a click opens another.
+
+**Why:** Markdown libraries produce HTML strings (needing a sanitiser and
+`dangerouslySetInnerHTML`) or bring a dependency tree (micromark, mdast, unified) to audit;
+the subset a chat needs is small enough to own. An image in model output is an automatic
+request to wherever the model points (a tracking pixel, or a local service the page could
+not reach); the browser UI's CSP blocks remote images too, but the renderer must not rely on
+it. Opening links through main keeps navigation out of the browser UI and lets main hold the
+scheme check.
+
+### D-118 — Model picker, destination label, shortcut and live region (2026-12-02)
+
+**Decision:** the composer shows the conversation's model and where messages go ("Local ·
+Ollama" or "Sent to OpenAI"); a remote model's badge uses the accent colour. The default
+comes from the registry; the picker lists models only when opened (a user action),
+through P2-1's `ModelListing` (D-110: shared calls, each provider's answer reused for 60 s,
+10 s per provider), names providers that did not answer, and accepts only a model from the
+last listing or the default. `ai:models-changed` only marks the shown list out of date; it
+is listed again when the picker is next opened. The choice is per window: it
+stays for the window's next chats until another is chosen or its provider is removed. With
+providers set up but no default model, the picker says "Choose a model" and the sidebar
+links to Settings → AI to choose a default; it never claims nothing is set up.
+Cmd/Ctrl+Shift+. from a page opens the sidebar if needed and focuses the input; pressed in
+the browser UI, it closes the sidebar. Enter sends, Shift+Enter adds a line, Esc stops.
+Without a model the input stays focusable (a draft can wait), Send is disabled, and the
+sidebar links to Settings → AI. A polite live region announces a streaming answer at most
+every 2 s, then its ending; the message list follows new text until the user scrolls up.
+
+**Why:** the user should always know whether a message leaves the machine before sending
+it. Listing models contacts providers (and remote ones count it as an API call), so it waits
+for the user. The shortcut toggling from everywhere would close the sidebar when the user
+only wanted to type into it.
+
+### D-119 — Fake chat models for e2e tests, unpackaged only (2026-12-02)
+
+**Decision:** like D-109, `DAINAMO_E2E_FAKE_MODELS=local|remote|no-default|none` makes an unpackaged
+build use fake providers (`src/main/ai/testing/`): a local and a remote one whose answers
+are scripted by the message (`/echo`, `/slow`, `/hang`, `/error <code>`, `/network`,
+`/burst <n>`), or none. A packaged app ignores it; the packaged smoke test sets it and checks
+the log line `chat ready` reports `fakeModels: false`.
+
+**Why:** e2e tests must not need a model server, the internet or API keys, and must reach
+error and cancellation paths a real model will not produce on demand.

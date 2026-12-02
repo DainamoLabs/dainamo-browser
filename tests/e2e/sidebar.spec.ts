@@ -4,6 +4,7 @@ import type { InternalBridge } from '../../src/shared/bridge/internal-bridge'
 import { activeTabContentsId, PRIMARY, pressKey } from './support/keyboard'
 import { browserUi, createProfileDir, launchApp, type LaunchedApp } from './support/launch'
 import { tabPage } from './support/pages'
+import { uiContentsIdOf } from './support/windows'
 import { attachedViews, tabsState } from './support/tabs'
 
 let profile: string
@@ -44,13 +45,14 @@ test('the AI sidebar toggles, resizes the content view and remembers its width',
   expect((await viewLayout(app)).right).toBe(0)
   const fullWidth = (await viewLayout(app)).width
 
-  // Open from the toolbar: placeholder content, clearly WIP, no chat input.
+  // Open from the toolbar: the chat (P2-2), no longer a WIP placeholder. No model is set up
+  // in this profile, so it says so and links to the settings.
   await toggle.click()
   await expect(sidebar).toBeVisible()
   await expect(toggle).toHaveAttribute('aria-pressed', 'true')
-  await expect(ui.getByTestId('ai-sidebar-wip')).toHaveText('WIP')
-  await expect(ui.getByTestId('ai-sidebar-status')).toContainText('not available yet')
-  await expect(sidebar.locator('input, textarea')).toHaveCount(0)
+  await expect(ui.getByTestId('ai-sidebar-wip')).toHaveCount(0)
+  await expect(ui.getByTestId('chat-input')).toBeVisible()
+  await expect(ui.getByTestId('chat-no-model')).toBeVisible()
   await expect.poll(async () => (await viewLayout(app)).right).toBe(360)
   expect((await viewLayout(app)).width).toBe(fullWidth - 360)
 
@@ -102,8 +104,14 @@ test('the AI sidebar toggles, resizes the content view and remembers its width',
     String(kept),
   )
   await expect.poll(async () => (await viewLayout(again.app)).right).toBe(kept)
-  // The shortcut closes it.
+  // From a page, the shortcut goes to the open sidebar's input (D-118); from the browser UI
+  // it closes the sidebar.
   await pressKey(again.app, await activeTabContentsId(again.app), '.', [PRIMARY, 'shift'])
+  await expect(again.ui.getByTestId('ai-sidebar')).toBeVisible()
+  await expect
+    .poll(() => again.ui.evaluate(() => document.activeElement?.getAttribute('data-testid')))
+    .toBe('chat-input')
+  await pressKey(again.app, await uiContentsIdOf(again.app, again.ui), '.', [PRIMARY, 'shift'])
   await expect(again.ui.getByTestId('ai-sidebar')).toHaveCount(0)
   await expect.poll(async () => (await viewLayout(again.app)).right).toBe(0)
 })

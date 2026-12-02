@@ -7,7 +7,7 @@ import type { Logger } from '../logging'
 import { loginCipherFor, type SafeStorageLike } from '../passwords/login-cipher'
 import type { AiProviderRepository } from '../storage/ai-provider-repository'
 import { createAdapter } from './adapters'
-import { createModelListing } from './model-listing'
+import { createModelListing, type ModelListing } from './model-listing'
 import { createModelRegistry, type ModelRegistryService } from './model-registry'
 import { guardPlainHttp, type HostResolver } from './plain-http-guard'
 import type { ProviderFetch } from './provider-http'
@@ -39,6 +39,8 @@ export interface AiSetupDeps {
 
 export interface AiFeature {
   readonly registry: ModelRegistryService
+  /** The browser UI's model listing (shared with the chat's picker, P2-2). */
+  readonly listing: ModelListing
   dispose(): void
 }
 
@@ -116,6 +118,7 @@ export async function setupAi(deps: AiSetupDeps): Promise<AiFeature> {
   })
   return {
     registry,
+    listing,
     dispose() {
       unsubscribe()
       registry.dispose()

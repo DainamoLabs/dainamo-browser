@@ -26,6 +26,9 @@ import { resolveSearchEngine } from '@shared/settings/schema'
 import { parsePlatform } from '@shared/platform'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
+import { setupChat } from './ai/chat/setup'
+import { testModelRegistry } from './ai/test-models'
+import { createFakeModelListing } from './ai/testing/fake-registry'
 import { FILTER_PARSER_PATH } from './adblock/parser-path'
 import { AI_PROVIDERS_PARTITION, setupAi } from './ai/setup'
 import { FILTER_LISTS_PARTITION, setupAdblock } from './adblock/setup'
@@ -744,6 +747,26 @@ function start(): void {
       onShutdown('ai', () => {
         aiFeature.dispose()
       })
+      // The AI sidebar's chat (P2-2): one conversation per window, in memory only, with the
+      // models of Settings → AI (P2-1's registry and listing). e2e tests of unpackaged builds
+      // may use fake models instead (D-119).
+      const chatLog = createLogger('chat')
+      const fakeModels = testModelRegistry(process.env, app.isPackaged)
+      // The packaged smoke test reads this line: a packaged app never uses the fake models.
+      chatLog.info('chat ready', { fakeModels: fakeModels !== undefined })
+      const chat = setupChat({
+        router,
+        registry: fakeModels ?? aiFeature.registry,
+        listing: fakeModels === undefined ? aiFeature.listing : createFakeModelListing(fakeModels),
+        windows: tabManagers,
+        uiContents: (uiId) => webContents.fromId(uiId),
+        writeClipboard: (text) => clipboard.writeText(text),
+        log: chatLog,
+      })
+      // Registered after the model connections, so it is disposed before them.
+      onShutdown('chat', () => {
+        chat.dispose()
+      })
 
       // The tabs' sessions (docs/architecture.md, "Sessions and storage partitioning"): the
       // regular one and each private one get the same protections from one function (D-049).
@@ -886,8 +909,8 @@ function start(): void {
             const bar = await bookmarkFeatures.bar.state()
             return bar.visible && bar.total > 0
           },
-          toggleAiSidebar: () => {
-            const open = !storage.settings.get('aiSidebar.open')
+          aiSidebarOpen: () => storage.settings.get('aiSidebar.open'),
+          setAiSidebarOpen: (open) => {
             storage.settings.set('aiSidebar.open', open).catch((error: unknown) => {
               commandsLog.error('could not toggle the AI sidebar', { open, error })
             })
@@ -1107,6 +1130,7 @@ function start(): void {
               windowOrder.remove(windowId)
               applicationMenu.refresh()
               tabDrags.windowClosed(uiId)
+              chat.service.windowClosed(uiId)
               void privateBrowsing.close(key).finally(() => {
                 // The session ended with its last window: so do its muted sites.
                 if (privateBrowsing.current?.generation === generation) return
@@ -1143,6 +1167,7 @@ function start(): void {
             applicationMenu.refresh()
             stopWatchingPlacement()
             tabDrags.windowClosed(uiId)
+            chat.service.windowClosed(uiId)
           },
         })
         // Moving or resizing the window saves the session too (D-063).

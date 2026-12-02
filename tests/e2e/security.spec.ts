@@ -32,6 +32,7 @@ test.describe('browser UI renderer', () => {
         bookmarkKeys: Object.keys(bridge.bookmarks).sort(),
         tabKeys: Object.keys(bridge.tabs).sort(),
         groupKeys: Object.keys(bridge.tabGroups).sort(),
+        chatKeys: Object.keys(bridge.chat).sort(),
       }
     })
     // Typed methods only (D5): the bar opens bookmarks by id, never by a URL it sends; drops
@@ -70,6 +71,23 @@ test.describe('browser UI renderer', () => {
       ]),
     )
     expect(globals.groupKeys).toEqual(['move', 'onEdit', 'showContextMenu', 'update'])
+    // P2-2: the chat is typed intents on the window's own conversation; links open by a URL
+    // main checks again (http(s) only, D-117).
+    expect(globals.chatKeys).toEqual([
+      'copyText',
+      'getState',
+      'listModels',
+      'newChat',
+      'onDelta',
+      'onFocusInput',
+      'onStateChanged',
+      'openLink',
+      'openSettings',
+      'regenerate',
+      'selectModel',
+      'send',
+      'stop',
+    ])
     expect({
       require: globals.require,
       process: globals.process,
@@ -86,6 +104,7 @@ test.describe('browser UI renderer', () => {
         'auth',
         'bookmarks',
         'browser',
+        'chat',
         'downloads',
         'find',
         'layout',

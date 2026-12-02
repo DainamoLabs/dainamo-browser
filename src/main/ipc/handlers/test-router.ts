@@ -20,6 +20,8 @@ export const SENDERS = {
 
 /** A second dainamo://settings page (another tab); not in SENDERS, which has one per surface. */
 export const OTHER_SETTINGS = 8
+/** A second window's browser UI; not in SENDERS either. */
+export const OTHER_CHROME = 9
 
 const SURFACES = new Map<number, Surface>([
   [SENDERS.chrome, { kind: 'chrome' }],
@@ -31,6 +33,7 @@ const SURFACES = new Map<number, Surface>([
   [SENDERS.suggestions, { kind: 'suggestions' }],
   [SENDERS.passwords, { kind: 'internal', host: 'passwords' }],
   [OTHER_SETTINGS, { kind: 'internal', host: 'settings' }],
+  [OTHER_CHROME, { kind: 'chrome' }],
 ])
 
 export interface TestRouter {

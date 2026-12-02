@@ -11,6 +11,9 @@ import type {
   BookmarkDropSource,
   BookmarkEditRequest,
   BookmarkNode,
+  ChatDelta,
+  ChatModelListing,
+  ChatSnapshot,
   ContentInsets,
   DownloadSummary,
   OpenDisposition,
@@ -28,6 +31,7 @@ import type {
   WindowState,
   ZoomDirection,
 } from '../ipc/contract'
+import type { ChatSendOutcome } from '../chat'
 import type { FindDirection } from '../find'
 import type { TabGroupColor } from '../tab-groups'
 import type { Platform } from '../platform'
@@ -230,6 +234,28 @@ export interface ChromeBridge {
     setWidth(width: number): Promise<void>
     /** Opened, closed or resized anywhere. Returns an unsubscribe function. */
     onStateChanged(listener: (state: AiSidebarState) => void): () => void
+  }
+  /**
+   * The AI sidebar's chat (P2-2): the window's conversation lives in main; the sidebar renders
+   * its snapshots and appends deltas. Methods act on this window's conversation only.
+   */
+  readonly chat: {
+    getState(): Promise<ChatSnapshot>
+    send(conversationId: string, text: string): Promise<{ outcome: ChatSendOutcome }>
+    stop(conversationId: string): Promise<void>
+    regenerate(conversationId: string): Promise<{ outcome: ChatSendOutcome }>
+    newChat(): Promise<ChatSnapshot>
+    listModels(): Promise<ChatModelListing>
+    selectModel(conversationId: string, providerId: string, modelId: string): Promise<ChatSnapshot>
+    /** Opens an answer's http(s) link in a new foreground tab (main checks the URL). */
+    openLink(url: string): Promise<void>
+    /** Opens Settings → AI. */
+    openSettings(): Promise<void>
+    copyText(text: string): Promise<void>
+    onStateChanged(listener: (snapshot: ChatSnapshot) => void): () => void
+    onDelta(listener: (delta: ChatDelta) => void): () => void
+    /** The sidebar shortcut asks for the input. Returns an unsubscribe function. */
+    onFocusInput(listener: () => void): () => void
   }
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */
