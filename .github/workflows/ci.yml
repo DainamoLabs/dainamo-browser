@@ -11,11 +11,11 @@
 name: CI
 
 on:
-  # Pushes to main, and to milestone branches (`d1*`, such as d14-ci) that are pushed for CI
+  # Pushes to main, and to milestone branches (`d1*`, `p2*`, such as d14-ci) that are pushed for CI
   # before they have a pull request; other branches run through their pull request only,
   # so a branch with one does not run twice.
   push:
-    branches: [main, 'd1*']
+    branches: [main, 'd1*', 'p2*']
   pull_request:
   workflow_dispatch:
 
