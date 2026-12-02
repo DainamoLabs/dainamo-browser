@@ -2084,7 +2084,7 @@ off on Linux (see "Known platform limitations"). **Node 22.18, the `engines` flo
 not supported in fact:** a one-off run failed 15 unit tests (`node:sqlite` "column index
 out of range" in the history and shortcut repositories, a `windows-1252` bookmark file not
 decoded); `engines` was left unchanged for a separate decision, and CI tests Node 24
-only.
+only. (Since raised to Node 24.11, the version line Electron 45 runs: D-100.)
 
 ### D15 — Ad and tracker blocking
 

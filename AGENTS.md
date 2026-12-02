@@ -36,7 +36,7 @@ calls, agents, semantic memory) unless asked. Leave clean interfaces for them in
 
 ## Commands
 
-Requires Node.js 22.18+ (scripts run TypeScript directly) and npm 11.
+Requires Node.js 24.11+ (scripts run TypeScript directly; Electron 45 itself runs Node 24) and npm 11.
 
 ```bash
 npm install

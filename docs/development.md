@@ -16,8 +16,9 @@ matters.
 
 All platforms:
 
-- **Node.js 22.18 or newer** (scripts run TypeScript directly through Node's type
-  stripping; CI uses Node 24 from `.nvmrc`, and on 22.18 some unit tests fail, D-090) and
+- **Node.js 24.11 or newer** (scripts run TypeScript directly through Node's type
+  stripping; Electron 45 itself runs Node 24, and CI uses Node 24 from `.nvmrc`; on
+  Node 22 some unit tests fail, D-090, D-100) and
   **npm 11** (`npm install -g npm@11`). npm 11 enforces the `allowScripts`
   list in `package.json`: install scripts are denied unless approved there (D-008).
 - `npm install`. Electron downloads its binary the first time it runs, not at install time.

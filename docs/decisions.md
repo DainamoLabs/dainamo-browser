@@ -3368,3 +3368,22 @@ stale within weeks.
   the bundled one; updates are off then) and `DAINAMO_E2E_FILTER_LIST_URLS` (both lists'
   update URLs on `http://127.0.0.1:<port>/`; lists need only 10 rules then). The packaged
   smoke test sets both and checks that the bundled engine still loads.
+
+### D-100 — Node.js 24.11+ for development, matching Electron 45's Node (2026-12-02)
+
+**Context:** `engines` allowed Node 22.18+, but a one-off CI run on 22.18.0 failed 15 unit
+tests (D-090): `node:sqlite` "column index out of range" in the history and shortcut
+repositories, and a `windows-1252` bookmark file not decoded. Electron 45.5 itself runs
+Node 24.22 (`process.versions.node` under `ELECTRON_RUN_AS_NODE`), so the app was never
+affected; only the tools and unit tests, which run on the developer's Node, were.
+
+**Decision:** raise the floor to Node 24.11 (the first LTS release of the 24 line) in
+`engines`, README, AGENTS.md and development.md, instead of making the tests pass on
+Node 22.
+
+**Why:** unit tests then run on the same Node major as the app's main process, so
+`node:sqlite` and `TextDecoder` behave as in production. Supporting Node 22 would mean
+working around differences the shipped app never meets. CI already uses Node 24
+(`.nvmrc`), as does the Docker e2e image.
+
+**Not verified:** no run on exactly 24.11.0; CI uses the newest 24.x.

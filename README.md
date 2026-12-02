@@ -33,7 +33,7 @@ built around these principles:
 
 ## Getting started
 
-Requirements: Node.js 22.18+ and npm 11.
+Requirements: Node.js 24.11+ and npm 11.
 
 ```bash
 npm install
