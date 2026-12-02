@@ -1,5 +1,10 @@
 import type {
   AdblockException,
+  LoginExportOutcome,
+  LoginImportOutcome,
+  LoginRevealOutcome,
+  LoginSummaryState,
+  PasswordsStatus,
   AdblockListsState,
   AppInfo,
   Bookmark,
@@ -191,6 +196,27 @@ export interface InternalBridge {
     removeException(site: string): Promise<void>
     /** The filter lists in use and the last update check. */
     getLists(): Promise<AdblockListsState>
+  }
+  /**
+   * dainamo://passwords only (D17). Logins are named by id. Passwords come back only from
+   * `reveal`, after re-authentication; copying and exporting happen in main.
+   */
+  readonly passwords: {
+    status(): Promise<PasswordsStatus>
+    list(): Promise<LoginSummaryState[]>
+    reveal(id: number): Promise<LoginRevealOutcome>
+    copy(id: number): Promise<{ outcome: 'copied' | 'denied' | 'missing' }>
+    edit(
+      id: number,
+      changes: { readonly username?: string; readonly password?: string },
+    ): Promise<{ outcome: 'edited' | 'missing' | 'conflict' }>
+    remove(id: number): Promise<void>
+    listNeverSaved(): Promise<{ origin: string; addedAt: number }[]>
+    removeNeverSaved(origin: string): Promise<void>
+    exportCsv(): Promise<LoginExportOutcome>
+    importCsv(): Promise<LoginImportOutcome>
+    /** Saved logins changed (anywhere). Returns an unsubscribe function. */
+    onChanged(listener: () => void): () => void
   }
   /** dainamo://downloads only. Downloads are named by id; a page never sends a path. */
   readonly downloads: {

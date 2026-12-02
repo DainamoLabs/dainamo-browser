@@ -20,6 +20,13 @@ import {
   MAX_AUTH_USERNAME_LENGTH,
 } from '../http-auth'
 import {
+  MAX_LOGIN_ORIGIN_LENGTH,
+  MAX_LOGIN_PASSWORD_LENGTH,
+  MAX_LOGIN_USERNAME_LENGTH,
+  MAX_NEVER_SAVED_SITES,
+  MAX_SAVED_LOGINS,
+} from '../passwords'
+import {
   MAX_PERMISSION_ORIGIN_LENGTH,
   PERMISSION_DECISIONS,
   SITE_PERMISSIONS,
@@ -532,6 +539,7 @@ export const PAGE_SETTABLE_SETTING_KEYS = [
   'performance.discardTabs',
   'adblock.enabled',
   'adblock.updateLists',
+  'passwords.offerToSave',
 ] as const satisfies readonly SettingKey[]
 
 /**
@@ -650,6 +658,53 @@ export const suggestionPointerSchema = z.strictObject({
 })
 
 const anchorCoordinate = z.number().int().min(0).max(10_000)
+
+/** Why logins cannot be saved: no keyring (Linux), or the OS encryption is unavailable. */
+export const loginUnavailableReasonSchema = z.enum(['no-keyring', 'unavailable'])
+
+/**
+ * A tab's password manager state (D17): whether its page's exact origin has saved logins
+ * (the address bar's key) and the offer to save one. The offer never carries the password:
+ * main keeps it until the user answers.
+ */
+export const loginTabStateSchema = z.object({
+  tabId: tabIdSchema,
+  /** The committed page's login origin; null for anything but http(s) pages. */
+  origin: z.string().max(MAX_LOGIN_ORIGIN_LENGTH).nullable(),
+  hasLogins: z.boolean(),
+  offer: z
+    .object({
+      id: z.number().int().positive(),
+      /** `unavailable`: the login cannot be saved here (`reason` says why). */
+      kind: z.enum(['save', 'update', 'unavailable']),
+      origin: z.string().max(MAX_LOGIN_ORIGIN_LENGTH),
+      username: z.string().max(MAX_LOGIN_USERNAME_LENGTH),
+      /** The site is on plain http (not loopback): the password travelled unencrypted. */
+      insecure: z.boolean(),
+      reason: loginUnavailableReasonSchema.nullable(),
+    })
+    .nullable(),
+})
+
+/** A saved login on dainamo://passwords: never its password. */
+export const loginSummarySchema = z.object({
+  id: z.number().int().positive(),
+  origin: z.string().max(MAX_LOGIN_ORIGIN_LENGTH),
+  username: z.string().max(MAX_LOGIN_USERNAME_LENGTH),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  lastUsedAt: z.number().nullable(),
+  timesUsed: z.number().int().min(0),
+})
+
+/** Whether logins can be saved, and how a reveal is re-authenticated (D-104, D-107). */
+export const passwordsStatusSchema = z.object({
+  available: z.boolean(),
+  reason: loginUnavailableReasonSchema.nullable(),
+  reauth: z.enum(['touch-id', 'none', 'test']),
+})
+
+export const loginIdSchema = z.number().int().positive()
 
 const noRequest = z.undefined()
 const noResponse = z.void()
@@ -804,6 +859,157 @@ export const invokeContract = {
     request: noRequest,
     response: adblockListsStateSchema,
     access: { internal: ['settings'] },
+  },
+  /** The password manager's state of a tab of this window (D17): key button and offer. */
+  'passwords:get-tab-state': {
+    request: tabRequest,
+    response: loginTabStateSchema,
+    access: { chrome: true },
+  },
+  /** The user's answer to a tab's offer to save a login. */
+  'passwords:resolve-offer': {
+    request: z.strictObject({
+      tabId: tabIdSchema,
+      offerId: z.number().int().positive(),
+      action: z.enum(['save', 'never', 'dismiss']),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /**
+   * The user names saved for the exact origin of the tab's committed page (the key button's
+   * chooser). Main reads the origin from the tab, never from the browser UI.
+   */
+  'passwords:accounts': {
+    request: tabRequest,
+    response: z.object({
+      origin: z.string().max(MAX_LOGIN_ORIGIN_LENGTH).nullable(),
+      insecure: z.boolean(),
+      accounts: z
+        .array(
+          z.object({
+            id: loginIdSchema,
+            username: z.string().max(MAX_LOGIN_USERNAME_LENGTH),
+          }),
+        )
+        .max(MAX_SAVED_LOGINS),
+    }),
+    access: { chrome: true },
+  },
+  /**
+   * Fills a saved login into the tab's page, on the user's click in the chooser: only if
+   * the login's origin is exactly the committed page's. The password never leaves main.
+   */
+  'passwords:fill': {
+    request: z.strictObject({ tabId: tabIdSchema, loginId: loginIdSchema }),
+    response: z.object({ outcome: z.enum(['filled', 'no-field', 'refused']) }),
+    access: { chrome: true },
+  },
+  /** The saved login for a tab's HTTP sign-in prompt (D-046), to prefill its user name. */
+  'passwords:auth-saved': {
+    request: z.strictObject({ tabId: tabIdSchema, requestId: z.number().int().positive() }),
+    response: z
+      .object({ id: loginIdSchema, username: z.string().max(MAX_LOGIN_USERNAME_LENGTH) })
+      .nullable(),
+    access: { chrome: true },
+  },
+  /** Signs a tab's HTTP sign-in prompt in with a saved login (main supplies the password). */
+  'passwords:auth-sign-in': {
+    request: z.strictObject({
+      tabId: tabIdSchema,
+      requestId: z.number().int().positive(),
+      loginId: loginIdSchema,
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** Whether logins can be saved here, and the kind of re-authentication. */
+  'passwords:status': {
+    request: noRequest,
+    response: passwordsStatusSchema,
+    access: { internal: ['passwords'] },
+  },
+  /** Every saved login, without passwords. */
+  'passwords:list': {
+    request: noRequest,
+    response: z.array(loginSummarySchema).max(MAX_SAVED_LOGINS),
+    access: { internal: ['passwords'] },
+  },
+  /** Shows a login's password after re-authentication (D-107). */
+  'passwords:reveal': {
+    request: z.strictObject({ id: loginIdSchema }),
+    response: z.discriminatedUnion('outcome', [
+      z.object({
+        outcome: z.literal('revealed'),
+        password: z.string().max(MAX_LOGIN_PASSWORD_LENGTH),
+      }),
+      z.object({ outcome: z.enum(['denied', 'missing']) }),
+    ]),
+    access: { internal: ['passwords'] },
+  },
+  /** Copies a login's password to the clipboard in main, after re-authentication. */
+  'passwords:copy': {
+    request: z.strictObject({ id: loginIdSchema }),
+    response: z.object({ outcome: z.enum(['copied', 'denied', 'missing']) }),
+    access: { internal: ['passwords'] },
+  },
+  /** Changes a login's user name and/or password. */
+  'passwords:edit': {
+    request: z
+      .strictObject({
+        id: loginIdSchema,
+        username: z.string().max(MAX_LOGIN_USERNAME_LENGTH).optional(),
+        password: z.string().min(1).max(MAX_LOGIN_PASSWORD_LENGTH).optional(),
+      })
+      .refine((value) => value.username !== undefined || value.password !== undefined),
+    response: z.object({ outcome: z.enum(['edited', 'missing', 'conflict']) }),
+    access: { internal: ['passwords'] },
+  },
+  'passwords:remove': {
+    request: z.strictObject({ id: loginIdSchema }),
+    response: noResponse,
+    access: { internal: ['passwords'] },
+  },
+  /** Sites where the user chose "Never" (D-105). */
+  'passwords:list-never-saved': {
+    request: noRequest,
+    response: z
+      .array(z.object({ origin: z.string().max(MAX_LOGIN_ORIGIN_LENGTH), addedAt: z.number() }))
+      .max(MAX_NEVER_SAVED_SITES),
+    access: { internal: ['passwords'] },
+  },
+  'passwords:remove-never-saved': {
+    request: z.strictObject({ origin: z.string().min(1).max(MAX_LOGIN_ORIGIN_LENGTH) }),
+    response: noResponse,
+    access: { internal: ['passwords'] },
+  },
+  /**
+   * Exports every login to a CSV file the user picks in a native dialog, after
+   * re-authentication (D-108). The file holds passwords in plain text: the page warns first.
+   */
+  'passwords:export': {
+    request: noRequest,
+    response: z.object({
+      outcome: z.enum(['saved', 'cancelled', 'denied', 'failed', 'busy']),
+      count: z.number().int().min(0),
+    }),
+    access: { internal: ['passwords'] },
+  },
+  /** Imports logins from a CSV file the user picks in a native dialog (D-108). */
+  'passwords:import': {
+    request: noRequest,
+    response: z.object({
+      outcome: z.enum(['imported', 'cancelled', 'failed', 'busy', 'unavailable']),
+      reason: z
+        .enum(['too-large', 'not-csv', 'no-columns', 'too-many-rows', 'unreadable'])
+        .nullable(),
+      imported: z.number().int().min(0),
+      duplicates: z.number().int().min(0),
+      conflicts: z.number().int().min(0),
+      invalid: z.number().int().min(0),
+      skipped: z.number().int().min(0),
+    }),
+    access: { internal: ['passwords'] },
   },
   /** Forgets a decision, so the site is asked again next time. */
   'permissions:revoke': {
@@ -1597,6 +1803,16 @@ export const eventContract = {
     payload: adblockTabStateSchema,
     access: { chrome: true },
   },
+  /** A tab's password manager state changed: its page, its logins or its offer (D17). */
+  'passwords:tab-state-changed': {
+    payload: loginTabStateSchema,
+    access: { chrome: true },
+  },
+  /** Saved logins or the "Never saved" list changed. */
+  'passwords:changed': {
+    payload: z.strictObject({}),
+    access: { internal: ['passwords'] },
+  },
   /** The AI sidebar was opened, closed or resized (from any window, or a shortcut). */
   'sidebar:state-changed': {
     payload: aiSidebarStateSchema,
@@ -1656,6 +1872,14 @@ export type MutedSite = z.output<typeof mutedSiteSchema>
 export type AdblockTabState = z.output<typeof adblockTabStateSchema>
 export type AdblockException = z.output<typeof adblockExceptionSchema>
 export type AdblockListsState = z.output<typeof adblockListsStateSchema>
+export type LoginTabState = z.output<typeof loginTabStateSchema>
+export type LoginOffer = NonNullable<LoginTabState['offer']>
+export type LoginSummaryState = z.output<typeof loginSummarySchema>
+export type PasswordsStatus = z.output<typeof passwordsStatusSchema>
+export type LoginAccounts = InvokeResponse<'passwords:accounts'>
+export type LoginRevealOutcome = InvokeResponse<'passwords:reveal'>
+export type LoginImportOutcome = InvokeResponse<'passwords:import'>
+export type LoginExportOutcome = InvokeResponse<'passwords:export'>
 export type ContentInsets = z.output<typeof contentInsetsSchema>
 export type SearchEngineInfo = z.output<typeof searchEngineInfoSchema>
 export type TabLoadError = NonNullable<TabState['error']>

@@ -120,6 +120,9 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     db.prepare("INSERT INTO muted_sites VALUES ('https://a.example', 7)").run()
     db.prepare("INSERT INTO session_tab_groups VALUES (0, 1, 'G', 'blue', 0)").run()
   },
+  11: (db) => {
+    db.prepare("INSERT INTO adblock_exceptions VALUES ('news.example', 8)").run()
+  },
 }
 
 /**

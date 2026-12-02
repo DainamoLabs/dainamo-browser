@@ -14,6 +14,7 @@ export const SENDERS = {
   newtab: 5,
   downloads: 6,
   suggestions: 7,
+  passwords: 10,
   unknown: 99,
 } as const
 
@@ -28,6 +29,7 @@ const SURFACES = new Map<number, Surface>([
   [SENDERS.newtab, { kind: 'internal', host: 'newtab' }],
   [SENDERS.downloads, { kind: 'internal', host: 'downloads' }],
   [SENDERS.suggestions, { kind: 'suggestions' }],
+  [SENDERS.passwords, { kind: 'internal', host: 'passwords' }],
   [OTHER_SETTINGS, { kind: 'internal', host: 'settings' }],
 ])
 

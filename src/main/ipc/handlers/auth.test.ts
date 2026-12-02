@@ -11,7 +11,9 @@ beforeEach(() => {
   router = createTestRouter()
   resolveAuthRequest = vi.fn<TabManager['resolveAuthRequest']>()
   registerAuthHandlers(router.router, (id) =>
-    id === SENDERS.chrome ? { resolveAuthRequest } : undefined,
+    id === SENDERS.chrome
+      ? { resolveAuthRequest, authRequestOf: () => null, contentsIdOf: () => 9 }
+      : undefined,
   )
 })
 
@@ -89,5 +91,42 @@ describe('auth IPC handlers', () => {
       ).resolves.toMatchObject(forbidden)
     }
     expect(resolveAuthRequest).not.toHaveBeenCalled()
+  })
+
+  it('tells the password manager of typed credentials for the prompt shown (D17)', async () => {
+    const answered = vi.fn()
+    const request = {
+      id: 5,
+      kind: 'server' as const,
+      origin: 'https://a.example',
+      realm: 'r',
+      retry: false,
+      insecure: false,
+      takeFocus: false,
+    }
+    const local = createTestRouter()
+    registerAuthHandlers(
+      local.router,
+      () => ({ resolveAuthRequest, authRequestOf: () => request, contentsIdOf: () => 9 }),
+      answered,
+    )
+    await local.call('auth:resolve-request', SENDERS.chrome, {
+      tabId: 2,
+      requestId: 5,
+      credentials,
+    })
+    expect(answered).toHaveBeenCalledWith(9, 2, request, credentials)
+    // A stale prompt id, or a cancel, is not an answer to offer.
+    await local.call('auth:resolve-request', SENDERS.chrome, {
+      tabId: 2,
+      requestId: 4,
+      credentials,
+    })
+    await local.call('auth:resolve-request', SENDERS.chrome, {
+      tabId: 2,
+      requestId: 5,
+      credentials: null,
+    })
+    expect(answered).toHaveBeenCalledTimes(1)
   })
 })

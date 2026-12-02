@@ -223,6 +223,19 @@ const bridge: ChromeBridge = Object.freeze({
     onTabStateChanged: (listener: Parameters<ChromeBridge['adblock']['onTabStateChanged']>[0]) =>
       subscribe('adblock:tab-state-changed', listener),
   }),
+  passwords: Object.freeze({
+    getTabState: (tabId: number) => invoke('passwords:get-tab-state', { tabId }),
+    resolveOffer: (tabId: number, offerId: number, action: 'save' | 'never' | 'dismiss') =>
+      invoke('passwords:resolve-offer', { tabId, offerId, action }),
+    accounts: (tabId: number) => invoke('passwords:accounts', { tabId }),
+    fill: (tabId: number, loginId: number) => invoke('passwords:fill', { tabId, loginId }),
+    authSaved: (tabId: number, requestId: number) =>
+      invoke('passwords:auth-saved', { tabId, requestId }),
+    authSignIn: (tabId: number, requestId: number, loginId: number) =>
+      invoke('passwords:auth-sign-in', { tabId, requestId, loginId }),
+    onTabStateChanged: (listener: Parameters<ChromeBridge['passwords']['onTabStateChanged']>[0]) =>
+      subscribe('passwords:tab-state-changed', listener),
+  }),
   downloads: Object.freeze({
     getSummary: () => invoke('downloads:get-summary'),
     showPage: () => invoke('downloads:show-page'),

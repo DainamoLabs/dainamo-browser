@@ -106,3 +106,41 @@ export async function chooseSavePath(
   if (result.canceled || result.filePath === '') return null
   return result.filePath
 }
+
+/** A password CSV file to import (D-108). */
+export async function chooseLoginImportFile(
+  uiContentsId: number,
+): Promise<string | null | undefined> {
+  const parent = windowOf(uiContentsId)
+  if (parent === undefined) return undefined
+  const result = await dialogs.run(parent.id, () =>
+    dialog.showOpenDialog(parent, {
+      title: 'Import passwords',
+      buttonLabel: 'Import',
+      properties: ['openFile'],
+      filters: [{ name: 'CSV files', extensions: ['csv'] }],
+    }),
+  )
+  if (result.canceled) return null
+  return result.filePaths[0] ?? null
+}
+
+/** Where to save exported passwords (D-108). */
+export async function chooseLoginExportPath(
+  uiContentsId: number,
+  defaultPath: string,
+): Promise<string | null | undefined> {
+  const parent = windowOf(uiContentsId)
+  if (parent === undefined) return undefined
+  const result = await dialogs.run(parent.id, () =>
+    dialog.showSaveDialog(parent, {
+      title: 'Export passwords',
+      buttonLabel: 'Export',
+      defaultPath,
+      filters: [{ name: 'CSV files', extensions: ['csv'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    }),
+  )
+  if (result.canceled || result.filePath === '') return null
+  return result.filePath
+}

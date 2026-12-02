@@ -764,6 +764,78 @@ It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websock
   log file holds neither. Chromium caches them for the session; "Clear browsing data"
   clears that cache (`clearAuthCache`).
 
+### Password manager (D17)
+
+- **Storage** (D-104): user names and passwords are encrypted one by one with
+  `safeStorage` (async API) before they reach SQLite; only the origin is plain text. On
+  Linux the app encrypts a probe value once the encryptor is set up and reads its tag: only
+  a keyring key (`v11` Secret Service or KWallet, `v12` portal) with a `gnome_libsecret` or
+  `kwallet*` backend counts. Chromium's fixed fallback key (`v10`, derived from a public
+  password, used whenever no keyring answers), `basic_text` and `unknown` are refused:
+  nothing is saved, and the offer bar and dainamo://passwords say why. Linux CI checks both
+  outcomes on the packaged app, with and without an unlocked GNOME Keyring. Deleting a login
+  or replacing its user name or password uses SQLite's `secure_delete` and truncates the
+  write-ahead log, so the old encrypted values do not linger in the profile's free pages.
+  Passwords never enter settings, the session file, history, logs or crash reports; log
+  calls carry ids and outcomes only, and unit tests check the logs hold no user name or
+  password.
+- **Capture** (D-105): a fixed script in isolated world 1104 (no page-supplied code; the
+  page cannot see or call it) listens to trusted events only, in the main frame and its
+  same-origin frames. Main reads it only at these moments: the user's mouse press or Enter
+  in the page, 60 and 400 ms after a click or Enter, a 300 ms pause in the user's typing,
+  the start of a main-frame navigation the page started (not a typed address, reload, back
+  or forward), 1.2, 2.5 and 5 s after a click or Enter without navigation, and once the
+  next page of a sign-in has loaded. It drops any answer whose origin is not the committed
+  page's, and forgets what it read after 10 s (a typed-in form) or 30 s (a submitted login
+  whose page never commits). A login is offered only after a commit under 400 and, on the
+  same origin, a loaded page without a password field (a form shown again with 200 is a
+  failed sign-in: no "Update" over a good password). Nothing is saved without the user's
+  Save in a browser-UI bar (activation delay, D-046's clickjacking guard). Never in private
+  windows, which also count no use when they fill (D-051); "Never for this site" and the
+  setting are respected. Plain http is offered with a warning.
+- **Opaque origins** (D-106): a page whose origin is opaque although its URL is a site's (a
+  `Content-Security-Policy: sandbox` document, whose script the site cannot trust) gets no
+  key, no fill and no capture: main requires `mainFrame.origin` to equal the URL's origin,
+  and the page scripts use each document's own `window.origin`, refusing `"null"`.
+- **Filling** (D-106): only after the user clicks the address bar's key and picks an
+  account; never on page load. Main checks the login's origin equals the tab's committed
+  origin exactly (scheme, host, port: no subdomains, no https login on an http page), then
+  the fill script checks the origin of each document it fills and skips cross-origin and
+  opaque frames, following focus only through same-origin frames; `document.domain` does
+  not widen it. If the page navigated before the script ran, the script refuses the new
+  document. Values are embedded as JSON data, never as code. The browser UI never receives
+  a password: fills and the HTTP prompt's saved sign-in happen in main. Removing main's
+  origin check fails 2 unit tests; removing a frame or opaque-origin check in the script
+  fails 1 to 3 unit tests each (frames, focus in a frame, `document.domain`, a navigation
+  between the check and the fill, run with the real script); the e2e tests check an https
+  login is refused on the http page, a cross-origin frame stays empty, and a CSP-sandboxed
+  page is neither filled nor captured (that test fails without the guards).
+- **IPC**: the browser UI names tabs of its own window (`passwords:get-tab-state`,
+  `resolve-offer`, `accounts`, `fill`, `auth-saved`, `auth-sign-in`), never origins or
+  passwords. Only `dainamo://passwords` lists, reveals, copies, edits, removes, exports and
+  imports; Settings has only the `passwords.offerToSave` switch. Payloads are bounded
+  (user name 1,024, password 4,096, origin 300 characters).
+- **Re-authentication** (D-107): reveal, copy and export ask for Touch ID on macOS (60 s
+  per page). Once Touch ID was offered, its becoming unavailable (lid closed) refuses them
+  rather than skipping the prompt. Windows, Linux and Macs without Touch ID have no OS
+  prompt Electron can use: they ask nothing, the page says so, and an export must be
+  confirmed by typing "export". A copied password goes to the clipboard with the OS's
+  "concealed" marker (macOS `org.nspasteboard.ConcealedType`, Windows
+  `ExcludeClipboardContentFromMonitorProcessing`, KDE's `x-kde-passwordManagerHint`), so
+  clipboard managers and history that honour it skip it; it is cleared after 30 s and at
+  quit, only if the clipboard still holds it (main keeps its SHA-256 only).
+- **Files** (D-108): export warns that the file is plain text (and that a spreadsheet may
+  run cells starting with `=` as formulas: values are not prefixed, as in Chrome's format),
+  re-authenticates or asks for the typed confirmation, offers Downloads, and writes
+  atomically with mode 0600 on macOS and Linux (Windows ignores the mode: the file gets the
+  folder's ACL). Import reads at most 4 MB (regular files only, non-blocking open), with a
+  strict CSV parser bounded in rows, columns and field size; rows that are not http(s)
+  origins without credentials are dropped.
+- **Test substitutes** (D-109): `DAINAMO_E2E_FAKE_SAFE_STORAGE` and `DAINAMO_E2E_REAUTH`
+  work only when `app.isPackaged` is false; the packaged smoke test checks they are
+  ignored. The Linux encryption check runs only with both `--dainamo-check-login-encryption`
+  and `DAINAMO_SMOKE_LOGIN_ENCRYPTION_CHECK=1`; it encrypts a probe value and saves nothing.
+
 ### PDF viewer (D3)
 
 - Electron's built-in viewer, with no `plugins` setting (D-047). PDFium parses the

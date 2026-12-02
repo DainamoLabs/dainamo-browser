@@ -76,6 +76,10 @@ function AuthPrompt({
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [engaged, setEngaged] = useState(false)
+  /** A login saved for the site (D17): its user name is filled in, its password stays in main. */
+  const [saved, setSaved] = useState<{ readonly id: number; readonly username: string } | null>(
+    null,
+  )
   const section = useRef<HTMLElement>(null)
   const usernameField = useRef<HTMLInputElement>(null)
   const focusing = useRef(false)
@@ -95,6 +99,27 @@ function AuthPrompt({
     usernameField.current?.focus()
     focusing.current = false
   }, [request.takeFocus, lastKeyAt])
+
+  useEffect(() => {
+    if (request.kind !== 'server') return undefined
+    let current = true
+    bridge.passwords.authSaved(tabId, request.id).then(
+      (login) => {
+        if (!current || login === null) return
+        setSaved(login)
+        // Only into an untouched field: never over what the user typed.
+        setUsername((typed) => (typed === '' ? login.username : typed))
+      },
+      (error: unknown) => {
+        console.error('[auth] reading the saved login failed', { tabId }, error)
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [tabId, request.id, request.kind])
+  /** Signing in with the saved login: its user name unchanged and no password typed. */
+  const usesSaved = saved !== null && password === '' && username === saved.username
 
   /** A field got the focus: from the user (a click, Tab), unless the prompt moved it there. */
   const onFieldFocus = () => {
@@ -172,7 +197,14 @@ function AuthPrompt({
           event.preventDefault()
           // Enter in a field counts like a keyboard click: only once the delay has passed, and
           // only once the user has engaged with the prompt.
-          if (engaged && guard.accepts({ detail: 0 })) answer({ username, password })
+          if (!engaged || !guard.accepts({ detail: 0 })) return
+          if (usesSaved) {
+            bridge.passwords.authSignIn(tabId, request.id, saved.id).catch((error: unknown) => {
+              console.error('[auth] signing in with the saved login failed', { tabId }, error)
+            })
+          } else {
+            answer({ username, password })
+          }
         }}
       >
         <label htmlFor={usernameId} className="shrink-0 text-[12px] text-text-muted">
@@ -202,6 +234,8 @@ function AuthPrompt({
           id={passwordId}
           type="password"
           data-testid="auth-password"
+          data-saved={usesSaved}
+          placeholder={usesSaved ? 'Saved password' : undefined}
           value={password}
           maxLength={MAX_AUTH_PASSWORD_LENGTH}
           autoComplete="off"

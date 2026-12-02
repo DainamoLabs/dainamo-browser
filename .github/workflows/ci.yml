@@ -148,6 +148,18 @@ jobs:
         if: runner.os != 'Linux'
         run: npm run test:packaged
 
+      # D-104: the smoke test above checks that logins are refused without a keyring; here a
+      # session bus with an unlocked GNOME Keyring must give the keyring's key instead.
+      - name: Login encryption with an unlocked GNOME Keyring (Xvfb)
+        if: ${{ !cancelled() && steps.unpacked.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            dbus-run-session -- sh -c \
+            'printf "ci-keyring" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && node scripts/smoke-packaged.ts --login-keyring'
+
       # Installers are built and tested even when the unpacked app's smoke test failed.
       - id: installers
         name: Build the installers

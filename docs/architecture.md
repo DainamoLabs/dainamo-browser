@@ -1175,6 +1175,28 @@ browsing sessions are set up (D-095 to D-099):
   `AdBlockingCard` uses `adblock.enabled`, `adblock.updateLists` and
   `adblock:list-exceptions`, `adblock:remove-exception`, `adblock:get-lists`.
 
+### Password manager (D17)
+
+- `src/main/passwords/`: `login-cipher.ts` (safeStorage wrapper, Linux keyring check by
+  the probe's tag, e2e substitute), `login-store.ts` (encryption, in-memory set of origins
+  with logins), `page-scripts.ts` (the fixed isolated-world scripts, world 1104, and the
+  pure `chooseLogin` heuristic), `tab-logins.ts` (one per tab webContents: when to read the
+  page, what counts as a successful sign-in, opaque origins, filling), `password-manager.ts`
+  (offers, filling, HTTP prompts, reveal/copy/edit/export/import; Electron-free),
+  `reauth.ts` (Touch ID or none), `concealed-clipboard.ts` (the OS's "concealed" clipboard
+  markers), `login-csv.ts` and `setup.ts` (wiring, dialogs, files, the smoke test's
+  encryption check). `page-testing.ts` is a fake DOM for running the page scripts in unit
+  tests. Storage: `storage/login-repository.ts` (deletes and replaced values with
+  `secure_delete`), migration 012.
+- Flow: capture → `submitted` → an offer kept in main with its password (3 min) → the
+  browser UI shows `LoginTabState` (no password) → `passwords:resolve-offer`. The key
+  (`LoginKeyButton` in the address bar) and its chooser bar (`LoginChooserPanel`) ask
+  `passwords:accounts` and `passwords:fill`; the offer bar is `LoginOfferBar`. The HTTP
+  sign-in prompt asks `passwords:auth-saved` and `passwords:auth-sign-in`, and
+  `auth:resolve-request` tells the manager of typed credentials (`AuthAnsweredHook`).
+- `dainamo://passwords` (`renderer/internal/passwords/`) is its own IPC surface; Settings →
+  Privacy → Passwords holds the offer switch and a link.
+
 ### Window chrome
 
 Every platform uses `titleBarStyle: "hidden"` plus `titleBarOverlay`, which turns on the

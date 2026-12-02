@@ -38,6 +38,7 @@ import {
   typedAhead,
 } from './address-suggestions'
 import { BookmarkStar } from './BookmarkStar'
+import { LoginKeyButton } from './LoginChooser'
 import { PageIconDrag } from './PageIconDrag'
 import { SecurityIndicator, type AddressSecurity } from './SecurityIndicator'
 import { ZoomIndicator } from './ZoomIndicator'
@@ -393,6 +394,7 @@ export function AddressBar() {
       {!editing && tab !== null && tab.zoomPercent !== 100 && (
         <ZoomIndicator tabId={tab.id} percent={tab.zoomPercent} />
       )}
+      {!editing && <LoginKeyButton />}
       {!editing && <BookmarkStar />}
     </div>
   )

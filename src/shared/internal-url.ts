@@ -5,7 +5,14 @@
 export const INTERNAL_SCHEME = 'dainamo'
 
 /** Hosts that serve internal pages. Anything else on the scheme is rejected. */
-export const INTERNAL_HOSTS = ['newtab', 'settings', 'history', 'bookmarks', 'downloads'] as const
+export const INTERNAL_HOSTS = [
+  'newtab',
+  'settings',
+  'history',
+  'bookmarks',
+  'downloads',
+  'passwords',
+] as const
 
 export type InternalHost = (typeof INTERNAL_HOSTS)[number]
 

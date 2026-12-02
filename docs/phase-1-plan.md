@@ -2295,6 +2295,121 @@ that first-load cost (only `first-load.spec.ts` looks at it). CI keeps one e2e r
 28 s, no web request involved; it passed its five repeats here) and
 `local-network.spec.ts` 155 (macOS, not investigated).
 
+### D17 — Built-in password manager
+
+- Storage (D-104): migration 012 (`logins`: origin, user name and password each encrypted
+  with `safeStorage`'s async API, created/updated/last-used times, times used;
+  `logins_never_saved`). On Linux, a probe value's ciphertext tag must show a keyring key
+  (`v11`/`v12`, not Chromium's fixed `v10` fallback) and the backend must be GNOME Keyring or
+  KWallet; otherwise nothing is saved and the UI says why. Deletes and replaced values use
+  SQLite's `secure_delete` and truncate the write-ahead log. Origins with logins are kept in
+  memory for the address bar's key. Passwords never enter settings, the session, logs or
+  history, and never reach the browser UI renderer.
+- Capture (D-105): a fixed script in isolated world 1104 on regular windows' tabs, trusted
+  events only, main frame and same-origin frames, never on an opaque-origin page. Main reads
+  it when the user presses the mouse or Enter in the page, 60 and 400 ms after a click or
+  Enter, after a 300 ms pause in typing, at a main-frame navigation the page started (not
+  typed, reload, back or forward), a few seconds after a submit without navigation
+  (single-page apps: the password field is gone), and once a sign-in's next page has
+  loaded. Offered only after the next page commits with a status under 400 and, on the
+  same origin, shows no password field (a form shown again with 200 is a failed sign-in),
+  or once the field disappeared: Save / Update, "Never for this site", "Not now", in a
+  browser-UI bar with the activation delay. Plain http (not loopback) is offered with a
+  warning. Never in private windows (which count no use when they fill either); off with
+  `passwords.offerToSave`. An HTTP sign-in prompt's typed credentials are offered once its
+  page loads.
+- Filling (D-106): the key in the address bar appears only for exact-origin logins (scheme,
+  host, port) on a page whose main-frame origin is its URL's (not a CSP-sandboxed page);
+  its chooser bar lists the user names; picking one fills in main (focused login form, else
+  the first visible password field, same-origin frames only, each document's
+  `window.origin` checked, `"null"` refused). No subdomain or public-suffix matching, no
+  https login on http. Private windows may fill. The HTTP prompt prefills the saved user
+  name and signs in with the saved password only when the user clicks Sign in.
+- Managing (D-107, D-108): `dainamo://passwords` (its own IPC surface) lists and searches
+  logins, edits, deletes, shows the "Never saved" sites, reveals and copies (Touch ID on
+  macOS, refused if Touch ID became unavailable after being offered; nothing to ask
+  elsewhere, stated on the page), exports Chrome-format CSV after a warning (including the
+  spreadsheet-formula caveat) and re-authentication, or a typed "export" where there is
+  none (Downloads by default, mode 0600 on macOS and Linux), and imports Chrome, Firefox and
+  Safari CSV (strict, bounded parser). A copied password carries the OS's "concealed"
+  clipboard marker and is cleared after 30 s and at quit if it is still there. Settings →
+  Privacy → Passwords: the offer switch and a link. Direct import from other browsers'
+  password stores: researched and left out (D-108).
+- Tests (D-109): `DAINAMO_E2E_FAKE_SAFE_STORAGE=1` and `DAINAMO_E2E_REAUTH=allow|deny|none`,
+  unpackaged only; the packaged smoke test checks they are ignored, and on Linux checks the
+  real encryption with and without an unlocked GNOME Keyring.
+- Not built: a password generator (optional in the brief).
+
+**Status: done (2026-12-02).** Verified results on macOS arm64, after a security review:
+
+- `npm run check` passes: 2,395 unit tests in 193 files. New (137 tests: 136 in 12 new
+  files, 1 in `auth.test.ts`): login origins (exact scheme/host/port, IDN punycode and a
+  Cyrillic lookalike, subdomains, credentials and other schemes refused); the cipher (round
+  trip; on Linux the probe's tag `v10` or unknown refused whatever the backend says,
+  `basic_text`/`unknown`/other backends refused, `v11`/`v12` with a keyring backend
+  accepted, the backend and tag read only after set-up, the probe never stored; OS refusal,
+  no keychain access before use, the e2e substitute ignored when packaged);
+  re-authentication (Touch ID, cancel, refused once Touch ID was offered and can no longer
+  prompt, none on Windows/Linux, e2e answers unpackaged only, the 60 s window per page);
+  the repository and the store (encrypted at rest, new / same / update, edits with
+  conflicts, imports with duplicates and conflicts, "Never", a refusing cipher stores
+  nothing, no secrets logged, a deleted or replaced login's bytes gone from the database
+  file and its log); the capture heuristic (`chooseLogin` run as the page runs it), answer
+  validation, and the page scripts on a fake DOM (values as data, wrong and opaque origins,
+  missing fields, same-origin frames filled and cross-origin or opaque ones skipped, focus
+  followed through same-origin frames only, `document.domain` relaxation ignored, capture
+  installed on same-origin documents only, the sign-in-form check); the CSV parser; the
+  manager (offer after a successful commit only, never on an error status, never when the
+  next page shows the form again or the check cannot answer, in a private window or after
+  "Never", nothing taken from a browser-started navigation, peeked and submitted logins
+  forgotten by their timers, nothing on an opaque-origin page, an answer from another
+  origin ignored, stale offer ids, fill only for the exact origin and only when asked, a
+  page that navigated to another origin before the real fill script ran refused, no use
+  counted in a private window, HTTP prompt prefill and sign-in in main, reveal/copy after
+  re-authentication, copy marked concealed and falling back to plain text, clipboard
+  cleared only if unchanged and at quit, no password logged); the clipboard markers; the
+  smoke-test switch; the IPC handlers; the auth hook. Updated: migration seeds.
+- `npm run test:e2e` passes: 240 of 242 tests (1 skipped as before). The one failure,
+  `windows.spec.ts` 110 ("a menu command without a window"), needs the app to get OS focus,
+  which macOS denied while the user worked in another app (also with 3 repeats); it touches
+  no D17 code. New: `passwords.spec.ts` (11, with the D-109
+  substitutes): a form sign-in offered (no password in the browser UI), saved encrypted,
+  not filled on the next visit until the key is used, then filled; a single-page sign-in
+  captured, a 403 after submit not offered, "Never for this site" respected and listed; a
+  private window never offers but fills, and counts no use; a cross-origin frame neither
+  filled nor captured; a `Content-Security-Policy: sandbox` page of the site neither
+  filled (no key, `fill` refused) nor captured; a refused sign-in answered with 200 and the
+  form again offers no update and keeps the stored password, then a working one offers the
+  update; an https login refused on the http page of the same host; dainamo://passwords
+  reveal, copy (the clipboard holds the password and the OS's concealed marker), edit,
+  export (exact CSV), delete, import round trip and a hostile CSV; without OS
+  re-authentication an export needs "export" typed; re-authentication denied keeps the
+  password hidden and blocks export; an HTTP sign-in offered, then prefilled after the
+  auth cache is cleared, with no credentials sent until Sign in. Updated: bridge key lists,
+  internal hosts forbidden from Settings' API, the schema version and tables in
+  `storage.spec.ts`.
+- `npm run dist:dir && npm run test:packaged` passes: 21 archived files; a smoke run logs "password manager
+  ready" with `encryption: "os"` and no test substitutes while both are set (ignored). The
+  Linux runs (refusal without a keyring, `v11` with one) run in CI only.
+- Mutation checks (each restored byte for byte): main's exact-origin check in `fill`
+  removed: 2 unit tests fail; an automatic fill on page commit: 1. Linux tag check removed: 3. Touch ID refusal reverted to "let through": 2. Main-frame origin check removed: 1 (and
+  the CSP-sandbox e2e test fails with both origin guards removed). The script's `"null"`
+  refusal removed: 1; `location.origin` instead of `window.origin`: 3; the frame origin
+  check in `collect()` removed: 2; focus followed into any readable frame: 2; capture
+  installed on an opaque page: 1. `secure_delete` removed: 1; the WAL checkpoint removed: 1.
+
+Limitations: **Windows and Linux were never run locally** (CI only). The OS keychain is
+exercised only by Linux CI's smoke test (GNOME Keyring); macOS Keychain, DPAPI, KWallet and
+the portal are not tested automatically. Touch ID was not tried by hand. The concealed
+clipboard marker was checked on macOS only (AppKit lists `org.nspasteboard.ConcealedType`
+next to the text); on Windows and Linux only the e2e test sees the format listed. No
+passkeys, generator, sync, breach checks or address/card autofill. Capture heuristics are
+simple; a typed password followed by a page-started navigation within 10 s is offered too,
+and a sign-in whose next page shows a password field for another reason is not offered. No
+direct import from other browsers' stores. While the machine was idle (display asleep),
+repeated local e2e runs stalled the app for minutes (App Nap or timer throttling); the same
+spec passed when the user was active.
+
 ## Out of scope for Phase 1 (tracked)
 
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)

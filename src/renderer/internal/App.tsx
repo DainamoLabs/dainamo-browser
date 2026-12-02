@@ -3,6 +3,7 @@ import { BookmarksPage } from './bookmarks/BookmarksPage'
 import { DownloadsPage } from './downloads/DownloadsPage'
 import { HistoryPage } from './history/HistoryPage'
 import { NewTabPage } from './newtab/NewTabPage'
+import { PasswordsPage } from './passwords/PasswordsPage'
 import { PrivateNewTabPage } from './newtab/PrivateNewTabPage'
 import { SettingsPage } from './settings/SettingsPage'
 import { useIsPrivateWindow } from './use-window-kind'
@@ -20,6 +21,8 @@ export function App({ host }: { readonly host: InternalHost | null }) {
       return <SettingsPage />
     case 'downloads':
       return <DownloadsPage />
+    case 'passwords':
+      return <PasswordsPage />
     case null:
       return null
   }

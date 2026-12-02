@@ -152,6 +152,18 @@ keep logic in pure functions next to them and test those.
   list updates at a fixture with `DAINAMO_E2E_FILTER_LIST_URLS` set to
   `easylist=http://127.0.0.1:<port>/…,easyprivacy=http://127.0.0.1:<port>/…` (D-099).
   Both are ignored by packaged builds.
+- The password manager (D17) is on in every e2e test and uses the OS keychain only once a
+  login is saved or read. `passwords.spec.ts` replaces it with
+  `env: { DAINAMO_E2E_FAKE_SAFE_STORAGE: '1', DAINAMO_E2E_REAUTH: 'allow' }` (or `'deny'`,
+  or `'none'` for a machine without re-authentication) so no keychain or Touch ID prompt
+  appears (D-109); both are ignored by packaged builds. A test that signs in to a fixture
+  page may see the offer to save bar. The real encryption is checked only on Linux, by the
+  packaged smoke test: `node scripts/smoke-packaged.ts` checks logins are refused without a
+  keyring, and `--login-keyring`, run in a session with an unlocked GNOME Keyring, that
+  they are encrypted with it (D-104; CI's "Login encryption with an unlocked GNOME
+  Keyring" step shows how to start one with `dbus-run-session`).
+  `passwords.spec.ts` copies a password, so it overwrites the system clipboard (cleared
+  again at the app's quit).
 - Tests never use the internet. `tests/e2e/support/fixture-server.ts` serves pages from
   `127.0.0.1` (and https with a self-signed certificate where needed), records requests
   and can delay responses.

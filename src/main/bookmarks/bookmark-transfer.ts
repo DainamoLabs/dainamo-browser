@@ -35,13 +35,13 @@ export interface BookmarkTransfer {
  * Writes `data` to `path` atomically: into a temporary file next to it, then renamed over
  * it, so a crash never leaves a half-written file where the user asked for one.
  */
-export async function writeFileAtomic(path: string, data: string): Promise<void> {
+export async function writeFileAtomic(path: string, data: string, mode = 0o644): Promise<void> {
   const temporary = join(
     dirname(path),
     `.${basename(path)}.${randomBytes(6).toString('hex')}.dainamo-tmp`,
   )
   try {
-    await writeFile(temporary, data, { encoding: 'utf8', flag: 'wx', mode: 0o644 })
+    await writeFile(temporary, data, { encoding: 'utf8', flag: 'wx', mode })
     await rename(temporary, path)
   } catch (error) {
     await rm(temporary, { force: true })

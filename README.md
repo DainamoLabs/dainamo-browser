@@ -16,8 +16,9 @@ built around these principles:
 > navigation, history, bookmarks, a new-tab page, settings, session restore, downloads,
 > site permissions, keyboard shortcuts and a placeholder AI sidebar. Since then: find in
 > page, address-bar suggestions, printing and PDF viewing, multiple and private windows,
-> tab groups, browser import, local network protection and built-in ad and tracker
-> blocking (EasyList and EasyPrivacy, no extension needed). AI features arrive in
+> tab groups, browser import, local network protection, built-in ad and tracker
+> blocking (EasyList and EasyPrivacy, no extension needed) and a built-in password
+> manager (encrypted with the system keychain, filled only when you click the key). AI features arrive in
 > later phases (see the [roadmap](docs/roadmap.md)). Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned.

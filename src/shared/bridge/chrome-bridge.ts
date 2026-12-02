@@ -1,5 +1,7 @@
 import type {
   AdblockTabState,
+  LoginAccounts,
+  LoginTabState,
   AiSidebarState,
   AppInfo,
   AuthCredentials,
@@ -247,6 +249,25 @@ export interface ChromeBridge {
     setSiteAllowed(tabId: TabId, allowed: boolean): Promise<AdblockTabState>
     /** A tab's shield changed. Returns an unsubscribe function. */
     onTabStateChanged(listener: (state: AdblockTabState) => void): () => void
+  }
+  /**
+   * The password manager (D17): the address bar's key, its chooser and the offer to save a
+   * login. Tabs are named by id; main reads each tab's origin itself. No method returns a
+   * password: filling and saving happen in main.
+   */
+  readonly passwords: {
+    getTabState(tabId: TabId): Promise<LoginTabState>
+    resolveOffer(tabId: TabId, offerId: number, action: 'save' | 'never' | 'dismiss'): Promise<void>
+    /** The user names saved for the tab's page (exact origin). */
+    accounts(tabId: TabId): Promise<LoginAccounts>
+    /** Fills a saved login into the tab's page (the user picked it). */
+    fill(tabId: TabId, loginId: number): Promise<{ outcome: 'filled' | 'no-field' | 'refused' }>
+    /** The saved login for the tab's sign-in prompt `requestId` (D-046), if any. */
+    authSaved(tabId: TabId, requestId: number): Promise<{ id: number; username: string } | null>
+    /** Signs that prompt in with a saved login; main supplies the password. */
+    authSignIn(tabId: TabId, requestId: number, loginId: number): Promise<void>
+    /** A tab's state changed. Returns an unsubscribe function. */
+    onTabStateChanged(listener: (state: LoginTabState) => void): () => void
   }
   /** The toolbar's downloads button. */
   readonly downloads: {

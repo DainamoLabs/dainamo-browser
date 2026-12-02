@@ -608,7 +608,7 @@ test('only the settings page can use settings channels; web pages get no bridge'
       }
     })
 
-  for (const host of ['newtab', 'history', 'bookmarks', 'downloads']) {
+  for (const host of ['newtab', 'history', 'bookmarks', 'downloads', 'passwords']) {
     await ui.evaluate((url) => window.dainamo.tabs.create({ url }), `dainamo://${host}/`)
     const page = await tabPage(app, `dainamo://${host}/`)
     const results = await attempts(page)

@@ -88,6 +88,7 @@ test.describe('browser UI renderer', () => {
         'downloads',
         'find',
         'layout',
+        'passwords',
         'permissions',
         'platform',
         'search',

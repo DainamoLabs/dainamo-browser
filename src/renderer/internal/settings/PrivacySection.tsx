@@ -5,12 +5,13 @@ import { bridge } from '../bridge'
 import { AdBlockingCard } from './AdBlockingCard'
 import { ClearBrowsingDataDialog } from './ClearBrowsingDataDialog'
 import { MutedSitesCard } from './MutedSitesCard'
+import { PasswordsCard } from './PasswordsCard'
 import { SettingsCard, SettingsSection, StatusLine } from './SettingsControls'
 import { SitePermissionsCard } from './SitePermissionsCard'
 import type { SettingsState } from './use-settings'
 
 /**
- * Clearing browsing data, ad and tracker blocking (D15), per-site permission decisions
+ * Clearing browsing data, ad and tracker blocking (D15), passwords (D17), per-site permission decisions
  * (D-032) and muted sites (D-067).
  */
 export function PrivacySection({ state }: { readonly state: SettingsState }) {
@@ -45,6 +46,7 @@ export function PrivacySection({ state }: { readonly state: SettingsState }) {
         </StatusLine>
       )}
       <AdBlockingCard state={state} />
+      <PasswordsCard state={state} />
       <SitePermissionsCard />
       <MutedSitesCard />
       <ClearBrowsingDataDialog

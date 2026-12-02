@@ -3505,3 +3505,183 @@ users' proxy settings must apply); in-memory cookies (cookies must persist).
 removing it from what the test measures); a cookie lookup in the harness (opened the store
 in an order the product never uses); a test-only "ready" signal (the log lines are the
 app's ordinary diagnostics, as `browser UI loaded` is for the packaged smoke test).
+
+### D-104 — Saved logins encrypted one by one with safeStorage; refused without a keyring (2026-12-02)
+
+**Context:** D17 stores site passwords. Electron's `safeStorage` encrypts with the OS
+keychain (macOS Keychain, Windows DPAPI, Linux Secret Service or KWallet). On Linux,
+Chromium's async encryptor (`os_crypt_async`, as built into Electron 45) tries the key
+providers in order and uses the last one that gives a key: the XDG portal (tag `v12`, behind
+a feature flag), the Secret Service or KWallet (`v11`), then `PosixKeyProvider` (`v10`), a
+fixed key derived from the public password "peanuts". Without a keyring it falls back to `v10`
+and still reports encryption as available: encryption anyone can undo.
+`getSelectedStorageBackend()` names the sync backend Chromium picked from the desktop and
+`--password-store`: `basic_text` (desktop not recognised, or `--password-store=basic`),
+`gnome_libsecret`, `kwallet*`, or `unknown` before the app is ready. It does not say whether
+a keyring answered.
+
+**Decision:** migration 012 adds `logins` (origin in plain text, user name and password as
+separate `safeStorage` blobs, created/updated/last-used times, times used) and
+`logins_never_saved`. Each value is encrypted on its own with the async API
+(`encryptStringAsync`), so nothing blocks the main process. On Linux, the first time logins
+are read or saved, the app sets the encryptor up (`isAsyncEncryptionAvailable`), encrypts a
+probe value and reads its tag: only `v11` or `v12`, with a `gnome_libsecret` or `kwallet*`
+backend read after that set-up, count. Anything else (`v10`, an unknown tag, `basic_text`,
+`unknown`) makes the password manager unavailable: the offer bar and the passwords page say
+so ("no system keyring") and nothing is written. A user of a desktop Chromium does not
+recognise (e.g. a tiling window manager with GNOME Keyring running) passes
+`--password-store=gnome-libsecret`, as for Chrome. The check and its outcome (backend, tag)
+are logged. The packaged smoke test runs it on Linux CI both ways: with no keyring,
+`--password-store=gnome-libsecret` still gets `v10` and is refused; under
+`dbus-run-session` with an unlocked GNOME Keyring it gets `v11` and is allowed (a gated
+startup switch, `--dainamo-check-login-encryption` with
+`DAINAMO_SMOKE_LOGIN_ENCRYPTION_CHECK=1`, like D-071's import check). KWallet and the portal
+are not tested.
+
+Origins stay readable so the address bar's key needs no decryption (an in-memory set).
+Passwords never enter settings, the session file, logs, crash reports or history. Main never
+sends a password to the browser UI; dainamo://passwords gets one only on "Show" after
+re-authentication (D-107). Deleting a login or replacing its user name or password runs with
+SQLite's `secure_delete` on (only around those writes), then checkpoints and truncates the
+write-ahead log, so the old rows are not left in the database file's free space or in the
+log. Copies outside SQLite (filesystem snapshots, backups, an SSD's remapped blocks) are out
+of reach.
+
+**Why:** the OS keychain is the only key store a local-first app has. Storing logins under a
+public key would look encrypted without being so, and only the ciphertext's tag tells which
+key the encryptor really used. Encrypting user names too keeps account names out of a copied
+profile. The cost is one decryption per user name when listing, which is bounded (10,000
+logins), and a few extra writes per deleted or changed login.
+
+### D-105 — Login capture in a fixed isolated world, offered after the page shows success (2026-12-02)
+
+**Context:** to offer saving a login, main must see what the user typed into a page,
+without trusting the page and without code the page can influence.
+
+**Decision:** a fixed script runs in isolated world 1104 (D-082 uses 1081, D-098 1095) of
+regular windows' tabs, on pages whose origin is not opaque (D-106). It listens only to
+trusted (`isTrusted`) input, change, submit, Enter and click events in the main frame and its
+same-origin frames (cross-origin frames have no readable document), and remembers the last
+login per document. Main reads the page only at these moments, all started by the user or by
+the page's own navigation:
+
+- when the user presses the mouse or Enter in the page (before the press is handled: a fast
+  server can replace the page before a later read is answered);
+- 60 and 400 ms after a click or Enter (submit handlers have run);
+- 300 ms after the user stops typing in the page;
+- when the page starts a main-frame navigation (a form submit, a script): the old document
+  answers if it still can. Navigations the browser starts (typed address, reload, back or
+  forward from the browser UI, which Electron reports with no initiating frame) read
+  nothing and drop what was read before;
+- 1.2, 2.5 and 5 seconds after a click or Enter without navigation (a single-page app: the
+  password field is gone);
+- once the next page of a sign-in has loaded (below).
+
+What is read is the submitted login, or else the form of the password field the user last
+typed into; the latter stands for the login for 10 seconds (Electron runs page scripts only
+once a loading page has committed, so a read at navigation start may be answered by the new
+page). A submitted login waits 30 seconds for its page to commit. Timers forget both. The
+page's answer must match the committed origin, or it is dropped.
+
+A login is offered only after the next commit with a status under 400, and, when that page
+is on the login's origin, only once it has loaded (or after 10 seconds) without showing a
+password field: many sites answer a wrong password with 200 and the sign-in form again, and
+offering then would replace a good saved password ("Update"). A sign-in whose next page has
+a password field for another reason (a "change password" box) is not offered. A single-page
+app's login is offered when its password field disappears. The offer is Save / Update /
+Never for this site / Not now, in a bar drawn by the browser UI, with the activation delay of
+other prompts. Never in private windows (and a private window's fill or sign-in counts no
+use either: it writes nothing to the profile, D-051); never for sites the user said "Never"
+to; nothing if `passwords.offerToSave` is off. Plain-http sites (not loopback) are offered
+with a "Not secure" warning, as Chrome does. An HTTP sign-in prompt's typed answer (D-046)
+is offered once its page loads without another 401.
+
+**Why:** reading only at user-driven moments keeps the page from triggering reads; waiting
+for a successful commit and a page without the form avoids saving mistyped passwords.
+Heuristics live in one pure function (`chooseLogin`) that is unit tested.
+
+### D-106 — Filling only on the user's action, for exactly the page's origin (2026-12-02)
+
+**Context:** autofill on page load lets any injected script on a page harvest the
+password, and loose matching (subdomains, http/https) widens that to other sites.
+
+**Decision:** nothing is filled until the user clicks the key in the address bar (shown only
+when logins exist for exactly the origin of the committed page: scheme, host and port) and
+picks an account. Main checks the login's origin against the tab's committed origin, which
+requires the main frame's origin (`mainFrame.origin`) to equal its URL's: a document served
+with `Content-Security-Policy: sandbox` (or otherwise opaque) has the site's URL but not its
+origin, so its script is not the site's, and it gets no key, no fill and no capture. Then a
+fixed script, with the values embedded as JSON data, checks the origin of every document it
+touches as that document's own script sees it (`window.origin`, refusing `"null"`; not
+`location.origin`, which is the URL's) and fills the focused login form (followed into
+same-origin frames only) or the first visible password field of the page or its same-origin
+frames. `document.domain` changes neither. No public-suffix or subdomain matching, no https
+login on the http page of the same host or the reverse, never into cross-origin or opaque
+frames. If the page navigated between main's check and the fill, the script runs in the new
+document and refuses it. The password never passes through the browser UI renderer. Private
+windows may fill. The HTTP sign-in prompt prefills the saved user name; the user still clicks
+Sign in, and main supplies the password.
+
+**Why:** a fill gesture per use is the strongest protection against password harvesting,
+and exact origins avoid phishing lookalikes and shared hosting. Subdomain matching is
+deliberately left out (MISSING_FEATURES.md).
+
+### D-107 — dainamo://passwords, re-authentication and the clipboard (2026-12-02)
+
+**Decision:** a new internal page (`passwords`, its own IPC surface; Settings only toggles
+`passwords.offerToSave` and links to it) lists, searches, edits and deletes logins, shows the
+"Never saved" sites, and reveals, copies and exports passwords. Reveal, copy and export ask
+the OS to re-authenticate first, valid for 60 seconds per page: Touch ID on macOS
+(`systemPreferences.promptTouchID`). Once Touch ID has been offered in a run (a page was told
+"Touch ID", or it prompted), it becoming unavailable (a closed lid, a keyboard unplugged)
+refuses these requests instead of letting them through, until it is back or the app
+restarts. Electron has no API for the macOS login password, Windows Hello or a Linux prompt,
+so on Windows, Linux and Macs without Touch ID it asks nothing, and the page says so instead
+of pretending; there, an export must also be confirmed by typing "export" in the page.
+Copying happens in main: one `clipboard.write()` puts the text and the OS's "do not record"
+marker on the clipboard together (macOS `org.nspasteboard.ConcealedType`, checked on macOS
+26; Windows `ExcludeClipboardContentFromMonitorProcessing`, which keeps it out of clipboard
+history and cloud sync; Linux `x-kde-passwordManagerHint`, which KDE's Klipper honours;
+other Linux clipboard managers have no common marker). If the OS refuses the marker, the
+text is copied without it (logged). Main remembers only a SHA-256 of the password and clears
+the clipboard after 30 seconds (and at quit) only if it still holds that password.
+
+**Why:** re-authentication keeps someone at an unlocked computer from reading passwords on
+Macs that can do it, and must not silently stop; a typed confirmation is the most a page can
+ask where the OS offers nothing, and it stops a stray click from writing every password to a
+file. Being explicit is better than a fake prompt.
+
+### D-108 — CSV import and export; no direct import from other browsers' stores (2026-12-02)
+
+**Decision:** export writes Chrome's format (`name,url,username,password,note`) atomically,
+after a plain-text warning and re-authentication (D-107). The save dialog opens in Downloads,
+not Documents, which is often synced to a cloud. The file is created with mode 0600 (owner
+only) on macOS and Linux; Windows ignores the mode, and the file gets the folder's ACL (for
+Downloads, the user's own). Values are written as they are: a field starting with `=`, `+`,
+`-` or `@` is not prefixed, as Chrome does not, so the file imports into other password
+managers unchanged; a spreadsheet app opening it may run such a field as a formula. The
+warning says to open it only to import it. Import reads Chrome, Firefox and Safari CSV
+exports with a strict RFC 4180 parser: at most 4 MB, 10,000 rows, 64 columns, 16 KB per
+field; rows that are not http(s) origins, have credentials in the URL, no password, oversized
+values or NUL characters are counted as invalid. Logins already saved keep their password
+(counted as conflicts). Direct import from other browsers' password stores is left out:
+Chrome's and Edge's are encrypted with keys in the OS keychain under their own names (asking
+for them would show a keychain prompt naming another app), and Firefox's need NSS and the
+user's primary password.
+
+**Why:** CSV is what every browser exports, and the parser stays small and auditable.
+Prefixing formula-like fields would protect a spreadsheet user but corrupt passwords that
+start with those characters when the file is imported elsewhere.
+
+### D-109 — e2e substitutes for safeStorage and re-authentication, unpackaged only (2026-12-02)
+
+**Decision:** like D-060's `DAINAMO_E2E_PUBLIC_ORIGINS`, `DAINAMO_E2E_FAKE_SAFE_STORAGE=1`
+replaces the OS encryption with a marked, reversible encoding and
+`DAINAMO_E2E_REAUTH=allow|deny|none` answers re-authentication (`none`: a machine without
+any, as on Windows and Linux), only when `app.isPackaged` is false. The packaged smoke test sets both and checks the log line
+`password manager ready` reports `encryption: "os"` and a re-authentication other than
+`test`.
+
+**Why:** CI machines have no unlocked keychain (macOS prompts, Linux has none), and tests
+must not touch the developer's keychain. Packaged builds can never use either. The Linux
+keyring check (D-104) is the one place the real encryption runs in CI.

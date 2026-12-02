@@ -37,9 +37,9 @@ or smaller.
   `window.print()` (from any tab, background ones and other windows included) and the PDF
   viewer's Print button are limited only by Chromium's own throttle: Electron 45 has no
   hook to gate them.
-- **Saved HTTP credentials, and sign-in for cross-origin frames.** HTTP authentication
-  shipped in D3 (D-046) without saving credentials (that needs the password manager) and
-  deliberately without prompting for cross-origin frames, which now fail with 401.
+- **Sign-in for cross-origin frames.** HTTP authentication shipped in D3 (D-046)
+  deliberately without prompting for cross-origin frames, which now fail with 401. Saving
+  and prefilling its credentials came with the password manager (D17).
   NTLM/Kerberos single sign-on is untested. Main's "the page had the focus" check is
   stubbed in e2e tests; check by hand that a prompt raised from a focused page takes the
   focus and one raised while typing in the address bar does not.
@@ -182,16 +182,46 @@ or smaller.
   - List updates are off by default; the bundled lists age with each release.
   - Never run on Windows or Linux, and not tried on real sites (fixtures and the build's
     probe only).
+- **Password manager: leftovers (D17).** Shipped in D17 (D-104 to D-109): saving logins
+  encrypted with the OS keychain, filling them from the address bar's key, HTTP sign-in
+  prompts, dainamo://passwords, CSV import and export. Deliberately missing or not done:
+  - **No passkeys** (WebAuthn credentials), no password generator, no sync, no breach or
+    reuse checks, no address or card autofill, no TOTP codes.
+  - **No automatic fill**: every fill is a click on the key (D-106). No inline suggestion
+    dropdown in the page's fields.
+  - **No matching beyond the exact origin**: a login saved on `accounts.example.com` is
+    not offered on `example.com` or `www.example.com`, nor an `https` login on the `http`
+    page or the reverse. Sites that sign in on one host and use another need a second
+    save.
+  - **Re-authentication only on macOS with Touch ID** (D-107). Macs without Touch ID,
+    Windows and Linux show and copy passwords without asking (Electron has no API for
+    Windows Hello, the macOS login password or a Linux prompt); the page says so, and an
+    export there only asks the user to type "export".
+  - **Linux needs a keyring** (GNOME Keyring or KWallet) that Chromium's encryptor reaches:
+    without one, passwords are not saved at all (D-104). On a desktop Chromium does not
+    recognise, the user must pass `--password-store=gnome-libsecret` (or `kwallet6`, …).
+    KWallet and the XDG portal were never tested; GNOME Keyring only in CI.
+  - Capture heuristics are simple (D-105): the form of the password field the user typed
+    into or submitted; multi-step and unusual forms may be saved with the wrong user name
+    or not offered. A login is also offered when the user typed a password and then left
+    the page through a page-started navigation within 10 seconds and the next page loaded
+    without an error and without a password field. A sign-in whose next page on the same
+    site shows a password field for another reason is not offered.
+  - The "concealed" clipboard marker (D-107) was checked on macOS only; Windows' history
+    exclusion and KDE's marker are untested by hand, and other Linux clipboard managers
+    have no marker to honour.
+  - Exported CSV files are not protected against spreadsheet formula injection (D-108),
+    for compatibility with Chrome's format; mode 0600 does nothing on Windows.
+  - No direct import from other browsers' password stores (D-108): export a CSV from them
+    first.
+  - Never run on Windows or Linux, and not tried on real sites (fixtures only). The OS
+    keychain itself is never used by automated tests (e2e uses the D-109 substitute).
 
 ## Bigger gaps
 
 Each of these is a project of its own. Some depend on outside parties: certificates,
 licences or API terms.
 
-- **Password manager and autofill.** None built in. Chrome extensions aren't supported, so
-  users can only use a password manager's separate desktop app. A built-in manager must
-  keep secrets in `safeStorage` only. Autofill must never fill cross-origin frames or
-  without user action.
 - **Phishing and malware protection.** There is no Safe Browsing, so there are no warnings
   for deceptive or malicious sites or downloads. Downloads get the OS quarantine flag
   (macOS) and Mark-of-the-Web (Windows, untested), but no reputation check. Any provider

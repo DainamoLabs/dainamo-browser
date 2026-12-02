@@ -8,7 +8,7 @@ import {
   type WindowOpenHandlerResponse,
 } from 'electron'
 import type { FindDirection } from '@shared/find'
-import type { AuthCredentials } from '@shared/ipc/contract'
+import type { AuthCredentials, AuthRequest } from '@shared/ipc/contract'
 import { NEW_TAB_URL, parseInternalUrl, type InternalHost } from '@shared/internal-url'
 import type {
   ContentInsets,
@@ -536,6 +536,11 @@ export class TabManager {
   }
 
   /** Answers the tab's sign-in prompt: credentials, or null to cancel (D-046). */
+  /** The sign-in prompt tab `id` shows (D-046), if any. */
+  authRequestOf(id: TabId): AuthRequest | null {
+    return this.tabs.get(id)?.snapshot().authRequest ?? null
+  }
+
   resolveAuthRequest(id: TabId, requestId: number, credentials: AuthCredentials | null): void {
     this.loadedTab(id)?.resolveAuth(requestId, credentials)
   }

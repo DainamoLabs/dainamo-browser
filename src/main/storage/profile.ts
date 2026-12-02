@@ -16,6 +16,7 @@ import { openDatabase } from './database'
 import { createDownloadRepository, type DownloadRepository } from './download-repository'
 import { FAVICON_STORE_LIMITS, createFaviconStore, type FaviconStore } from './favicon-store'
 import { createHistoryRepository } from './history-repository'
+import { createLoginRepository, type LoginRepository } from './login-repository'
 import { MIGRATIONS } from './migrations'
 import { createMutedSiteRepository } from './muted-site-repository'
 import { createSessionRepository, type SessionRepository } from './session-repository'
@@ -37,6 +38,8 @@ export interface ProfileStorage {
   readonly mutedSites: MutedSites
   /** Sites where the user allowed ads and trackers (D-097). */
   readonly adblockExceptions: AdblockExceptions
+  /** Saved logins, encrypted, and the "Never saved" sites (D17, D-104). */
+  readonly logins: LoginRepository
   /** Final paths of downloads a crash or forced quit cut off (their partial files remain). */
   readonly interruptedDownloads: readonly string[]
   close(): void
@@ -113,6 +116,7 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
         sitePermissions,
         mutedSites,
         adblockExceptions,
+        logins: createLoginRepository(db),
         interruptedDownloads: recovered.interrupted,
         close: () => {
           if (db.isOpen) db.close()

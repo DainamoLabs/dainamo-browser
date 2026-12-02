@@ -268,6 +268,7 @@ test('only the history and bookmarks pages can use their APIs; web pages get no 
       'mutedSites',
       'newTab',
       'pages',
+      'passwords',
       'permissions',
       'search',
       'settings',

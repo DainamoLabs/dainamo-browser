@@ -181,6 +181,27 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
       removeException: (site: string) => invoke('adblock:remove-exception', { site }),
       getLists: () => invoke('adblock:get-lists'),
     }),
+    passwords: Object.freeze({
+      status: () => invoke('passwords:status'),
+      list: () => invoke('passwords:list'),
+      reveal: (id: number) => invoke('passwords:reveal', { id }),
+      copy: (id: number) => invoke('passwords:copy', { id }),
+      edit: (id: number, changes: { readonly username?: string; readonly password?: string }) =>
+        invoke('passwords:edit', {
+          id,
+          ...(changes.username !== undefined && { username: changes.username }),
+          ...(changes.password !== undefined && { password: changes.password }),
+        }),
+      remove: (id: number) => invoke('passwords:remove', { id }),
+      listNeverSaved: () => invoke('passwords:list-never-saved'),
+      removeNeverSaved: (origin: string) => invoke('passwords:remove-never-saved', { origin }),
+      exportCsv: () => invoke('passwords:export'),
+      importCsv: () => invoke('passwords:import'),
+      onChanged: (listener: () => void) =>
+        subscribe('passwords:changed', () => {
+          listener()
+        }),
+    }),
     downloads: Object.freeze({
       list: () => invoke('downloads:list'),
       cancel: (id: number) => invoke('downloads:cancel', { id }),

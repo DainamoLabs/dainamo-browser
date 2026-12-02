@@ -85,6 +85,8 @@ export const SETTINGS = {
    * sends nothing on its own until the user turns this on.
    */
   'adblock.updateLists': define(z.boolean(), false),
+  /** Offer to save passwords typed into sites (D17). Off: nothing is captured or offered. */
+  'passwords.offerToSave': define(z.boolean(), true),
 } as const
 
 export type SettingKey = keyof typeof SETTINGS

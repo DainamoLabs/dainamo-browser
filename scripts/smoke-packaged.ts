@@ -29,6 +29,12 @@
 //
 // By default the host's unpacked app in dist/ is tested; `--executable <path>` tests another
 // copy of it instead, e.g. the one a deb, NSIS installer or dmg installed (CI does this).
+//
+// Linux login encryption (D-104): the plain run also checks that, with no keyring, the app
+// refuses to save logins although `--password-store=gnome-libsecret` names one (Chromium then
+// falls back to its fixed `v10` key). `--login-keyring` runs only the opposite check, for a
+// session with an unlocked GNOME Keyring (CI starts one under dbus-run-session): logins are
+// encrypted with the keyring's `v11` key.
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -54,7 +60,7 @@ interface LogEntry {
 interface ExpectedLog {
   readonly scope: string
   readonly message: string
-  readonly context?: Readonly<Record<string, string>>
+  readonly context?: Readonly<Record<string, string | boolean>>
 }
 
 interface Launch {
@@ -332,7 +338,9 @@ async function refusesNoSandbox(executable: string): Promise<string[]> {
   return report(name, failures, launched)
 }
 
-const { values: cli } = parseArgs({ options: { executable: { type: 'string' } } })
+const { values: cli } = parseArgs({
+  options: { executable: { type: 'string' }, 'login-keyring': { type: 'boolean' } },
+})
 
 async function hostApp(): Promise<string> {
   const label = hostAppLabel(process.platform, process.arch)
@@ -358,9 +366,53 @@ if (!existsSync(executable)) {
 }
 console.log(`Smoke-testing ${executable}`)
 
+/**
+ * The Linux login-encryption check (D-104): the app encrypts a probe value at startup and logs
+ * what Chromium's encryptor used. `keyring`: whether this session has an unlocked keyring.
+ */
+function loginEncryptionCheck(keyring: boolean): Promise<string[]> {
+  return run(
+    keyring
+      ? 'encrypts logins with the unlocked keyring (Linux)'
+      : 'refuses to save logins without a keyring, even when one is named (Linux)',
+    executable,
+    {
+      args: ['--dainamo-check-login-encryption', '--password-store=gnome-libsecret'],
+      env: { DAINAMO_SMOKE_LOGIN_ENCRYPTION_CHECK: '1' },
+      waitForLogs: [
+        {
+          scope: 'passwords',
+          message: 'login encryption checked',
+          context: keyring
+            ? { available: true, backend: 'gnome_libsecret', encryptionTag: 'v11' }
+            : {
+                available: false,
+                reason: 'no-keyring',
+                backend: 'gnome_libsecret',
+                encryptionTag: 'v10',
+              },
+        },
+      ],
+    },
+  )
+}
+
+if (cli['login-keyring'] === true) {
+  if (process.platform !== 'linux') {
+    console.error('--login-keyring is for Linux.')
+    process.exit(1)
+  }
+  const keyringFailures = await loginEncryptionCheck(true)
+  if (keyringFailures.length > 0) process.exit(1)
+  console.log('Login encryption check with a keyring passed.')
+  process.exit(0)
+}
+
 const failures = await run('starts, stays up and quits cleanly', executable, {
   checkLinuxSandbox: true,
 })
+
+if (process.platform === 'linux') failures.push(...(await loginEncryptionCheck(false)))
 
 // The ad and tracker blocker's engine (D-095) is built from the bundled lists at build time
 // and loaded from the archive; the e2e tests' rule and list overrides (D-099) are ignored by
@@ -374,6 +426,22 @@ failures.push(
     },
     waitForLogs: [
       { scope: 'adblock', message: 'filter engine loaded', context: { source: 'bundled' } },
+    ],
+  })),
+)
+
+// The password manager (D17) encrypts with the OS (safeStorage) and re-authenticates with the
+// OS in a packaged app: the e2e substitutes (D-109) are ignored. Nothing touches the keychain
+// at startup, so this needs no unlocked keychain.
+failures.push(
+  ...(await run('uses the OS encryption for passwords, ignoring test substitutes', executable, {
+    env: { DAINAMO_E2E_FAKE_SAFE_STORAGE: '1', DAINAMO_E2E_REAUTH: 'allow' },
+    waitForLogs: [
+      {
+        scope: 'passwords',
+        message: 'password manager ready',
+        context: { encryption: 'os', testSubstitutes: false },
+      },
     ],
   })),
 )

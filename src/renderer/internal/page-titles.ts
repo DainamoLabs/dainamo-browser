@@ -7,4 +7,5 @@ export const PAGE_TITLES: Readonly<Record<InternalHost, string>> = {
   history: 'History',
   bookmarks: 'Bookmarks',
   downloads: 'Downloads',
+  passwords: 'Passwords',
 }

@@ -1,11 +1,14 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
+  ClipboardItem,
   dialog,
   ipcMain,
   Menu,
   nativeTheme,
   powerMonitor,
+  safeStorage,
   screen,
   session,
   shell,
@@ -88,6 +91,8 @@ import {
 import { createBrowsingDataCleaner } from './services/browsing-data'
 import { createSessionService } from './services/session'
 import { createWallpaperStore } from './services/wallpaper'
+import { concealedClipboardEntries } from './passwords/concealed-clipboard'
+import { setupPasswords, type PasswordFeature } from './passwords/setup'
 import { DatabaseTooNewError } from './storage/migrate'
 import type { DownloadRepository } from './storage/download-repository'
 import { createMemoryDownloadRepository } from './storage/memory-download-repository'
@@ -97,7 +102,13 @@ import type { SuggestionSession } from './suggestions/suggestion-session'
 import { createClosedTabStack } from './tabs/closed-tabs'
 import { createFaviconLoader } from './tabs/favicon-loader'
 import { tabForContents, tabManagerForContents, type TabManager } from './tabs/tab-manager'
-import { chooseDirectory, chooseImageFile, chooseSavePath } from './windows/file-dialogs'
+import {
+  chooseDirectory,
+  chooseImageFile,
+  chooseLoginExportPath,
+  chooseLoginImportFile,
+  chooseSavePath,
+} from './windows/file-dialogs'
 import { createMainWindow, type MainWindowDeps } from './windows/main-window'
 import { createTabDragController, type DragWindow } from './windows/tab-drag'
 import { createTabDiscarder } from './tabs/tab-discarder'
@@ -313,7 +324,15 @@ function start(): void {
         privateMutedSites.clear()
       })
       registerFindHandlers(router, (id) => tabManagers.get(id))
-      registerAuthHandlers(router, (id) => tabManagers.get(id))
+      // Typed answers to sign-in prompts may be offered for saving (D17); set up below.
+      const passwordsRef: { current?: PasswordFeature } = {}
+      registerAuthHandlers(
+        router,
+        (id) => tabManagers.get(id),
+        (contentsId, _tabId, request, credentials) => {
+          passwordsRef.current?.authAnswered(contentsId, request, credentials)
+        },
+      )
 
       // Session restore and reopen closed tab (docs/architecture.md, "Session restore").
       const closedTabs = createClosedTabStack()
@@ -581,6 +600,89 @@ function start(): void {
       onShutdown('adblock', () => {
         adblock.dispose()
       })
+
+      // The password manager (D17, D-104 to D-109): capture on regular windows' tabs, fill on
+      // the user's action, dainamo://passwords. e2e tests replace the OS encryption and
+      // re-authentication (unpackaged builds only, D-109).
+      const passwordsLog = createLogger('passwords')
+      const onContentsCreated = (listener: (contents: Electron.WebContents) => void) => {
+        const handler = (_event: ElectronEvent, contents: Electron.WebContents) => {
+          listener(contents)
+        }
+        app.on('web-contents-created', handler)
+        return () => {
+          app.off('web-contents-created', handler)
+        }
+      }
+      const passwordFeature = await setupPasswords({
+        router,
+        repository: storage.logins,
+        settings: storage.settings,
+        locate: (contentsId) => {
+          const tab = tabForContents(contentsId)
+          const uiId = windowUiOf(contentsId)
+          const manager = tabManagerForContents(contentsId)
+          if (tab === undefined || uiId === undefined || manager === undefined) return undefined
+          return { tabId: tab.id, uiId, isPrivate: manager.isPrivate }
+        },
+        tabIn: (uiId, tabId) => {
+          const manager = tabManagers.get(uiId)
+          if (manager?.has(tabId) !== true) return undefined
+          return {
+            contentsId: manager.contentsIdOf(tabId),
+            isPrivate: manager.isPrivate,
+            authRequest: () => manager.authRequestOf(tabId),
+            resolveAuth: (requestId, credentials) => {
+              manager.resolveAuthRequest(tabId, requestId, credentials)
+            },
+          }
+        },
+        emitTab: (uiId, state) => {
+          const win = windowOfUi(uiId)
+          if (win === undefined) return
+          router.emit(win.webContents, { kind: 'chrome' }, 'passwords:tab-state-changed', state)
+        },
+        emitChanged: () => {
+          for (const contents of webContents.getAllWebContents()) {
+            if (contents.isDestroyed()) continue
+            const frame = contents.mainFrame
+            const surface = resolveSurface({
+              sender: { id: contents.id, mainFrame: frame },
+              senderFrame: frame,
+            })
+            if (surface?.kind !== 'internal' || surface.host !== 'passwords') continue
+            try {
+              router.emit(contents, surface, 'passwords:changed', {})
+            } catch (error) {
+              passwordsLog.warn('could not tell a passwords page of a change', { error })
+            }
+          }
+        },
+        allContents: () => webContents.getAllWebContents(),
+        onContentsCreated,
+        windowUiOf,
+        chooseImportFile: chooseLoginImportFile,
+        chooseExportPath: chooseLoginExportPath,
+        downloadsDir: app.getPath('downloads'),
+        clipboard: {
+          writeText: (text) => clipboard.writeText(text),
+          writeConcealed: (text) =>
+            clipboard.write([new ClipboardItem(concealedClipboardEntries(text, process.platform))]),
+          readText: () => clipboard.readText(),
+          clear: () => {
+            clipboard.clear()
+          },
+        },
+        safeStorage,
+        systemPreferences,
+        env: process.env,
+        isPackaged: app.isPackaged,
+        platform: process.platform,
+        hasSwitch: (name) => app.commandLine.hasSwitch(name),
+        log: passwordsLog,
+      })
+      passwordsRef.current = passwordFeature
+      onShutdown('passwords', () => passwordFeature.dispose())
 
       // The tabs' sessions (docs/architecture.md, "Sessions and storage partitioning"): the
       // regular one and each private one get the same protections from one function (D-049).
