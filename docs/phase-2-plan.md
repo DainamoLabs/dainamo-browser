@@ -64,7 +64,44 @@ OpenAI-compatible endpoints, OpenAI, Anthropic and Gemini; `ModelRegistry`; a mo
 UI (add/edit/remove a provider, endpoint, API key, test connection, list models, default
 model); API keys in `safeStorage`; no network traffic until a provider is configured.
 
-**Status: planned.**
+**Status: done (2026-12-02).** Verified results (macOS arm64 only):
+
+- `npm run check` passes, with 2613 unit tests. New tests cover:
+  - each wire format against fixture streams: normal, split at 1–64 characters, tool
+    calls, 401/403/404/429/500/503, malformed, oversized, cut off, cancelled mid-stream,
+    and provider removed mid-stream;
+  - the untrusted-text framing, the parsers, the endpoint policy, the transport's limits,
+    timeouts, redirects and certificates;
+  - key storage (fake cipher, Linux refused without a keyring, origin binding, secure
+    delete);
+  - the registry, the IPC (valid, invalid, wrong surface) and redaction.
+- `tests/e2e/ai-models.spec.ts` (3 tests) runs against fixture servers for the Ollama,
+  OpenAI, Anthropic and Gemini formats and a self-signed https server. It checks:
+  - adding Ollama, testing it, listing its models and setting the default;
+  - OpenAI, Anthropic and Gemini with keys (D-109 keychain stand-in): each key reaches only
+    its server and is absent from every renderer's DOM and field values, every AI IPC
+    response and `main.log`;
+  - removing a provider, and persistence of the config and keys across a restart;
+  - the https, LAN-confirmation and certificate refusals.
+- Mutations caught:
+  - unit tests: allowing http to the internet, allowing unconfirmed LAN http, a full key as
+    the hint, error messages quoting the response body, dropping the origin binding;
+  - e2e: the first and third of these.
+- The packaged smoke test checks that a packaged app ignores `DAINAMO_E2E_AI_ENDPOINTS` and
+  uses the OS cipher.
+
+Final registry shape: D-110.
+
+Limitations:
+
+- No chat UI yet (P2-2). Streaming chat is tested only in unit tests against fixture
+  streams, never against a real model.
+- Windows and Linux are untested beyond CI (on Linux, CI tests key refusal without a
+  keyring only through the password manager's cipher check).
+- Anthropic requests omit temperature (API version 2026-10-21).
+- llama.cpp's preset uses port 9931 (current docs); older builds use 8080.
+- Model lists are not cached: each Test connection or picker listing contacts the providers.
+- Providers cannot be reordered.
 
 ### P2-2 — Streaming chat in the sidebar
 

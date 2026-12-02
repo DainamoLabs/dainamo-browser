@@ -435,12 +435,23 @@ failures.push(
 // at startup, so this needs no unlocked keychain.
 failures.push(
   ...(await run('uses the OS encryption for passwords, ignoring test substitutes', executable, {
-    env: { DAINAMO_E2E_FAKE_SAFE_STORAGE: '1', DAINAMO_E2E_REAUTH: 'allow' },
+    env: {
+      DAINAMO_E2E_FAKE_SAFE_STORAGE: '1',
+      DAINAMO_E2E_REAUTH: 'allow',
+      // Model providers' keys use the same cipher; cloud providers keep their real addresses
+      // (D-114): the e2e fixture endpoints are ignored.
+      DAINAMO_E2E_AI_ENDPOINTS: 'openai=http://127.0.0.1:9/v1',
+    },
     waitForLogs: [
       {
         scope: 'passwords',
         message: 'password manager ready',
         context: { encryption: 'os', testSubstitutes: false },
+      },
+      {
+        scope: 'ai',
+        message: 'model connections ready',
+        context: { encryption: 'os', testEndpoints: false },
       },
     ],
   })),

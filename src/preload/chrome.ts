@@ -185,6 +185,14 @@ const bridge: ChromeBridge = Object.freeze({
             : { username: credentials.username, password: credentials.password },
       }),
   }),
+  ai: Object.freeze({
+    listAvailableModels: (options?: { readonly refresh?: boolean }) =>
+      invoke('ai:list-available-models', { refresh: options?.refresh === true }),
+    onModelsChanged: (listener: () => void) =>
+      subscribe('ai:models-changed', () => {
+        listener()
+      }),
+  }),
   sidebar: Object.freeze({
     getState: () => invoke('sidebar:get-state'),
     setOpen: (open: boolean) => invoke('sidebar:set-open', { open }),

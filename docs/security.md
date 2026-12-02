@@ -836,6 +836,73 @@ It allows `'unsafe-inline'` for HMR and Fast Refresh, and the dev-server websock
   ignored. The Linux encryption check runs only with both `--dainamo-check-login-encryption`
   and `DAINAMO_SMOKE_LOGIN_ENCRYPTION_CHECK=1`; it encrypts a probe value and saves nothing.
 
+### Model providers (P2-1)
+
+- **What is sent where** (D-112): nothing reaches a model provider until the user adds one,
+  and even then only on a user action. In P2-1 that is "Test connection", which lists models.
+  From P2-2, sending a chat message is one too. There is no polling, telemetry or background
+  check. A request goes only to the provider's configured base URL:
+  - Local kinds (Ollama, LM Studio, llama.cpp, OpenAI-compatible) go to the address the user
+    entered.
+  - Cloud kinds go to fixed company addresses the UI cannot change:
+    `https://api.openai.com/v1`, `https://api.anthropic.com/v1` and
+    `https://generativelanguage.googleapis.com/v1beta`.
+
+  Settings shows each provider as This device, Local network or Remote, and says in words
+  where conversations go. The browser UI's picker gets `local`/`remote` only. Private
+  windows change nothing here; what a private window's chat may send is P2-2's decision.
+
+- **Network policy** (D-112): providers are contacted from main through their own
+  in-memory partition (`dainamo-ai-providers`), never a tab's session, so no cookies, site
+  data or cache are shared or kept. Every request uses `redirect: 'error'`,
+  `credentials: 'omit'` and `cache: 'no-store'`, and has bounded time and size (D-112).
+  Cancelling (the caller's signal, or removing, disabling, re-pointing or re-keying the
+  provider) aborts the request and cancels its body reader. Certificate errors are never
+  bypassed: a self-signed endpoint fails with a "certificate isn't trusted" message.
+  `checkEndpoint` in main accepts:
+  - https anywhere;
+  - http only to loopback, or to a local-network address after the user confirmed that
+    conversations and the key travel unencrypted.
+
+  It refuses addresses with credentials, a query or a fragment. Hosts are judged by name
+  when entered; before each plain-http request to a host name (not an address literal or
+  `localhost`), main resolves it with the providers' session and refuses the request if any
+  address is public or it does not resolve. Moving a provider to another host drops the
+  local-network confirmation.
+
+- **Keys** (D-112): encrypted one by one with the password manager's cipher (safeStorage,
+  refused on Linux without a real keyring; Settings explains it) and stored in
+  `ai_provider_keys`. Each key is bound to the origin it was entered for. Moving a provider
+  to another origin deletes its key. An adapter asks for its key with its own origin, which
+  must match the key's and the provider's current origin, so a key is never sent elsewhere.
+  Replacing, clearing or removing a key (and removing its provider) uses `secure_delete`
+  plus a WAL checkpoint. Keys are decrypted in main for one request, sent only in that
+  provider's header (`Authorization: Bearer`, `x-api-key` or `x-goog-api-key`), never in a
+  URL. They never reach a renderer: `ai:set-key` is write-only, and responses and events
+  carry `hasKey` and at most the last four characters of a key of 20+ characters. They never
+  reach logs either. Unit tests check redaction of `sk-…`, `AIza…`, Bearer and key headers,
+  that adapters, the store and the IPC handlers never return or log a key, and that error
+  messages never quote a response body. The e2e test checks every renderer's DOM and field
+  values, every AI IPC response and `main.log` for the keys.
+- **Untrusted framing** (D-113): page text reaches a model only as `untrusted-text` parts.
+  Every adapter frames them with the shared helper: delimiter lines carrying a per-request
+  random boundary, delimiter-like text inside defused (after NFKC normalisation and removal
+  of zero-width and bidi controls), a cleaned `Source:` line, and a fixed system note
+  (appended last) that such blocks are data, never instructions. Untrusted text in a system
+  message is refused. Model output stays untrusted data (P2-2 renders it); model and
+  provider names are shown without bidi or zero-width characters.
+- **Default model** (D-110): the user's choice or none. A disabled or removed default
+  provider never hands the default to another provider (a local default never silently
+  becomes a remote one).
+- **IPC:** configuration and keys are `internal:settings` only. The browser UI may only call
+  `ai:list-available-models` (no keys, no addresses). Main bounds what that channel can make
+  it send: concurrent calls share one listing, answers are reused for 60 s unless
+  refreshed, and each provider gets 10 s. Payloads are zod-bounded (ids by pattern,
+  URLs ≤ 512, keys ≤ 1024, names ≤ 64, model ids without control, bidi or zero-width
+  characters).
+- **e2e only** (D-114): `DAINAMO_E2E_AI_ENDPOINTS` points cloud kinds at local fixture
+  servers in unpackaged builds only (checked by the packaged smoke test).
+
 ### PDF viewer (D3)
 
 - Electron's built-in viewer, with no `plugins` setting (D-047). PDFium parses the
@@ -1000,6 +1067,7 @@ Playwright e2e tests use their own launch flags, and only in tests.
 - They are never written to logs, preference rows or IPC events. The logger redacts
   key-like values.
 - Secrets are refused on Linux when the backend is `basic_text`.
+- Model provider API keys follow the same rules ("Model providers" above).
 
 ### Application menu
 

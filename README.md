@@ -18,8 +18,12 @@ built around these principles:
 > page, address-bar suggestions, printing and PDF viewing, multiple and private windows,
 > tab groups, browser import, local network protection, built-in ad and tracker
 > blocking (EasyList and EasyPrivacy, no extension needed) and a built-in password
-> manager (encrypted with the system keychain, filled only when you click the key). AI features arrive in
-> later phases (see the [roadmap](docs/roadmap.md)). Continuous integration builds and
+> manager (encrypted with the system keychain, filled only when you click the key). Phase 2
+> (AI) has started with model connections: Settings → AI connects Ollama, LM Studio,
+> llama.cpp, any OpenAI-compatible server, OpenAI, Anthropic and Gemini, with API keys
+> encrypted by the system keychain and nothing contacted until you ask. Chat and other AI
+> features arrive next (see the [roadmap](docs/roadmap.md) and
+> [Phase 2 plan](docs/phase-2-plan.md)). Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned.
 

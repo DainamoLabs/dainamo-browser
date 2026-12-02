@@ -1,4 +1,15 @@
 import { z } from 'zod'
+import {
+  isModelId,
+  MAX_API_KEY_LENGTH,
+  MAX_BASE_URL_LENGTH,
+  MAX_MODEL_ID_LENGTH,
+  MAX_MODELS_PER_PROVIDER,
+  MAX_PROVIDER_NAME_LENGTH,
+  MAX_PROVIDERS,
+  PROVIDER_ID_PATTERN,
+  PROVIDER_KINDS,
+} from '../ai-providers'
 import { ADBLOCK_TAB_STATUSES, MAX_ADBLOCK_EXCEPTIONS, MAX_ADBLOCK_SITE_LENGTH } from '../adblock'
 import {
   BOOKMARK_DRAG_TOKEN_PATTERN,
@@ -706,6 +717,61 @@ export const passwordsStatusSchema = z.object({
 
 export const loginIdSchema = z.number().int().positive()
 
+/** A configured model provider as the settings page sees it (P2-1): never its key. */
+export const providerIdSchema = z.string().regex(PROVIDER_ID_PATTERN)
+export const modelIdSchema = z
+  .string()
+  .min(1)
+  .max(MAX_MODEL_ID_LENGTH)
+  // No control, bidi or zero-width characters (the same rule as main's).
+  .refine(isModelId)
+export const providerKindSchema = z.enum(PROVIDER_KINDS)
+export const modelSelectionSchema = z.strictObject({
+  providerId: providerIdSchema,
+  modelId: modelIdSchema,
+})
+export const providerViewSchema = z.object({
+  id: providerIdSchema,
+  kind: providerKindSchema,
+  name: z.string().max(MAX_PROVIDER_NAME_LENGTH),
+  baseUrl: z.string().max(MAX_BASE_URL_LENGTH),
+  enabled: z.boolean(),
+  allowPrivateHttp: z.boolean(),
+  defaultModel: modelIdSchema.nullable(),
+  isDefault: z.boolean(),
+  /** Whether a key is stored; the key itself never leaves main. */
+  hasKey: z.boolean(),
+  /** The key's last four characters, for keys of 20 characters or more. */
+  keyHint: z.string().length(4).nullable(),
+  network: z.enum(['this-device', 'local-network', 'internet']),
+  location: z.enum(['local', 'remote']),
+})
+export const providersStateSchema = z.object({
+  providers: z.array(providerViewSchema).max(MAX_PROVIDERS),
+  defaultModel: modelSelectionSchema.nullable(),
+  /** Whether API keys can be stored here (Linux without a keyring cannot, D-104). */
+  keyStorage: z.object({
+    available: z.boolean(),
+    reason: z.enum(['no-keyring', 'unavailable']).nullable(),
+  }),
+})
+const endpointProblemSchema = z.enum(['invalid', 'unsupported', 'insecure', 'needs-confirmation'])
+const chatErrorCodeSchema = z.enum([
+  'unavailable',
+  'unauthorized',
+  'rate-limited',
+  'context-too-long',
+  'invalid-request',
+  'cancelled',
+  'unknown',
+])
+export const modelViewSchema = z.object({
+  id: modelIdSchema,
+  displayName: z.string().max(MAX_MODEL_ID_LENGTH),
+})
+/** A base URL as typed: main checks it (`checkEndpoint`), so only its length is bounded here. */
+const baseUrlInput = z.string().min(1).max(MAX_BASE_URL_LENGTH)
+
 const noRequest = z.undefined()
 const noResponse = z.void()
 const tabRequest = z.strictObject({ tabId: tabIdSchema })
@@ -1010,6 +1076,139 @@ export const invokeContract = {
       skipped: z.number().int().min(0),
     }),
     access: { internal: ['passwords'] },
+  },
+  /** Model providers, the default model and whether keys can be stored (P2-1). */
+  'ai:get-providers': {
+    request: noRequest,
+    response: providersStateSchema,
+    access: { internal: ['settings'] },
+  },
+  /** Adds a provider (nothing is contacted). A cloud kind's address is fixed by main. */
+  'ai:add-provider': {
+    request: z.strictObject({
+      kind: providerKindSchema,
+      name: z.string().max(MAX_PROVIDER_NAME_LENGTH).optional(),
+      baseUrl: baseUrlInput.optional(),
+      /** The user confirmed plain http to a local-network address. */
+      allowPrivateHttp: z.boolean(),
+    }),
+    response: z.discriminatedUnion('outcome', [
+      z.object({ outcome: z.literal('added'), provider: providerViewSchema }),
+      z.object({ outcome: z.literal('invalid-url'), reason: endpointProblemSchema }),
+      z.object({ outcome: z.literal('too-many') }),
+    ]),
+    access: { internal: ['settings'] },
+  },
+  /** Renames, re-points, enables or disables a provider. A new origin deletes its key. */
+  'ai:update-provider': {
+    request: z
+      .strictObject({
+        id: providerIdSchema,
+        name: z.string().max(MAX_PROVIDER_NAME_LENGTH).optional(),
+        baseUrl: baseUrlInput.optional(),
+        enabled: z.boolean().optional(),
+        allowPrivateHttp: z.boolean().optional(),
+      })
+      .refine(
+        (value) =>
+          value.name !== undefined ||
+          value.baseUrl !== undefined ||
+          value.enabled !== undefined ||
+          value.allowPrivateHttp !== undefined,
+      ),
+    response: z.discriminatedUnion('outcome', [
+      z.object({
+        outcome: z.literal('updated'),
+        provider: providerViewSchema,
+        keyRemoved: z.boolean(),
+      }),
+      z.object({ outcome: z.literal('invalid-url'), reason: endpointProblemSchema }),
+      z.object({ outcome: z.literal('missing') }),
+    ]),
+    access: { internal: ['settings'] },
+  },
+  /** Removes a provider and deletes its key. */
+  'ai:remove-provider': {
+    request: z.strictObject({ id: providerIdSchema }),
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
+  /** Stores a provider's API key, encrypted in main (write-only: no channel reads it back). */
+  'ai:set-key': {
+    request: z.strictObject({
+      id: providerIdSchema,
+      key: z.string().min(1).max(MAX_API_KEY_LENGTH),
+    }),
+    response: z.discriminatedUnion('outcome', [
+      z.object({ outcome: z.enum(['saved', 'missing', 'not-needed', 'invalid']) }),
+      z.object({
+        outcome: z.literal('unavailable'),
+        reason: z.enum(['no-keyring', 'unavailable']),
+      }),
+    ]),
+    access: { internal: ['settings'] },
+  },
+  'ai:clear-key': {
+    request: z.strictObject({ id: providerIdSchema }),
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
+  /**
+   * "Test connection": lists the provider's models, on the user's click (also for a disabled
+   * provider). The error message is user-safe (never a response body).
+   */
+  'ai:list-models': {
+    request: z.strictObject({ id: providerIdSchema }),
+    response: z.discriminatedUnion('outcome', [
+      z.object({
+        outcome: z.literal('ok'),
+        models: z.array(modelViewSchema).max(MAX_MODELS_PER_PROVIDER),
+      }),
+      z.object({
+        outcome: z.literal('error'),
+        code: chatErrorCodeSchema,
+        message: z.string().max(500),
+      }),
+    ]),
+    access: { internal: ['settings'] },
+  },
+  /** Chooses the default model (and that provider's model); null: no default. */
+  'ai:set-default-model': {
+    request: z.strictObject({ selection: modelSelectionSchema.nullable() }),
+    response: z.object({ outcome: z.enum(['saved', 'missing']) }),
+    access: { internal: ['settings'] },
+  },
+  /**
+   * The browser UI's model picker (P2-2): the enabled providers' models, listed on the
+   * user's action. Read-only: ids, names and local/remote; no keys, no addresses.
+   */
+  'ai:list-available-models': {
+    /** `refresh`: list again now instead of reusing a listing under a minute old. */
+    request: z.strictObject({ refresh: z.boolean() }),
+    response: z.object({
+      defaultModel: modelSelectionSchema.nullable(),
+      models: z
+        .array(
+          z.object({
+            providerId: providerIdSchema,
+            providerName: z.string().max(MAX_PROVIDER_NAME_LENGTH),
+            modelId: modelIdSchema,
+            displayName: z.string().max(MAX_MODEL_ID_LENGTH),
+            location: z.enum(['local', 'remote']),
+          }),
+        )
+        .max(MAX_PROVIDERS * MAX_MODELS_PER_PROVIDER),
+      unavailable: z
+        .array(
+          z.object({
+            providerId: providerIdSchema,
+            providerName: z.string().max(MAX_PROVIDER_NAME_LENGTH),
+            message: z.string().max(500),
+          }),
+        )
+        .max(MAX_PROVIDERS),
+    }),
+    access: { chrome: true },
   },
   /** Forgets a decision, so the site is asked again next time. */
   'permissions:revoke': {
@@ -1813,6 +2012,21 @@ export const eventContract = {
     payload: z.strictObject({}),
     access: { internal: ['passwords'] },
   },
+  /** Model providers, a key or the default model changed (P2-1): settings pages refresh. */
+  'ai:providers-changed': {
+    payload: providersStateSchema,
+    access: { internal: ['settings'] },
+  },
+  /**
+   * The model list may have changed: a provider was added, removed, enabled, disabled,
+   * re-pointed or re-keyed, or the default changed (not on a rename). A listener updates what
+   * it shows from the default it already has and re-lists only when the user opens the
+   * picker: never automatically, as listing contacts the providers.
+   */
+  'ai:models-changed': {
+    payload: z.strictObject({}),
+    access: { chrome: true },
+  },
   /** The AI sidebar was opened, closed or resized (from any window, or a shortcut). */
   'sidebar:state-changed': {
     payload: aiSidebarStateSchema,
@@ -1876,6 +2090,15 @@ export type LoginTabState = z.output<typeof loginTabStateSchema>
 export type LoginOffer = NonNullable<LoginTabState['offer']>
 export type LoginSummaryState = z.output<typeof loginSummarySchema>
 export type PasswordsStatus = z.output<typeof passwordsStatusSchema>
+export type ProviderView = z.output<typeof providerViewSchema>
+export type ProvidersState = z.output<typeof providersStateSchema>
+export type ModelSelectionState = z.output<typeof modelSelectionSchema>
+export type ModelView = z.output<typeof modelViewSchema>
+export type AddProviderResult = InvokeResponse<'ai:add-provider'>
+export type UpdateProviderResult = InvokeResponse<'ai:update-provider'>
+export type SetKeyResult = InvokeResponse<'ai:set-key'>
+export type ListModelsResult = InvokeResponse<'ai:list-models'>
+export type AvailableModels = InvokeResponse<'ai:list-available-models'>
 export type LoginAccounts = InvokeResponse<'passwords:accounts'>
 export type LoginRevealOutcome = InvokeResponse<'passwords:reveal'>
 export type LoginImportOutcome = InvokeResponse<'passwords:import'>

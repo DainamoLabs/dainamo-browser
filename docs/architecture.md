@@ -1338,9 +1338,9 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
   Linux, if `safeStorage.getSelectedStorageBackend()` returns `basic_text`, the app refuses
   to store secrets and explains why rather than silently storing them weakly.
 
-## AI infrastructure (seams only in Phase 1)
+## AI infrastructure
 
-`src/core/ai/types.ts` (M9) defines provider-agnostic types, with no implementations:
+`src/core/ai/types.ts` (M9) defines provider-agnostic types:
 
 - `ModelProvider`: `id`, `displayName`, `location` (local or remote), `listModels()`,
   `capabilities(model)`, and `chat(request, { signal }) → AsyncIterable<ChatEvent>`
@@ -1349,10 +1349,59 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
 - `ChatEvent`: text deltas, tool calls, usage, `done` with a reason, errors with a code
 - `ModelCapabilities`: streaming, tools, vision, context window, max output tokens
 
-`AbortSignal` handles cancellation throughout. Providers such as Ollama, llama.cpp,
-LM Studio, OpenAI-compatible endpoints, OpenAI, Anthropic and Gemini will be adapters behind
-this interface. They run in the main process (or a utility process), never in a renderer,
-so API keys never reach a renderer.
+`AbortSignal` handles cancellation throughout.
+
+### Model connections (P2-1)
+
+Providers run in the main process, never in a renderer, so API keys never reach one
+(D-110 to D-114):
+
+- **Pure parts** (`src/core/ai`, Electron-free):
+  - `stream-parsers.ts`: bounded, incremental line, SSE and NDJSON parsers.
+  - `chat-stream.ts`: `orderedChatEvents` enforces the `ChatEvent` order contract;
+    `ModelProviderError` carries a code and a user-safe message.
+  - `untrusted-text.ts`: `prepareConversation` merges system messages and frames
+    `untrusted-text` parts with a per-request boundary, for every adapter (D-113).
+- **Shared** (`src/shared/ai-providers.ts`): the kinds and their presets, `checkEndpoint`
+  (the https/loopback/confirmed-LAN policy, D-112), and key and name checks.
+- **Main** (`src/main/ai`):
+  - `adapters/`: one adapter per wire format (D-111). Ollama native; OpenAI-compatible
+    (LM Studio, llama.cpp, generic, OpenAI); Anthropic Messages; Gemini.
+  - `provider-http.ts`: requests with timeouts, size limits, cancellation and user-safe
+    errors.
+  - `provider-store.ts`: configurations from the profile and keys through the password
+    manager's cipher, bound to their origin.
+  - `model-registry.ts`: the `ModelRegistry` seam (D-110), one adapter per provider with a
+    lifetime signal and a memory (model limits, capabilities) renewed only on connection
+    changes; the default model is the user's choice or none, never a fallback.
+  - `model-listing.ts`: the browser UI's model list, coalesced, kept 60 s per provider
+    connection unless refreshed, 10 s per provider.
+  - `plain-http-guard.ts`: resolves host names before plain-http requests and refuses
+    public addresses.
+  - `setup.ts`: wiring, with the `dainamo-ai-providers` in-memory partition as the
+    transport.
+  - IPC handlers in `ipc/handlers/ai.ts`.
+- **Storage:** migration 013. `ai_providers` holds id, kind, name, base URL, enabled,
+  allow-private-http, default model, `is_default` (exactly one provider holds a default
+  model; choosing one clears the others), position and times.
+  `ai_provider_keys` holds the encrypted key, the origin it is bound to and its hint.
+- **IPC:**
+  - `ai:*` for `internal:settings`: get, add, update and remove providers, set and clear a
+    key (write-only), list models (Test connection), set the default model.
+    `ai:providers-changed` pushes the snapshot to settings pages.
+  - For the browser UI, read-only: `ai:list-available-models` (the enabled providers'
+    models, local/remote, the default; no keys or addresses; `refresh` to bypass the 60 s
+    reuse) and `ai:models-changed`, sent only when the model list can have changed (not on
+    renames). Listeners must not re-list automatically, only when the user opens the
+    picker.
+- **UI:** Settings → AI (`renderer/internal/settings/AiSection.tsx` and `ai/`):
+  - the default model;
+  - providers with This device / Local network / Remote badges, an on/off switch, and an
+    add form with presets per kind;
+  - per provider: address editing (plain http on the LAN only after a confirmation), a
+    write-only key field showing "ends in …", Test connection with its result, the model
+    list to pick the default from, and removal;
+  - where data goes, in words.
 
 The AI sidebar (M9, `AiSidebar.tsx`) is a panel on the right of the browser UI with
 placeholder content (WIP, no input). It is toggled by the toolbar button, Cmd/Ctrl+Shift+.

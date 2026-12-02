@@ -123,6 +123,13 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
   11: (db) => {
     db.prepare("INSERT INTO adblock_exceptions VALUES ('news.example', 8)").run()
   },
+  12: (db) => {
+    // An encrypted login (bytes stand in for safeStorage's) and a "Never saved" site.
+    db.prepare(
+      "INSERT INTO logins (origin, username_encrypted, password_encrypted, created_at, updated_at) VALUES ('https://a.example', X'7631310102', X'7631310304', 3, 4)",
+    ).run()
+    db.prepare("INSERT INTO logins_never_saved VALUES ('https://n.example', 9)").run()
+  },
 }
 
 /**

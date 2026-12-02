@@ -1,4 +1,5 @@
 import { contextBridge } from 'electron'
+import type { ProviderKind } from '@shared/ai-providers'
 import type { BookmarkPageDropSource, InternalBridge } from '@shared/bridge/internal-bridge'
 import type { HistoryClearRange } from '@shared/history'
 import type { ImportSource } from '@shared/import'
@@ -9,6 +10,7 @@ import type {
   ImportFinished,
   ImportProgress,
   NewTabPreferenceKey,
+  ProvidersState,
   OpenDisposition,
   PageSettableSettingKey,
 } from '@shared/ipc/contract'
@@ -201,6 +203,54 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         subscribe('passwords:changed', () => {
           listener()
         }),
+    }),
+    ai: Object.freeze({
+      getProviders: () => invoke('ai:get-providers'),
+      addProvider: (input: {
+        readonly kind: ProviderKind
+        readonly name?: string
+        readonly baseUrl?: string
+        readonly allowPrivateHttp: boolean
+      }) =>
+        invoke('ai:add-provider', {
+          kind: input.kind,
+          allowPrivateHttp: input.allowPrivateHttp,
+          ...(input.name !== undefined && { name: input.name }),
+          ...(input.baseUrl !== undefined && { baseUrl: input.baseUrl }),
+        }),
+      updateProvider: (
+        id: string,
+        changes: {
+          readonly name?: string
+          readonly baseUrl?: string
+          readonly enabled?: boolean
+          readonly allowPrivateHttp?: boolean
+        },
+      ) =>
+        invoke('ai:update-provider', {
+          id,
+          ...(changes.name !== undefined && { name: changes.name }),
+          ...(changes.baseUrl !== undefined && { baseUrl: changes.baseUrl }),
+          ...(changes.enabled !== undefined && { enabled: changes.enabled }),
+          ...(changes.allowPrivateHttp !== undefined && {
+            allowPrivateHttp: changes.allowPrivateHttp,
+          }),
+        }),
+      removeProvider: (id: string) => invoke('ai:remove-provider', { id }),
+      setKey: (id: string, key: string) => invoke('ai:set-key', { id, key }),
+      clearKey: (id: string) => invoke('ai:clear-key', { id }),
+      listModels: (id: string) => invoke('ai:list-models', { id }),
+      setDefaultModel: (
+        selection: { readonly providerId: string; readonly modelId: string } | null,
+      ) =>
+        invoke('ai:set-default-model', {
+          selection:
+            selection === null
+              ? null
+              : { providerId: selection.providerId, modelId: selection.modelId },
+        }),
+      onChanged: (listener: (state: ProvidersState) => void) =>
+        subscribe('ai:providers-changed', listener),
     }),
     downloads: Object.freeze({
       list: () => invoke('downloads:list'),

@@ -1,4 +1,9 @@
 import type {
+  AddProviderResult,
+  ListModelsResult,
+  ProvidersState,
+  SetKeyResult,
+  UpdateProviderResult,
   AdblockException,
   LoginExportOutcome,
   LoginImportOutcome,
@@ -34,6 +39,7 @@ import type {
   ShowInFolderOutcome,
   WallpaperOutcome,
 } from '../ipc/contract'
+import type { ProviderKind } from '../ai-providers'
 import type { HistoryClearRange } from '../history'
 import type { ImportSource } from '../import'
 import type { SitePermission, SitePermissionEntry } from '../permissions'
@@ -217,6 +223,38 @@ export interface InternalBridge {
     importCsv(): Promise<LoginImportOutcome>
     /** Saved logins changed (anywhere). Returns an unsubscribe function. */
     onChanged(listener: () => void): () => void
+  }
+  /**
+   * dainamo://settings only: model providers (P2-1). API keys are write-only: no method
+   * returns one, only whether one is set (and its last four characters).
+   */
+  readonly ai: {
+    getProviders(): Promise<ProvidersState>
+    addProvider(input: {
+      readonly kind: ProviderKind
+      readonly name?: string
+      readonly baseUrl?: string
+      readonly allowPrivateHttp: boolean
+    }): Promise<AddProviderResult>
+    updateProvider(
+      id: string,
+      changes: {
+        readonly name?: string
+        readonly baseUrl?: string
+        readonly enabled?: boolean
+        readonly allowPrivateHttp?: boolean
+      },
+    ): Promise<UpdateProviderResult>
+    removeProvider(id: string): Promise<void>
+    setKey(id: string, key: string): Promise<SetKeyResult>
+    clearKey(id: string): Promise<void>
+    /** "Test connection": the provider's models, or a user-safe error. */
+    listModels(id: string): Promise<ListModelsResult>
+    setDefaultModel(
+      selection: { readonly providerId: string; readonly modelId: string } | null,
+    ): Promise<{ outcome: 'saved' | 'missing' }>
+    /** Providers, keys or the default changed (anywhere). Returns an unsubscribe function. */
+    onChanged(listener: (state: ProvidersState) => void): () => void
   }
   /** dainamo://downloads only. Downloads are named by id; a page never sends a path. */
   readonly downloads: {

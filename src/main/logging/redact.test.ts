@@ -338,6 +338,40 @@ describe('security review regressions', () => {
   })
 })
 
+describe('model provider secrets (P2-1)', () => {
+  it('redacts provider key headers and keeps the API version', () => {
+    expect(
+      redact({
+        headers: {
+          authorization: `Bearer ${fake.openaiProject}`,
+          'x-api-key': fake.anthropic,
+          'x-goog-api-key': fake.google,
+          'anthropic-version': '2026-10-21',
+        },
+      }),
+    ).toEqual({
+      headers: {
+        authorization: REDACTED,
+        'x-api-key': REDACTED,
+        'x-goog-api-key': REDACTED,
+        'anthropic-version': '2026-10-21',
+      },
+    })
+  })
+
+  it.each([
+    ['openai', fake.openai],
+    ['openaiProject', fake.openaiProject],
+    ['anthropic', fake.anthropic],
+    ['google', fake.google],
+  ])('redacts a %s key in text and in errors', (_name, secret) => {
+    expect(redactString(`invalid key ${secret} (Authorization: Bearer ${secret})`)).not.toContain(
+      secret,
+    )
+    expect(JSON.stringify(redact({ error: new Error(`401 for ${secret}`) }))).not.toContain(secret)
+  })
+})
+
 describe('urlForLog', () => {
   it('keeps origin and path only', () => {
     expect(urlForLog('https://user:pw@example.com:8443/a/b?token=x#frag')).toBe(

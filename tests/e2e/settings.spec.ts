@@ -527,7 +527,7 @@ test('clearing browsing data removes history, cookies and site data, and keeps t
   expect(storedSetting('search.engine')).toEqual({ kind: 'preset', id: 'google' })
 })
 
-test('appearance, AI and About: three themes, a placeholder, versions and the license', async () => {
+test('appearance, AI and About: three themes, no models yet, versions and the license', async () => {
   const session = await launch()
   const { app, ui } = session
   await typeAddress(ui, 'dainamo://settings/appearance')
@@ -548,10 +548,11 @@ test('appearance, AI and About: three themes, a placeholder, versions and the li
     }),
   ).toContain('[invalid-request]')
 
+  // Model connections work since P2-1 (ai-models.spec.ts): no WIP badge, nothing configured.
   await page.getByTestId('settings-nav-ai').click()
-  const ai = page.getByTestId('ai-placeholder')
-  await expect(ai).toContainText('WIP')
-  expect(await ai.locator('button, input, select, a').count()).toBe(0)
+  await expect(page.getByTestId('ai-providers-empty')).toBeVisible()
+  await expect(page.getByTestId('ai-default-model-none')).toBeVisible()
+  await expect(page.getByTestId('settings-section-ai').getByText('WIP')).toHaveCount(0)
 
   await page.getByTestId('settings-nav-about').click()
   const versions = await app.evaluate(() => ({

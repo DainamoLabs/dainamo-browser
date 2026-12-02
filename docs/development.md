@@ -59,6 +59,22 @@ The `dist*` scripts run `scripts/dist.ts`, which passes any extra arguments afte
 electron-builder (`--universal`, `--x64`, `--arm64`, `--dir`, …; `--publish` is refused)
 and then runs `scripts/verify-package.ts`.
 
+### Trying model connections with a local Ollama
+
+1. Install Ollama (ollama.com) and pull a small model: `ollama pull llama3.2:3b`. Ollama
+   listens on `http://127.0.0.1:11434` by default.
+2. `npm run dev`, then open Settings → AI (or `dainamo://settings/ai`), click **Add provider**,
+   keep **Ollama** and its preset address, and click **Add provider**.
+3. Expand the provider, click **Test connection**: the models Ollama has appear. Pick one
+   as the default model.
+
+LM Studio (start its server; preset `http://127.0.0.1:1234/v1`) and llama.cpp's
+`llama-server` (preset `http://127.0.0.1:9931/v1`; older builds use port 8080) work the
+same way. The dev profile is separate from your real one (D-034). Saving a cloud provider's
+API key uses the OS keychain (safeStorage), so macOS may ask whether the app may use its
+keychain item the first time. Chat itself arrives with P2-2; until then nothing beyond Test
+connection contacts a provider.
+
 Project layout: see [architecture.md, "Directory structure"](architecture.md#directory-structure).
 Packaging lives in `electron-builder.config.ts`, `build/` (entitlements) and
 `scripts/packaging/`.
@@ -164,6 +180,17 @@ keep logic in pure functions next to them and test those.
   Keyring" step shows how to start one with `dbus-run-session`).
   `passwords.spec.ts` copies a password, so it overwrites the system clipboard (cleared
   again at the app's quit).
+- Model providers (P2-1): `ai-models.spec.ts` starts a fixture server per wire format on
+  127.0.0.1: Ollama's `/api/tags`, OpenAI's `/v1/models` (checking the Bearer key),
+  Anthropic's `/v1/models` (checking `x-api-key` and `anthropic-version`) and Gemini's
+  `/v1beta/models` (checking `x-goog-api-key`), plus a self-signed https server that must be
+  refused. Local kinds are simply given the fixture's address. The cloud kinds' addresses
+  are fixed, so the test points them at fixtures with
+  `env: { DAINAMO_E2E_AI_ENDPOINTS: 'openai=http://127.0.0.1:<port>/v1,anthropic=…,gemini=…' }`
+  (cloud kinds and `http://127.0.0.1` only; ignored by packaged builds, D-114), together with
+  `DAINAMO_E2E_FAKE_SAFE_STORAGE=1` for the keys. Streaming chat, errors, malformed and huge
+  streams and cancellation are covered per adapter by unit tests against fixture streams
+  (`src/main/ai/adapters/adapters.test.ts`); no test talks to a real model.
 - Tests never use the internet. `tests/e2e/support/fixture-server.ts` serves pages from
   `127.0.0.1` (and https with a self-signed certificate where needed), records requests
   and can delay responses.

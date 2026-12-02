@@ -20,12 +20,14 @@ import {
 import { mkdir, rm } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { internalUrl, opensInPrivateWindow, parseInternalUrl } from '@shared/internal-url'
+import type { Surface } from '@shared/ipc/surface'
 import { APP_ID } from '@shared/project'
 import { resolveSearchEngine } from '@shared/settings/schema'
 import { parsePlatform } from '@shared/platform'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
 import { FILTER_PARSER_PATH } from './adblock/parser-path'
+import { AI_PROVIDERS_PARTITION, setupAi } from './ai/setup'
 import { FILTER_LISTS_PARTITION, setupAdblock } from './adblock/setup'
 import { testFilterListUrls, testFilterRules } from './adblock/test-overrides'
 import { setupBookmarkFeatures } from './bookmarks/setup'
@@ -683,6 +685,65 @@ function start(): void {
       })
       passwordsRef.current = passwordFeature
       onShutdown('passwords', () => passwordFeature.dispose())
+
+      // Model connections (P2-1, D-110 to D-114): providers, encrypted keys (D17's rules; e2e
+      // may use the D-109 substitute) and the ModelRegistry. Providers are contacted from
+      // main through their own in-memory session, only on the user's action.
+      const aiLog = createLogger('ai')
+      const emitToSurface = (
+        matches: (surface: Surface) => boolean,
+        send: (contents: Electron.WebContents, surface: Surface) => void,
+      ) => {
+        for (const contents of webContents.getAllWebContents()) {
+          if (contents.isDestroyed()) continue
+          const frame = contents.mainFrame
+          const surface = resolveSurface({
+            sender: { id: contents.id, mainFrame: frame },
+            senderFrame: frame,
+          })
+          if (surface === null || !matches(surface)) continue
+          try {
+            send(contents, surface)
+          } catch (error) {
+            aiLog.warn('could not tell a page of a model provider change', { error })
+          }
+        }
+      }
+      const aiFeature = await setupAi({
+        router,
+        repository: storage.aiProviders,
+        session: () => {
+          const target = session.fromPartition(AI_PROVIDERS_PARTITION)
+          return {
+            fetch: (url, init) => target.fetch(url, init),
+            resolveHost: (host) => target.resolveHost(host),
+          }
+        },
+        safeStorage,
+        env: process.env,
+        isPackaged: app.isPackaged,
+        platform: process.platform,
+        emitToSettings: (state) => {
+          emitToSurface(
+            (surface) => surface.kind === 'internal' && surface.host === 'settings',
+            (contents, surface) => {
+              router.emit(contents, surface, 'ai:providers-changed', state)
+            },
+          )
+        },
+        emitToBrowserUis: () => {
+          emitToSurface(
+            (surface) => surface.kind === 'chrome',
+            (contents, surface) => {
+              router.emit(contents, surface, 'ai:models-changed', {})
+            },
+          )
+        },
+        log: aiLog,
+      })
+      onShutdown('ai', () => {
+        aiFeature.dispose()
+      })
 
       // The tabs' sessions (docs/architecture.md, "Sessions and storage partitioning"): the
       // regular one and each private one get the same protections from one function (D-049).

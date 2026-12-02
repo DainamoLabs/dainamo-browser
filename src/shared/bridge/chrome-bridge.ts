@@ -1,4 +1,5 @@
 import type {
+  AvailableModels,
   AdblockTabState,
   LoginAccounts,
   LoginTabState,
@@ -202,6 +203,24 @@ export interface ChromeBridge {
       requestId: number,
       credentials: AuthCredentials | null,
     ): Promise<void>
+  }
+  /**
+   * Model connections (P2-1), read-only: the enabled providers' models for the sidebar's
+   * model picker, listed when the user asks (each call contacts the providers). No keys or
+   * addresses.
+   */
+  readonly ai: {
+    /**
+     * Main reuses each provider's listing for a minute and shares concurrent calls;
+     * `refresh` lists again now (a "refresh" the user clicked).
+     */
+    listAvailableModels(options?: { readonly refresh?: boolean }): Promise<AvailableModels>
+    /**
+     * The models may have changed (providers added, removed, enabled, re-pointed or re-keyed,
+     * or the default changed). Do not re-list in response: listing contacts the providers,
+     * so re-list only when the user opens the picker. Returns an unsubscribe function.
+     */
+    onModelsChanged(listener: () => void): () => void
   }
   /** The AI sidebar (D-033): state shared by every window, kept in settings. */
   readonly sidebar: {

@@ -81,6 +81,7 @@ test.describe('browser UI renderer', () => {
       bridgeFrozen: true,
       bridgeKeys: [
         'adblock',
+        'ai',
         'app',
         'auth',
         'bookmarks',

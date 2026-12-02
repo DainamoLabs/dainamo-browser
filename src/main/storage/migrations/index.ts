@@ -11,6 +11,7 @@ import sessionWindowPlacement from './009_session_window_placement.sql?raw'
 import tabGroupsMutedSites from './010_tab_groups_muted_sites.sql?raw'
 import adblockExceptions from './011_adblock_exceptions.sql?raw'
 import passwords from './012_passwords.sql?raw'
+import aiProviders from './013_ai_providers.sql?raw'
 
 /**
  * Every schema migration, in order. Append only: a released migration is never edited,
@@ -30,4 +31,5 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 10, name: 'tab_groups_muted_sites', sql: tabGroupsMutedSites },
   { version: 11, name: 'adblock_exceptions', sql: adblockExceptions },
   { version: 12, name: 'passwords', sql: passwords },
+  { version: 13, name: 'ai_providers', sql: aiProviders },
 ]
