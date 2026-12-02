@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   nativeTheme,
   type BrowserWindowConstructorOptions,
   type Rectangle,
@@ -37,6 +38,8 @@ import type { SuggestionProvider } from '../suggestions/suggestion-provider'
 import { SuggestionSession } from '../suggestions/suggestion-session'
 import type { FaviconLoader } from '../tabs/favicon-loader'
 import { TabManager, tabForContents, type ClosedTab } from '../tabs/tab-manager'
+import { choseLeave, LEAVE_DIALOG } from '../tabs/unload-policy'
+import type { LeaveOnQuit } from './leave-on-quit'
 import { DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, type WindowState } from './window-placement'
 
 /**
@@ -127,6 +130,11 @@ export interface MainWindowDeps {
   readonly onClosed?: (windowId: number, uiContentsId: number) => void
   /** The browser UI's renderer crashed or was killed (a tab drag from it ends, D-065). */
   readonly onUiGone?: (uiContentsId: number) => void
+  /**
+   * The app's quit flow (D-081): while a quit is under way the window closes without
+   * asking its pages again, and Windows' end of session quits without asking.
+   */
+  readonly leaveOnQuit?: Pick<LeaveOnQuit, 'quitting' | 'systemEnding'>
 }
 
 /** The window title suffix of a private window (also shown in the Window menu). */
@@ -166,6 +174,7 @@ export function createMainWindow({
   onFocused,
   onClosed,
   onUiGone,
+  leaveOnQuit,
 }: MainWindowDeps): BrowserWindow {
   const isPrivate = kind === 'private'
   /** Every logger of a private window hides page addresses and file names (D-051). */
@@ -231,6 +240,17 @@ export function createMainWindow({
     ...(history !== undefined && { history }),
     isBookmarked: (url) => bookmarks.isBookmarked(url),
     mutedSites,
+    // "Leave site?" (D-081): asynchronous, attached to this window; fixed text only.
+    confirmLeave: async () => {
+      if (win.isDestroyed()) return false
+      if (win.isMinimized()) win.restore()
+      win.show()
+      const { response } = await dialog.showMessageBox(win, {
+        ...LEAVE_DIALOG,
+        buttons: [...LEAVE_DIALOG.buttons],
+      })
+      return choseLeave(response)
+    },
     focusBrowserUi: () => {
       if (!win.isDestroyed()) win.webContents.focus()
     },
@@ -376,7 +396,38 @@ export function createMainWindow({
   })
   // Before the tabs go away: the session can still save them (the last regular window
   // closing; private windows are never saved).
-  win.on('close', () => {
+  // Pages the user acted on are asked before the window closes (D-081): the close waits
+  // for them, one at a time, and Stay cancels it.
+  let closeConfirmed = false
+  let confirmingClose = false
+  const leaveLog = loggerFor('leave')
+  // Windows: logging off or shutting down. Nothing is asked; the session is saved first.
+  const onSessionEnd = () => {
+    leaveOnQuit?.systemEnding()
+  }
+  win.on('session-end', onSessionEnd)
+  win.on('close', (event) => {
+    if (!closeConfirmed && leaveOnQuit?.quitting !== true && tabs.needsLeaveConfirmation) {
+      event.preventDefault()
+      if (confirmingClose) return
+      confirmingClose = true
+      tabs
+        .confirmClose()
+        .catch((error: unknown) => {
+          leaveLog.error('asking pages before closing the window failed', { error })
+          return true
+        })
+        .then((leave) => {
+          confirmingClose = false
+          if (!leave || win.isDestroyed()) return
+          closeConfirmed = true
+          win.close()
+        })
+        .catch((error: unknown) => {
+          leaveLog.error('closing the window failed', { error })
+        })
+      return
+    }
     const others = BrowserWindow.getAllWindows().filter(
       (other) =>
         other !== win &&
@@ -386,6 +437,7 @@ export function createMainWindow({
     onClosing?.(others.length === 0)
   })
   win.once('closed', () => {
+    win.off('session-end', onSessionEnd)
     win.off('blur', dismissSuggestions)
     win.off('resize', dismissSuggestions)
     win.off('enter-full-screen', dismissSuggestions)

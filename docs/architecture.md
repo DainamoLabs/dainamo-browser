@@ -1071,11 +1071,55 @@ normal `will-download` pipeline.
   (private ones too) that has a page, has been in the background for 10 minutes, and is
   not active, the tab just left, pinned, audible, loading, crashed, waiting on a prompt,
   granted camera/microphone/screen capture in its current document (the permission handler
-  calls `Tab.noteCaptureGranted`) or typed into (`isTyping` on the tab's `input-event`,
-  `src/main/tabs/typing.ts`). `TabManager.discard(id)` replaces the `Tab` with an
-  `UnloadedTab` (M8) built from its entries, title, icon and the user's mute; activating it
-  loads it again. Unpackaged builds expose `globalThis.__dainamoTabDiscarder.check(at?)`
-  for e2e tests (main only, no IPC; `at` stands in for the clock).
+  calls `Tab.noteCaptureGranted`; Electron has no "capturing now" signal, D-083) or typed
+  into (`isTyping` on the tab's `input-event`, `src/main/tabs/typing.ts`), and is not
+  being unloaded or held. Unpackaged builds expose
+  `globalThis.__dainamoTabDiscarder.check(at?)` (a promise of the number discarded) for
+  e2e tests (main only, no IPC; `at` stands in for the clock).
+- **Asking the page before discarding** (D11, D-081, D-082). `attemptDiscard()` (in
+  `tab-discarder.ts`) goes through the `DiscardTarget` the `TabManager` implements:
+  `checkUnsavedInput(id)` runs `Tab.checkUnsavedInput`, the fixed read-only script of
+  `src/main/tabs/unsaved-input.ts` in isolated world 1081 (main document, open shadow
+  roots, same-origin frames; a boolean back, 2 s timeout); `unload(id)` runs
+  `Tab.unloadForDiscard`, `webContents.close({ waitForBeforeUnload: true })` with a 5 s
+  wait, after the tab is checked to still qualify. A refusal arrives as
+  `will-prevent-unload`; `unloadVerdict` (`src/main/tabs/unload-policy.ts`) overrules it
+  (`preventDefault()`) unless the user acted on the document (`Tab.userActed`, from
+  `input-event`) or the page had activation when checked; otherwise the unload is
+  cancelled, no dialog. A pending unload ends (`skipped`) on close, crash or a new
+  document. When the page
+  lets go, the `destroyed` listener in `TabManager.register` sees `Tab.discarded` (what the
+  tab read before the unload) and calls `replaceDiscarded`, which swaps in the
+  `UnloadedTab` (loading it again at once if the user activated the tab meanwhile)
+  instead of closing the tab. Unsaved input, a refusal or no answer put a `DiscardHold`
+  on the `Tab` (`unsaved`, `beforeunload`, `unanswered`), cleared when a new document
+  commits (not by same-document navigations) and when the tab is activated; `unanswered`
+  also expires after 10 minutes. A check tries at most 3 tabs, discards at most 1, and
+  checks never overlap (the timer and tab switches skip while one runs).
+- **"Leave site?"** (D-081). `Tab.load/reload/goBack/goForward` and
+  `closeWithBeforeUnload` record the action (and abandon a discard still waiting on the
+  page, as activating the tab does); `Tab.userActed` follows Chromium's activation rule
+  (`activatesPage` in `unload-policy.ts`: no modifier keys alone, no Escape). A
+  `will-prevent-unload` outside a discard goes through `unloadVerdict`: proceed when the
+  user never acted on the page, else `TabHooks.onLeaveRefused` → `TabManager.askToLeave`.
+  Every dialog of a window, this one and those of `confirmClose`, runs through
+  `TabManager.queuePrompt` (one at a time); `confirmLeaveOf` activates the tab right
+  before `options.confirmLeave` (the window's async `dialog.showMessageBox`, fixed
+  `LEAVE_DIALOG`) and marks it (`setLeavePromptShowing`: no fullscreen through
+  `PromptingTab.mayGoFullscreen`, no popups through `onWindowOpen`). On Leave:
+  `Tab.settleUnload`, `allowNextUnload` (expires after 10 s) and the action again.
+  `TabManager.close` uses `closeWithBeforeUnload` (5 s, then closed anyway) for tabs the
+  user acted on, `closeNow` otherwise; a tab still closing is never the successor. The
+  window's `close` handler (`main-window.ts`) prevents the close while
+  `needsLeaveConfirmation` (live acted-on tabs, not closing, not in `leaveAgreed`) unless
+  the app is quitting, and runs `confirmClose()` (each such tab unloaded in turn via
+  `unloadForLeave`; Stay → `closeCancelled()`, which forgets agreements).
+  `installLeaveOnQuit` (`src/main/windows/leave-on-quit.ts`), registered before the
+  session save (which skips a prevented quit), holds `before-quit` while any window
+  needs asking, saves the session (`flush`, not `freeze`), asks windows until none needs
+  it, then sets `quitting` and quits from `setImmediate`. `powerMonitor` 'shutdown' and a
+  window's 'session-end' call `systemEnding()`: save and quit, nothing asked. Fullscreen
+  requests from a tab its window does not show are denied.
 - **Per-site mute** (D-067). `MutedSites` (`src/main/services/muted-sites.ts`) holds the
   muted origins (http(s) only) in memory and stores them in `muted_sites`. A `Tab` asks
   `isSiteMuted` when a navigation commits and mutes itself (remembering that the site muted

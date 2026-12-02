@@ -473,8 +473,54 @@ outside the request gate.
 - The discard test hook exists only in unpackaged builds and only in main
   (`globalThis`), never on a preload bridge.
 - Discarding keeps tabs the user typed into: a tab records only that a typing key event
-  reached its page (a boolean, reset on the next document), never which keys. Main runs no
-  script in pages to find form input.
+  reached its page (a boolean, reset on the next document), never which keys.
+
+### Tab discarding: asking the page (D11)
+
+- Before discarding a tab, main runs **one fixed script** in the page
+  (`UNSAVED_INPUT_SCRIPT`, `src/main/tabs/unsaved-input.ts`; D-082): a constant string
+  with no page-supplied or dynamic parts, run with
+  `webContents.executeJavaScriptInIsolatedWorld(1081, …)` without a user gesture. World
+  1081 is used for nothing else (0 is the page's world, 999 Electron's preload world), so
+  page script cannot reach or change the built-ins, prototypes and DOM wrappers the
+  script uses; it shares only the DOM. The script only reads: it walks the document, open
+  shadow roots and same-origin frames and compares form controls with their defaults. It
+  creates one detached `<input>` per changed `<input>` to read its type's sanitized
+  default, never inserted into the document. It returns a boolean; main accepts only
+  `true`/`false` (`unsavedInputAnswer`) and treats anything else, an error or no answer
+  within 2 s as "keep the tab". No page data leaves the page and nothing is logged but
+  the tab id. A page can make itself look clean or dirty; either only affects whether its
+  own tab is discarded.
+- The same world answers one more fixed read, `navigator.userActivation.hasBeenActive`
+  (`PAGE_ACTIVATION_SCRIPT`), and a no-op round trip (`PAGE_ROUND_TRIP_SCRIPT`) used to
+  wait for a cancelled unload to finish. Internal `dainamo://` pages are never checked.
+- Discarding then closes the page with `close({ waitForBeforeUnload: true })` (D-081),
+  which runs the page's own `beforeunload` handlers as a navigation away would. **Running
+  them gives the page user activation** (sticky, plus ~5 s transient), even if it had
+  none (observed in Electron 45.5). So main applies Chrome's gesture rule: an objection
+  from a page the user never acted on (no activating input in `input-event` on this
+  document, see below) and that had no activation when checked is overruled with
+  `preventDefault()`, and the page goes. Only a page the user did use can refuse; it keeps
+  the activation it effectively had, without a dialog (Electron shows none by itself).
+  Because a background page may still hold transient activation, fullscreen is denied to
+  any tab its window does not show, and fullscreen and popups to a tab while its "Leave
+  site?" dialog is up. A page cannot trigger a discard: it runs only from the
+  memory check in main. "The user acted on" follows Chromium's activation rule
+  (`activatesPage`): a mouse button, a key other than a modifier alone or Escape, a touch
+  end or tap; the modifier half of Cmd+W does not count.
+- **"Leave site?"** (D-081): when a typed address, Reload, Back/Forward, closing a tab, a
+  window or the app meets a `beforeunload` objection from a page the user acted on, main
+  cancels the action and asks with an asynchronous, window-modal
+  `dialog.showMessageBox`: fixed text only ("Leave site?", "Changes you made may not be
+  saved."), Leave/Stay, Stay the default and cancel answer. No page text is ever shown,
+  and no synchronous dialog blocks main. Leave bypasses only the next objection of that
+  tab. A page without the user's input never gets the dialog (its objection is
+  overruled), so a page cannot use it to trap anyone; pages the user acted on can delay a
+  tab, window or app close by at most 5 s each before they are closed anyway. One dialog
+  per window at a time, its tab shown first; a Leave answer expires after 10 s. The OS
+  ending the session (shutdown, restart, logout) never shows the dialog: the session is
+  saved and the app quits. The dialog's own stub in the e2e tests is the only way it is
+  answered without the user.
 
 ### Session restore
 

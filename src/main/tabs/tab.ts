@@ -20,6 +20,22 @@ import { committedTitle, fileNameTitle } from '@shared/url/web-page-url'
 import { currentThemeColors } from '../app/theme'
 import { DownloadBudget, isUserAction } from '../downloads/download-budget'
 import { isTyping } from './typing'
+import type { InputCheck, UnloadResult } from './tab-discarder'
+import type { DiscardHold } from './tab-manager'
+import {
+  PAGE_ACTIVATION_SCRIPT,
+  PAGE_ROUND_TRIP_SCRIPT,
+  UNSAVED_INPUT_SCRIPT,
+  UNSAVED_INPUT_WORLD_ID,
+  unsavedInputAnswer,
+} from './unsaved-input'
+import {
+  activatesPage,
+  pendingLeave,
+  PENDING_LEAVE_MS,
+  unloadVerdict,
+  type LeaveAction,
+} from './unload-policy'
 import { urlForLog, type Logger } from '../logging'
 import type { VisitRecorder } from '../services/history'
 import { AuthPrompts, type AuthChallengeInTab } from './auth-prompts'
@@ -67,6 +83,13 @@ export interface TabHooks {
   onAuthPrompt?(tab: Tab, takeFocus: boolean): void
   /** Whether the site of a committed page is muted (D-067). */
   isSiteMuted?(url: string): boolean
+  /**
+   * The page's `beforeunload` objected to `action`, which the user started on a page they
+   * acted on: the TabManager asks "Leave site?" and repeats the action on Leave (D-081).
+   */
+  onLeaveRefused?(tab: Tab, action: LeaveAction): void
+  /** Whether the tab is the one its window shows (fullscreen is only for it, D-081). */
+  isShown?(tab: Tab): boolean
 }
 
 /** Hands URLs to the OS (shell.openExternal) and names the app that would open them. */
@@ -118,6 +141,25 @@ type MutableState = Omit<TabState, 'id' | 'isBookmarked' | 'isPinned' | 'groupId
 
 /** A tab's state without its pinned flag and group, which the TabManager owns (D-055). */
 export type TabSnapshot = Omit<TabState, 'isPinned' | 'groupId'>
+
+/** What a tab discarded by an unload keeps (D-081): read before its page goes. */
+export interface DiscardedPage {
+  readonly session: SessionTab
+  readonly title: string
+  readonly favicon: string | null
+  /** The user's own mute (D-055), not its site's (D-067). */
+  readonly muted: boolean
+}
+
+/**
+ * An unload (D-081) that has not ended (the page has not answered): for discarding, or for
+ * the window closing or the app quitting (`leave`).
+ */
+interface UnloadAttempt {
+  readonly purpose: 'discard' | 'leave'
+  /** Ends the caller's wait (once; later calls do nothing). */
+  settle(result: UnloadResult): void
+}
 
 /** One tab: exactly one WebContentsView and its webContents (docs/architecture.md). */
 export class Tab {
@@ -182,12 +224,41 @@ export class Tab {
   private mutedBySite = false
   /**
    * The page was granted the camera, microphone or screen capture since its document loaded
-   * (D-066): it may be in a call, so it is never discarded. Electron has no "capturing now"
-   * signal, so the grant counts until the next document.
+   * (D-066): it may be in a call, so it is never discarded. Electron 45 has no "capturing
+   * now" signal (D-083), so the grant counts until the next document.
    */
   private grantedCapture = false
   /** The user typed or pasted into the page since its document loaded (D-066). */
   private typedInto = false
+  /**
+   * Why the page is kept from discarding (D-081, D-082): it had unsaved form input, refused
+   * to unload, or did not answer. Ends when the page navigates or the tab is activated.
+   */
+  private discardHold: DiscardHold | null = null
+  /** An unload for discarding waiting for the page's `beforeunload` (D-081). */
+  private unloadAttempt: UnloadAttempt | null = null
+  /** Set when an unload for discarding started; the page is gone once it is destroyed. */
+  private discardedPage: DiscardedPage | null = null
+  /**
+   * Main saw the user act on this document (a mouse button, key or touch reached it): only
+   * then may its `beforeunload` keep it (Chrome's gesture rule, D-081).
+   */
+  private userActed = false
+  /** Read before an unload for discarding: the page had user activation (D-081). */
+  private activeBeforeUnload = true
+  /**
+   * When the user chose Leave: the page's next objection within `PENDING_LEAVE_MS` is
+   * ignored (D-081).
+   */
+  private leaveAllowedAt: number | null = null
+  /** A "Leave site?" dialog about this page is up: no fullscreen or popups (D-081). */
+  private leavePromptShowing = false
+  /** The last browser action that unloads the page, repeated if the user chooses Leave. */
+  private recordedLeave: { readonly action: LeaveAction; readonly at: number } | null = null
+  /** Closes the tab anyway if its page never answers a close (D-081). */
+  private closeTimer: NodeJS.Timeout | undefined
+  /** The back/forward list when closing started: the page is gone when the tab closes. */
+  private sessionAtClose: SessionTab | null = null
 
   constructor(private readonly options: TabOptions) {
     this.id = options.id
@@ -268,6 +339,7 @@ export class Tab {
    * user typed or picked it in the address bar, so its history visit counts as typed.
    */
   load(url: string, typed = false): void {
+    this.recordLeave({ kind: 'load', url, typed })
     this.requestedUrl = url
     this.restoringUrl = null
     this.typedNavigation.loaded(url, typed)
@@ -311,7 +383,7 @@ export class Tab {
    * null if it has nothing worth keeping (e.g. a popup that never committed a page).
    */
   sessionTab(): SessionTab | null {
-    if (this.contents.isDestroyed()) return null
+    if (this.contents.isDestroyed()) return this.sessionAtClose
     const history = this.contents.navigationHistory
     const entries = history.getAllEntries()
     if (entries.length === 0) {
@@ -345,16 +417,21 @@ export class Tab {
 
   reload(bypassCache = false): void {
     // Reloading a failed load retries it; the error panel goes away when it starts.
+    this.recordLeave({ kind: 'reload', bypassCache })
     if (bypassCache) this.contents.reloadIgnoringCache()
     else this.contents.reload()
   }
 
   goBack(): void {
-    if (this.contents.navigationHistory.canGoBack()) this.contents.navigationHistory.goBack()
+    if (!this.contents.navigationHistory.canGoBack()) return
+    this.recordLeave({ kind: 'back' })
+    this.contents.navigationHistory.goBack()
   }
 
   goForward(): void {
-    if (this.contents.navigationHistory.canGoForward()) this.contents.navigationHistory.goForward()
+    if (!this.contents.navigationHistory.canGoForward()) return
+    this.recordLeave({ kind: 'forward' })
+    this.contents.navigationHistory.goForward()
   }
 
   stop(): void {
@@ -521,8 +598,9 @@ export class Tab {
   }
 
   /**
-   * What discarding the page could lose (D-066): a call (camera, microphone or screen
-   * capture was granted) or typing (form input).
+   * What discarding the page could lose that only main sees (D-066): a call (camera,
+   * microphone or screen capture was granted) or typing (form input, rich-text editors).
+   * Unsaved form controls and `beforeunload` are asked of the page (D-081, D-082).
    */
   get holdsUserState(): { readonly capture: boolean; readonly typed: boolean } {
     return { capture: this.grantedCapture, typed: this.typedInto }
@@ -531,6 +609,305 @@ export class Tab {
   /** The page was granted the camera, microphone or screen capture (D-066). */
   noteCaptureGranted(): void {
     this.grantedCapture = true
+  }
+
+  /** What keeps the tab from discarding (D-081, D-082), and whether it is being unloaded. */
+  get discardState(): { readonly hold: DiscardHold | null; readonly unloading: boolean } {
+    return { hold: this.discardHold, unloading: this.unloadAttempt !== null }
+  }
+
+  /** Keeps the tab from discarding until its page loads a new document or the tab is activated. */
+  holdFromDiscard(hold: DiscardHold): void {
+    this.discardHold = hold
+  }
+
+  /** The user came back to the tab: whatever kept it may have changed (D-081, D-082). */
+  releaseDiscardHold(): void {
+    this.discardHold = null
+  }
+
+  /**
+   * What the tab keeps if its webContents was destroyed by an unload for discarding or for
+   * the window closing (D-081): the TabManager then replaces it with an UnloadedTab instead
+   * of closing it.
+   */
+  get discarded(): DiscardedPage | null {
+    return this.discardedPage
+  }
+
+  /**
+   * Whether the page's `beforeunload` may keep it when the user leaves (D-081): the user
+   * acted on its document. Other pages are closed and left without asking them.
+   */
+  get mayObjectToLeaving(): boolean {
+    return this.userActed && !this.disposed && !this.contents.isDestroyed() && !this.state.isCrashed
+  }
+
+  /**
+   * Whether the page may go fullscreen (D-081): its window shows it and no "Leave site?"
+   * dialog about it is up. Running a page's `beforeunload` gives it user activation, so a
+   * hidden or questioned page could otherwise take over the screen.
+   */
+  get mayGoFullscreen(): boolean {
+    return !this.leavePromptShowing && (this.hooks.isShown?.(this) ?? true)
+  }
+
+  /** Whether the page may open a popup now: not while a "Leave site?" dialog is up. */
+  get mayOpenPopups(): boolean {
+    return !this.leavePromptShowing
+  }
+
+  /**
+   * The user chose Leave: the page's next `beforeunload` objection, within
+   * `PENDING_LEAVE_MS`, is ignored (D-081).
+   */
+  allowNextUnload(): void {
+    this.leaveAllowedAt = Date.now()
+  }
+
+  /** A "Leave site?" dialog about this page is shown, or no longer (D-081). */
+  setLeavePromptShowing(showing: boolean): void {
+    this.leavePromptShowing = showing
+  }
+
+  /** The user closed the tab and its page has not answered yet (D-081). */
+  get closing(): boolean {
+    return this.closeTimer !== undefined
+  }
+
+  /**
+   * The user came back to the tab or started a browser action on it (D-081): a discard
+   * still waiting on the page's `beforeunload` no longer decides what an objection means
+   * (it goes to "Leave site?"), and the discarder moves on. If the page goes anyway, the
+   * tab still becomes an unloaded one (and loads again if it is shown).
+   */
+  abandonDiscard(): void {
+    const attempt = this.unloadAttempt
+    if (attempt?.purpose !== 'discard') return
+    this.unloadAttempt = null
+    attempt.settle('skipped')
+  }
+
+  /**
+   * Resolves once the page has answered everything sent to it before (D-081): Chromium
+   * finishes a cancelled unload only when the page's answer arrives, and drops or cancels an
+   * unload started before that. A fixed no-op in the isolated world, at most `timeoutMs`.
+   */
+  async settleUnload(timeoutMs = 1_000): Promise<void> {
+    if (this.disposed || this.contents.isDestroyed()) return
+    await this.askPage(PAGE_ROUND_TRIP_SCRIPT, timeoutMs, 'round trip')
+  }
+
+  /**
+   * Asks the page whether it has unsaved form input (D-082): a fixed, read-only script in
+   * an isolated world of the main frame (same-origin frames included) that returns a
+   * boolean. `unanswered` if it fails, answers anything else or takes over `timeoutMs`.
+   * A clean page is also asked whether it had user activation (D-081), which a discard
+   * needs before its unload grants activation; no answer counts as activation.
+   */
+  async checkUnsavedInput(timeoutMs: number): Promise<InputCheck> {
+    if (this.disposed || this.contents.isDestroyed()) return 'gone'
+    // Internal pages keep nothing a discard could lose: their changes are saved at once.
+    if (this.internalHost !== null) {
+      this.activeBeforeUnload = false
+      return 'clean'
+    }
+    const unsaved = await this.askPage(UNSAVED_INPUT_SCRIPT, timeoutMs, 'unsaved-input')
+    if (unsaved === 'gone') return 'gone'
+    if (unsaved === null) return 'unanswered'
+    if (unsaved) return 'unsaved'
+    const active = await this.askPage(PAGE_ACTIVATION_SCRIPT, timeoutMs, 'activation')
+    if (active === 'gone') return 'gone'
+    this.activeBeforeUnload = active !== false
+    return 'clean'
+  }
+
+  /**
+   * Runs one fixed read-only script in the page's isolated world (D-082): its boolean
+   * answer, null if it failed, answered anything else or took over `timeoutMs`, or `gone`.
+   */
+  private async askPage(
+    code: string,
+    timeoutMs: number,
+    what: string,
+  ): Promise<boolean | null | 'gone'> {
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => {
+        resolve('timeout')
+      }, timeoutMs)
+    })
+    try {
+      const result: unknown = await Promise.race([
+        this.contents.executeJavaScriptInIsolatedWorld(UNSAVED_INPUT_WORLD_ID, [{ code }]),
+        timeout,
+      ])
+      if (result === 'timeout') {
+        this.options.log.info('the page did not answer a check', { tabId: this.id, what })
+        return null
+      }
+      const answer = unsavedInputAnswer(result)
+      if (answer === null) {
+        this.options.log.warn('a page check gave no answer', { tabId: this.id, what })
+      }
+      return answer
+    } catch (error) {
+      if (this.contents.isDestroyed()) return 'gone'
+      this.options.log.warn('a page check failed', { tabId: this.id, what, error })
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Unloads the page for discarding (D-081): `close({ waitForBeforeUnload: true })` runs
+   * its `beforeunload` handlers first. If one objects on a page the user acted on (or that
+   * had activation), the unload is cancelled (no dialog), the page stays and the tab is
+   * held; an objection from any other page is overruled. If the page goes, its webContents
+   * is destroyed and the TabManager turns the tab into an UnloadedTab with `discarded`.
+   * `timeout`: neither happened within `timeoutMs`; the attempt goes on (Chromium ends a
+   * hung handler after about 1 s) and either outcome is still handled when it comes.
+   */
+  unloadForDiscard(timeoutMs: number): Promise<UnloadResult> {
+    return this.unload('discard', timeoutMs)
+  }
+
+  /**
+   * Unloads the page because its window is closing or the app is quitting (D-081), as a
+   * discard does, but an objection is reported (`refused`) for the caller to ask the user;
+   * after Leave (`allowNextUnload`) the next attempt goes through.
+   */
+  unloadForLeave(timeoutMs: number): Promise<UnloadResult> {
+    return this.unload('leave', timeoutMs)
+  }
+
+  private unload(purpose: UnloadAttempt['purpose'], timeoutMs: number): Promise<UnloadResult> {
+    if (
+      this.disposed ||
+      this.contents.isDestroyed() ||
+      this.unloadAttempt !== null ||
+      this.discardedPage !== null
+    ) {
+      return Promise.resolve('skipped')
+    }
+    const session = this.sessionTab()
+    if (session === null) return Promise.resolve('skipped')
+    const page: DiscardedPage = {
+      session,
+      title: this.title,
+      favicon: this.state.favicon,
+      muted: this.userMuted,
+    }
+    const contents = this.contents
+    return new Promise<UnloadResult>((resolve) => {
+      let settled = false
+      const onDestroyed = () => {
+        settle('unloaded')
+      }
+      const timer = setTimeout(() => {
+        settle('timeout')
+      }, timeoutMs)
+      const settle = (result: UnloadResult) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        contents.off('destroyed', onDestroyed)
+        resolve(result)
+      }
+      this.unloadAttempt = { purpose, settle }
+      this.discardedPage = page
+      contents.once('destroyed', onDestroyed)
+      contents.close({ waitForBeforeUnload: true })
+    })
+  }
+
+  /** The TabManager replaced the tab after its page was unloaded (D-081). */
+  unloadFinished(): void {
+    this.endUnloadAttempt('unloaded')
+  }
+
+  /**
+   * Closes the tab's page after asking its `beforeunload` (D-081). The TabManager closes
+   * the tab when the page is destroyed; if the page objects, the user is asked
+   * (`onLeaveRefused`). `force` runs if the page answers nothing within `timeoutMs`.
+   */
+  closeWithBeforeUnload(timeoutMs: number, force: () => void): void {
+    if (this.disposed || this.contents.isDestroyed() || this.closeTimer !== undefined) return
+    this.sessionAtClose = this.sessionTab()
+    this.recordLeave({ kind: 'close' })
+    // The user closes the tab: an abandoned discard's page must not come back unloaded.
+    this.discardedPage = null
+    this.closeTimer = setTimeout(() => {
+      this.closeTimer = undefined
+      this.options.log.info('the page did not answer closing: closing it', { tabId: this.id })
+      force()
+    }, timeoutMs)
+    this.contents.close({ waitForBeforeUnload: true })
+  }
+
+  /** Ends a pending unload (D-081) with `result`, if there is one. */
+  private endUnloadAttempt(result: UnloadResult): void {
+    // Also for an abandoned discard (`abandonDiscard`): its page is no longer going.
+    if (result !== 'unloaded') this.discardedPage = null
+    const attempt = this.unloadAttempt
+    if (attempt === null) return
+    this.unloadAttempt = null
+    attempt.settle(result)
+  }
+
+  /** Remembers a browser action that unloads the page, for "Leave site?" (D-081). */
+  private recordLeave(action: LeaveAction): void {
+    this.abandonDiscard()
+    this.recordedLeave = { action, at: Date.now() }
+  }
+
+  /**
+   * The page's `beforeunload` objects (`will-prevent-unload`, D-081). By `unloadVerdict`:
+   * `proceed` calls preventDefault() and the page unloads; otherwise the unload is
+   * cancelled, a discard holds the tab, a window close reports `refused`, and a browser
+   * action the user started asks "Leave site?" through the TabManager. A navigation the
+   * page started itself (a link) stays cancelled: its target is not known here.
+   */
+  private onUnloadObjection(event: Electron.Event): void {
+    const attempt = this.unloadAttempt
+    const now = Date.now()
+    const bypass = this.leaveAllowedAt !== null && now - this.leaveAllowedAt <= PENDING_LEAVE_MS
+    this.leaveAllowedAt = null
+    const action = attempt === null ? pendingLeave(this.recordedLeave, now) : null
+    this.recordedLeave = null
+    const verdict = unloadVerdict({
+      purpose: attempt?.purpose ?? 'user',
+      userActed: this.userActed,
+      pageWasActive: attempt?.purpose === 'discard' && this.activeBeforeUnload,
+      bypass,
+    })
+    if (verdict === 'proceed') {
+      event.preventDefault()
+      return
+    }
+    // Any unload in flight (an abandoned discard included) was cancelled: the page stays.
+    if (attempt === null) this.discardedPage = null
+    if (attempt !== null) {
+      if (attempt.purpose === 'discard') {
+        this.discardHold = { reason: 'beforeunload', at: Date.now() }
+        this.options.log.info('the page refused to unload: the tab is kept', { tabId: this.id })
+      }
+      this.endUnloadAttempt('refused')
+      return
+    }
+    if (action?.kind === 'close') {
+      clearTimeout(this.closeTimer)
+      this.closeTimer = undefined
+      this.sessionAtClose = null
+    }
+    if (action === null) {
+      this.options.log.info('the page kept a navigation it started from unloading it', {
+        tabId: this.id,
+      })
+      return
+    }
+    this.hooks.onLeaveRefused?.(this, action)
   }
 
   /** Mutes or unmutes the tab's audio (the speaker button, the tab menu; D-055). */
@@ -628,6 +1005,10 @@ export class Tab {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    clearTimeout(this.closeTimer)
+    this.closeTimer = undefined
+    // A pending unload ends without the page: the caller moves on (D-081).
+    this.endUnloadAttempt('skipped')
     // Chromium waits for an answer to every request; no state update after disposal.
     this.settlePermission('dismissed')
     this.auth.ended()
@@ -691,7 +1072,14 @@ export class Tab {
     })
     contents.on('input-event', (_event, input) => {
       if (isUserAction(input.type)) this.downloadBudget.userActed()
+      // Chromium's activation rule: not a modifier key alone (the Cmd of Cmd+W), not Esc.
+      if (activatesPage(input)) this.userActed = true
       if (isTyping(input)) this.typedInto = true
+    })
+    // A `beforeunload` handler objects (D-081). preventDefault() unloads the page anyway;
+    // otherwise the unload is cancelled (Electron shows no dialog).
+    contents.on('will-prevent-unload', (event) => {
+      this.onUnloadObjection(event)
     })
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame) return
@@ -703,6 +1091,9 @@ export class Tab {
       }
       this.setBackgroundFor(details.url)
       this.mainFrameTarget = details.url
+      // The navigation got past the page's beforeunload: nothing is waiting on it.
+      this.recordedLeave = null
+      this.leaveAllowedAt = null
       // A prompt belongs to the page that raised it. The error state is kept until another
       // document commits: a navigation that never commits (stopped, 204, download) must not
       // reveal the blank error document with the failed URL's security indicator.
@@ -717,6 +1108,10 @@ export class Tab {
       this.documentGeneration += 1
       this.grantedCapture = false
       this.typedInto = false
+      this.userActed = false
+      this.discardHold = null
+      // An unload that never ended belongs to the old document (D-081).
+      this.endUnloadAttempt('skipped')
       this.mainFrameTarget = null
       this.fileTitle = null
       this.downloadBudget.pdfViewerShows(null)
@@ -761,6 +1156,7 @@ export class Tab {
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (!isMainFrame) return
       this.typedNavigation.inPage()
+      // Holds stay: a single-page app that only changes its URL keeps its form and handler.
       this.visits?.commit(url, this.commitKind(true), this.pageTitle)
       this.update(this.navigationState())
     })
@@ -857,6 +1253,8 @@ export class Tab {
       this.auth.ended()
       this.endPrint?.()
       this.finder.onPageGone()
+      // A crashed page cannot answer an unload: it is no longer being unloaded (D-081).
+      this.endUnloadAttempt('skipped')
       this.update({ isCrashed: true, isLoading: false })
     })
   }

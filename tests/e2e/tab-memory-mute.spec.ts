@@ -71,7 +71,7 @@ const open = async (path: string, active = true) => {
 /** Runs a discard check, as if `minutesLater` minutes from now (tabs age in the background). */
 const check = (minutesLater = 0) =>
   app.evaluate((_electron, minutes) => {
-    const hook = (globalThis as { __dainamoTabDiscarder?: { check(at?: number): number } })
+    const hook = (globalThis as { __dainamoTabDiscarder?: { check(at?: number): Promise<number> } })
       .__dainamoTabDiscarder
     if (hook === undefined) throw new Error('no discard hook')
     return hook.check(Date.now() + minutes * 60_000)

@@ -84,11 +84,21 @@ or smaller.
   drop); a dragged tab shows no floating image outside its window; there is no "Discard
   tab" command, no per-tab memory figure and no discarding when memory runs low between
   checks (30 s, or a tab switch); the discard thresholds were tuned on one 16 GB Mac only.
-  Electron cannot tell whether a page has a `beforeunload` handler, unsaved form input or a
-  live camera/microphone stream: discarding keeps tabs that were typed into or granted
-  capture in their current document and tabs in the background under 10 minutes, so a
-  form changed only with the mouse can still be lost, and a page granted the microphone
-  once is kept until it navigates.
+  Discarding asks the page first (D11, D-081, D-082): a page the user used whose
+  `beforeunload` objects, or with form controls changed from their defaults (mouse-only
+  changes included), is kept. A typed address, Reload, Back/Forward and closing a tab, a
+  window or the app ask "Leave site?" on such a page. Leftovers: a navigation the page
+  starts itself (a link) away from its own objecting `beforeunload` is still silently
+  cancelled (main does not know its target); forms inside cross-origin frames are not
+  read; fields frameworks fill from script (Vue, Angular, Svelte) look unsaved, so those
+  pages are kept; state a page keeps only in script (a drag-and-drop board, a canvas) is
+  protected only by its own `beforeunload` or by typing; Electron 45 has no "capturing
+  now" signal (D-083), so a page granted the microphone once is kept until it navigates.
+  The "Leave site?" flow on window close and quit was tested on macOS only; the OS
+  shutdown/logout paths (`powerMonitor` 'shutdown', Windows 'session-end', Linux SIGTERM)
+  were only simulated (events emitted, the process killed), never on a real logout, and
+  the OS is not asked to wait for the quit after 'shutdown'. Cmd+W was tested through
+  `sendInputEvent` (no native menu).
   Per-tab mute is still not restored; group names have no suggestions, groups cannot be
   saved or named across sessions apart from session restore, and there are no keyboard
   shortcuts for groups.

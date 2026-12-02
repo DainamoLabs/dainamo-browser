@@ -7,7 +7,7 @@ import { createPermissionHandlers, type PromptingTab } from './permission-handle
 const SITE = 'https://maps.example'
 const TAB_ID = 5
 
-function setup(answer: PermissionAnswer | Promise<PermissionAnswer> = 'allow') {
+function setup(answer: PermissionAnswer | Promise<PermissionAnswer> = 'allow', shown = true) {
   const stored = new Map<string, PermissionDecision>()
   const decisions = {
     decision: (origin: string, permission: SitePermission) => stored.get(`${origin} ${permission}`),
@@ -20,7 +20,7 @@ function setup(answer: PermissionAnswer | Promise<PermissionAnswer> = 'allow') {
   }
   const requestPermission = vi.fn<PromptingTab['requestPermission']>(() => Promise.resolve(answer))
   const noteCaptureGranted = vi.fn()
-  const tab: PromptingTab = { requestPermission, noteCaptureGranted }
+  const tab: PromptingTab = { requestPermission, noteCaptureGranted, mayGoFullscreen: shown }
   const handlers = createPermissionHandlers({
     decisions,
     tabOf: (id) => (id === TAB_ID ? tab : undefined),
@@ -99,6 +99,15 @@ describe('permission handlers', () => {
     const blocked = setup('block')
     await expect(blocked.request('media', TAB_ID, media)).resolves.toBe(false)
     expect(blocked.noteCaptureGranted).not.toHaveBeenCalled()
+  })
+
+  it('grants fullscreen only to the tab its window shows (D-081)', async () => {
+    await expect(setup('allow', true).request('fullscreen')).resolves.toBe(true)
+    const background = setup('allow', false)
+    await expect(background.request('fullscreen')).resolves.toBe(false)
+    // Other requests from a background tab are unchanged.
+    await expect(background.request('geolocation')).resolves.toBe(true)
+    expect(background.requestPermission).not.toHaveBeenCalledWith(SITE, ['fullscreen'])
   })
 
   it('denies when the prompt fails', async () => {

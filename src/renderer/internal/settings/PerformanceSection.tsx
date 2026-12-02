@@ -15,7 +15,7 @@ export function PerformanceSection({
         <ToggleRow
           testId="discard-tabs"
           label="Free memory from inactive tabs"
-          description="When your computer runs low on memory, tabs you have not used for a while are unloaded. They reload, with their back history, when you return to them. Pinned tabs and tabs playing sound are kept."
+          description="When your computer runs low on memory, tabs you have not used for a while are unloaded. They reload, with their back history, when you return to them. Pinned tabs, tabs playing sound and pages with unsaved changes are kept."
           checked={discardTabs}
           onChange={onDiscardTabsChange}
         />

@@ -20,7 +20,7 @@ const SINGLE_CHARACTER = /^.$/su
  * (`char`, or a key press whose key is one character), Backspace or Delete, IME
  * composition, or a Cmd/Ctrl shortcut, which covers paste and cut. Conservative: a space
  * that scrolls or another shortcut the page receives counts too. Mouse-only form changes
- * (a checkbox, a select) do not.
+ * (a checkbox, a select) do not: the unsaved-input check finds those (D-082).
  */
 export function isTyping(input: TypingInput): boolean {
   if (input.type === 'char') return true

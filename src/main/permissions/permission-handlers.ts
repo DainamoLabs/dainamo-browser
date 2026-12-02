@@ -13,6 +13,11 @@ export interface PromptingTab {
   ): Promise<PermissionAnswer>
   /** The page was granted the camera, microphone or screen capture (D-066). */
   noteCaptureGranted(): void
+  /**
+   * Whether the page may go fullscreen: its window shows the tab and no "Leave site?"
+   * dialog about it is up (D-081).
+   */
+  readonly mayGoFullscreen: boolean
 }
 
 /** Requests that let a page capture media: its tab may be in a call (D-066). */
@@ -68,6 +73,18 @@ export function createPermissionHandlers({ decisions, tabOf, log }: PermissionHa
       details: RequestDetails,
     ): void {
       const topUrl = contents?.getURL() ?? ''
+      // A background tab, or one the user is being asked "Leave site?" about, never goes
+      // fullscreen, whatever user activation it has (closing or discarding it runs its
+      // beforeunload, which gives it activation, D-081).
+      if (
+        permission === 'fullscreen' &&
+        contents !== null &&
+        tabOf(contents.id)?.mayGoFullscreen === false
+      ) {
+        log.info('denied fullscreen to a tab that is not shown or is being asked to leave')
+        callback(false)
+        return
+      }
       const grant = () => {
         if (contents !== null && CAPTURE_PERMISSIONS.has(permission)) {
           tabOf(contents.id)?.noteCaptureGranted()

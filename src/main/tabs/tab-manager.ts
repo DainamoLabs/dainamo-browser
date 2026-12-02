@@ -37,7 +37,15 @@ import { NavigationRefused } from './errors'
 import type { SavedTab, SavedTabGroup, SavedWindow } from '../storage/session-repository'
 import { currentEntry, type HistoryRemoval } from './session-entries'
 import { StripModel, type TabGroupInfo, type TabGroupVisual } from './strip-model'
-import { Tab, type ExternalApps, type TabHooks } from './tab'
+import { Tab, type DiscardedPage, type ExternalApps, type TabHooks } from './tab'
+import type { InputCheck, UnloadResult } from './tab-discarder'
+import type { LeaveAction } from './unload-policy'
+
+/**
+ * How long a closing page may take to answer its `beforeunload` (D-081). Chromium itself
+ * ends a hung handler after about 1 s (not while a debugger is attached).
+ */
+const CLOSE_TIMEOUT_MS = 5_000
 import { insertionIndexForChild, successorOf } from './tab-order'
 import { UnloadedTab } from './unloaded-tab'
 
@@ -90,6 +98,11 @@ export interface TabManagerOptions {
   readonly openElsewhere?: (url: string) => boolean
   /** Muted sites (D-067): their pages are muted in this window's tabs. */
   readonly mutedSites?: Pick<MutedSites, 'isMuted'>
+  /**
+   * Asks the user "Leave site?" about the active tab's page (D-081); true for Leave. Without
+   * it, pages that object are left as they are (nothing is repeated).
+   */
+  readonly confirmLeave?: () => Promise<boolean>
   /** The clock for "least recently used" (tab discarding, D-066). */
   readonly now?: () => number
   readonly coalesceMs?: number
@@ -139,6 +152,16 @@ export interface ClosedTab extends SavedTab {
   readonly closedGroup?: { readonly id: TabGroupId } & TabGroupVisual
 }
 
+/**
+ * Why a tab is kept from discarding (D-081, D-082): its page had unsaved form input,
+ * refused to unload (`beforeunload`), or did not answer the input check. `at`: when, by the
+ * discarder's clock.
+ */
+export interface DiscardHold {
+  readonly reason: 'unsaved' | 'beforeunload' | 'unanswered'
+  readonly at: number
+}
+
 /** What the discard policy (D-066) needs to know about a tab. */
 export interface DiscardCandidate {
   readonly id: TabId
@@ -155,6 +178,10 @@ export interface DiscardCandidate {
   readonly capturing: boolean
   /** The user typed into its page (form input that discarding would lose). */
   readonly typed: boolean
+  /** Its page is being unloaded for discarding (D-081). */
+  readonly unloading: boolean
+  /** What keeps it from discarding, if anything (D-081, D-082). */
+  readonly hold: DiscardHold | null
   /** The tab the user was on before the active one (likely to come back to). */
   readonly justLeft: boolean
   /** When the tab was last active (or opened), by the manager's clock. */
@@ -252,6 +279,14 @@ export class TabManager {
    * would load an unloaded one for nothing, D-064).
    */
   private leaving: ReadonlySet<TabId> = new Set()
+  /** "Leave site?" prompts, one at a time (D-081). */
+  private leavePrompts: Promise<void> = Promise.resolve()
+  /** The window is closing: pages it unloads are not loaded again meanwhile (D-081). */
+  private closingWindow = false
+  /** Pages agreed to the window closing (D-081); forgotten by `closeCancelled`. */
+  private leaveAgreed = new WeakSet<Tab>()
+  /** The running `confirmClose`, shared by the window's close and the app's quit. */
+  private confirming: Promise<boolean> | null = null
   /** The tab that was active before the active one (never discarded, D-066). */
   private leftId: TabId | null = null
 
@@ -426,7 +461,24 @@ export class TabManager {
     this.setActive(id)
   }
 
+  /**
+   * Closes tab `id` as the user asked (D-081): a page the user acted on is asked through
+   * its `beforeunload` first and the tab closes when the page is gone; if it objects, the
+   * user is asked "Leave site?". Other tabs close at once.
+   */
   close(id: TabId): void {
+    const tab = this.tabs.get(id)
+    if (!(tab instanceof Tab) || !tab.mayObjectToLeaving || tab.discardState.unloading) {
+      this.closeNow(id)
+      return
+    }
+    tab.closeWithBeforeUnload(CLOSE_TIMEOUT_MS, () => {
+      if (this.tabs.get(id) === tab) this.closeNow(id)
+    })
+  }
+
+  /** Closes tab `id` now, without asking its page. */
+  private closeNow(id: TabId): void {
     const tab = this.tabs.get(id)
     if (tab === undefined) return
 
@@ -1027,6 +1079,7 @@ export class TabManager {
       if (tab === undefined) return []
       const state = tab.snapshot()
       const held = tab instanceof Tab ? tab.holdsUserState : { capture: false, typed: false }
+      const discard = tab instanceof Tab ? tab.discardState : { hold: null, unloading: false }
       return [
         {
           id,
@@ -1042,6 +1095,8 @@ export class TabManager {
           crashed: state.isCrashed,
           capturing: held.capture,
           typed: held.typed,
+          unloading: discard.unloading,
+          hold: discard.hold,
           justLeft: id === this.leftId && id !== this.activeId,
           lastActive: this.lastActive.get(id) ?? 0,
         },
@@ -1050,39 +1105,30 @@ export class TabManager {
   }
 
   /**
-   * Discards a background tab to free memory (D-066): its page and webContents go; its
-   * back/forward list, title, icon, pinned flag, group and mute stay, and it loads again
-   * when activated (like a restored tab, M8). False if it cannot be discarded (the active
-   * tab, one without a page, or one with nothing to restore).
+   * Asks background tab `id`'s page whether it has unsaved form input (D-082). `gone` for
+   * the active tab, a tab without a page or one this window does not have.
    */
-  discard(id: TabId): boolean {
+  checkUnsavedInput(id: TabId, timeoutMs: number): Promise<InputCheck> {
     const tab = this.tabs.get(id)
-    if (!(tab instanceof Tab) || id === this.activeId) return false
-    const session = tab.sessionTab()
-    if (session === null) return false
-    const state = tab.snapshot()
-    if (this.attachedId === id) this.detach()
-    this.printGuard.end(id)
-    // Before disposing: the 'destroyed' listener would otherwise close the tab.
-    this.detachContents(id)
-    tabsByContents.delete(tab.contentsId)
-    managersByContents.delete(tab.contentsId)
-    const unloaded = new UnloadedTab({
-      id,
-      saved: session,
-      title: tab.title,
-      ...(this.options.isBookmarked !== undefined && { isBookmarked: this.options.isBookmarked }),
-      // The user's mute only: a muted site mutes the page again when it loads (D-067).
-      discarded: { favicon: state.favicon, muted: tab.userMuted },
-      siteMuted: this.isSiteMuted(currentEntry(session).url),
-      onChange: (changed) => {
-        this.onTabChanged(changed)
-      },
-    })
-    this.tabs.set(id, unloaded)
-    tab.dispose()
-    this.schedulePublish()
-    return true
+    if (!(tab instanceof Tab) || id === this.activeId) return Promise.resolve('gone')
+    return tab.checkUnsavedInput(timeoutMs)
+  }
+
+  /**
+   * Discards background tab `id` to free memory (D-066) if its page lets it unload: its
+   * `beforeunload` handlers run first and may refuse (D-081). Once the page is gone, the tab
+   * becomes an UnloadedTab (see `replaceDiscarded`).
+   */
+  unload(id: TabId, timeoutMs: number): Promise<UnloadResult> {
+    const tab = this.tabs.get(id)
+    if (!(tab instanceof Tab) || id === this.activeId) return Promise.resolve('skipped')
+    return tab.unloadForDiscard(timeoutMs)
+  }
+
+  /** Keeps tab `id` from discarding (D-081, D-082) until it navigates or is activated. */
+  hold(id: TabId, reason: DiscardHold['reason'], at: number): void {
+    const tab = this.tabs.get(id)
+    if (tab instanceof Tab) tab.holdFromDiscard({ reason, at })
   }
 
   /** A site was muted or unmuted (D-067): this window's tabs showing it follow. */
@@ -1210,6 +1256,149 @@ export class TabManager {
         if (takeFocus && prompted.id === id && id === this.activeId) this.options.focusBrowserUi?.()
       },
       isSiteMuted: (url) => this.isSiteMuted(url),
+      onLeaveRefused: (refused, action) => {
+        this.askToLeave(refused, action)
+      },
+      isShown: (shown) => this.attachedId === shown.id,
+    }
+  }
+
+  /**
+   * A page the user acted on objected to `action` (D-081): shows its tab and asks "Leave
+   * site?"; on Leave, the page's next objection is ignored and the action runs again.
+   * Prompts run one at a time; a tab that went away meanwhile is not asked about.
+   */
+  private askToLeave(tab: Tab, action: LeaveAction): void {
+    const confirm = this.options.confirmLeave
+    if (confirm === undefined) return
+    this.queuePrompt(async () => {
+      if (!this.isOwnLiveTab(tab)) return
+      if (!(await this.confirmLeaveOf(tab, confirm))) return
+      // Chromium ends the cancelled unload when the page's answer arrives; an unload
+      // started before that would be dropped or cancelled.
+      await tab.settleUnload()
+      if (!this.isOwnLiveTab(tab)) return
+      tab.allowNextUnload()
+      switch (action.kind) {
+        case 'load':
+          tab.load(action.url, action.typed)
+          break
+        case 'reload':
+          tab.reload(action.bypassCache)
+          break
+        case 'back':
+          tab.goBack()
+          break
+        case 'forward':
+          tab.goForward()
+          break
+        case 'close':
+          this.close(tab.id)
+          break
+      }
+    }).catch((error: unknown) => {
+      this.options.log.error('the Leave site? prompt failed', { tabId: tab.id, error })
+    })
+  }
+
+  /**
+   * Runs `task` after every earlier "Leave site?" of this window (D-081): one dialog at a
+   * time, whether a tab close, a navigation, the window closing or the app quitting asked.
+   */
+  private queuePrompt<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.leavePrompts.then(task)
+    this.leavePrompts = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  /**
+   * Shows `tab` right before its dialog (the prompt is about the page on screen) and asks;
+   * true for Leave. Meanwhile the page may not go fullscreen or open popups.
+   */
+  private async confirmLeaveOf(tab: Tab, confirm: () => Promise<boolean>): Promise<boolean> {
+    if (this.activeId !== tab.id) this.activate(tab.id)
+    tab.setLeavePromptShowing(true)
+    try {
+      return await confirm()
+    } finally {
+      tab.setLeavePromptShowing(false)
+    }
+  }
+
+  private isOwnLiveTab(tab: Tab): boolean {
+    return !this.disposed && this.tabs.get(tab.id) === tab && !tab.contents.isDestroyed()
+  }
+
+  /**
+   * Whether closing the window must ask pages first (D-081): a tab's page the user acted
+   * on may object through its `beforeunload`.
+   */
+  get needsLeaveConfirmation(): boolean {
+    return [...this.tabs.values()].some((tab) => this.mayAskToLeave(tab))
+  }
+
+  /**
+   * A live tab whose page the user acted on, not already agreed to leave for this close
+   * (a page the user acts on afterwards is asked again) and not being closed (its own
+   * close asks it, D-081).
+   */
+  private mayAskToLeave(tab: Tab | UnloadedTab | undefined): tab is Tab {
+    return (
+      tab instanceof Tab && tab.mayObjectToLeaving && !tab.closing && !this.leaveAgreed.has(tab)
+    )
+  }
+
+  /**
+   * Before the window closes or the app quits (D-081): unloads, one at a time, every page
+   * the user acted on, through its `beforeunload`. A page that lets go becomes an unloaded
+   * tab (the session keeps it); one that objects is shown and the user asked "Leave site?":
+   * Stay ends here with false (the window stays; unloaded tabs load when activated), Leave
+   * unloads it anyway. A page that does not answer within the timeout is passed over.
+   */
+  confirmClose(): Promise<boolean> {
+    this.confirming ??= this.askPagesToLeave().finally(() => {
+      this.confirming = null
+    })
+    return this.confirming
+  }
+
+  private async askPagesToLeave(): Promise<boolean> {
+    const confirm = this.options.confirmLeave
+    this.closingWindow = true
+    for (const id of [...this.strip.tabs]) {
+      const tab = this.tabs.get(id)
+      if (!this.mayAskToLeave(tab)) continue
+      const result = await tab.unloadForLeave(CLOSE_TIMEOUT_MS)
+      this.leaveAgreed.add(tab)
+      if (result !== 'refused') continue
+      if (confirm === undefined || !this.isOwnLiveTab(tab)) continue
+      const leave = await this.queuePrompt(() =>
+        this.isOwnLiveTab(tab) ? this.confirmLeaveOf(tab, confirm) : Promise.resolve(true),
+      )
+      if (!leave) {
+        this.closeCancelled()
+        return false
+      }
+      await tab.settleUnload()
+      if (!this.isOwnLiveTab(tab)) continue
+      tab.allowNextUnload()
+      await tab.unloadForLeave(CLOSE_TIMEOUT_MS)
+    }
+    return true
+  }
+
+  /**
+   * The window stays after `confirmClose` (Stay here, or in another window while quitting):
+   * its shown tab loads again if it was unloaded.
+   */
+  closeCancelled(): void {
+    this.closingWindow = false
+    this.leaveAgreed = new WeakSet()
+    if (this.activeId !== null && this.tabs.get(this.activeId) instanceof UnloadedTab) {
+      this.setActive(this.activeId)
     }
   }
 
@@ -1217,9 +1406,13 @@ export class TabManager {
   private register(tab: Tab): void {
     const id = tab.id
     const detach = this.options.onTabContents?.(tab.contents)
-    // The tab can be destroyed from outside (e.g. window.close() in the page).
+    // The tab can be destroyed from outside (e.g. window.close() in the page), or by an
+    // unload for discarding that its page let happen (D-081).
     const onDestroyed = () => {
-      if (this.tabs.get(id) === tab && !this.disposed) this.close(id)
+      if (this.tabs.get(id) !== tab || this.disposed) return
+      const discarded = tab.discarded
+      if (discarded === null) this.closeNow(id)
+      else this.replaceDiscarded(id, tab, discarded)
     }
     tab.contents.once('destroyed', onDestroyed)
     // Removed when the tab leaves this window (closed, or moved to another one), so a moved
@@ -1231,6 +1424,38 @@ export class TabManager {
     this.tabs.set(id, tab)
     tabsByContents.set(tab.contentsId, tab)
     managersByContents.set(tab.contentsId, this)
+  }
+
+  /**
+   * Tab `id`'s page was unloaded for discarding (D-066, D-081): the tab becomes an
+   * UnloadedTab with its back/forward list, title, icon, pinned flag, group and mute, and
+   * loads again when activated (like a restored tab, M8). If the user activated it while its
+   * page was being asked, it loads again now.
+   */
+  private replaceDiscarded(id: TabId, tab: Tab, page: DiscardedPage): void {
+    if (this.attachedId === id) this.detach()
+    this.printGuard.end(id)
+    this.detachContents(id)
+    tabsByContents.delete(tab.contentsId)
+    managersByContents.delete(tab.contentsId)
+    const unloaded = new UnloadedTab({
+      id,
+      saved: page.session,
+      title: page.title,
+      ...(this.options.isBookmarked !== undefined && { isBookmarked: this.options.isBookmarked }),
+      // The user's mute only: a muted site mutes the page again when it loads (D-067).
+      discarded: { favicon: page.favicon, muted: page.muted },
+      siteMuted: this.isSiteMuted(currentEntry(page.session).url),
+      onChange: (changed) => {
+        this.onTabChanged(changed)
+      },
+    })
+    this.tabs.set(id, unloaded)
+    tab.unloadFinished()
+    tab.dispose()
+    // Unless its window is closing (D-081), the shown tab loads again.
+    if (this.activeId === id && !this.closingWindow) this.setActive(id)
+    this.schedulePublish()
   }
 
   /** Whether `url` is not for this window and another one opened it (`openElsewhere`). */
@@ -1359,8 +1584,14 @@ export class TabManager {
   private successor(id: TabId): TabId | null {
     return this.successorAmong(
       id,
-      this.strip.tabs.filter((other) => !this.leaving.has(other)),
+      this.strip.tabs.filter((other) => !this.leaving.has(other) && !this.isClosing(other)),
     )
+  }
+
+  /** Tab `id` is waiting on its page to close (D-081): it is about to go. */
+  private isClosing(id: TabId): boolean {
+    const tab = this.tabs.get(id)
+    return tab instanceof Tab && tab.closing
   }
 
   /** The successor of `id` among `candidates`, preferring tabs the strip shows. */
@@ -1382,6 +1613,12 @@ export class TabManager {
   private setActive(id: TabId): void {
     const target = this.tabs.get(id)
     if (target instanceof UnloadedTab) this.load(target)
+    else if (target !== undefined) {
+      // The user is back: unsaved input may have been sent, a refusal may not hold, and
+      // a discard still waiting on the page no longer decides for it (D-081).
+      target.releaseDiscardHold()
+      if (target instanceof Tab) target.abandonDiscard()
+    }
     const previous = this.activeId
     if (previous !== null && previous !== id) {
       this.lastActive.set(previous, this.now())
@@ -1437,6 +1674,12 @@ export class TabManager {
 
   private onWindowOpen(opener: Tab, details: HandlerDetails): WindowOpenHandlerResponse {
     const { url, disposition } = details
+    // Its beforeunload just ran (it has user activation) and the user is being asked
+    // whether to leave it: no popups meanwhile (D-081).
+    if (!opener.mayOpenPopups) {
+      this.options.log.info('blocked a popup during Leave site?', { tabId: opener.id })
+      return { action: 'deny' }
+    }
     const active = disposition !== 'background-tab'
     // External schemes are never opened from window.open / target=_blank: the handler does
     // not say which frame asked, so a cross-origin iframe could borrow the top page's origin

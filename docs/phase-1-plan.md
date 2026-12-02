@@ -1702,6 +1702,104 @@ copy, not a move. The "Move to…" dialog still loads every folder.
 - **Not tested:** a real rebinding DNS server (a test-only override stands in for its
   first answer); HTTP-cache responses' addresses.
 
+### D11 — Tab discarding: never lose unsaved input
+
+- `beforeunload` (D-081): a tab picked for discarding is unloaded with
+  `close({ waitForBeforeUnload: true })`; a page the user acted on that objects stays as
+  it was, with no dialog, and is held until it commits a new document or the user
+  activates the tab. Chrome's gesture rule: an objection from a page the user never used
+  is overruled (running the handler would otherwise leave it with user activation). A
+  page that goes becomes D7's `UnloadedTab`. The discarder waits at most 5 s per page and
+  moves on; a late answer is still applied.
+- "Leave site?" (D-081, added after review): a typed address, Reload, Back/Forward and
+  closing a tab, window or the app on a page the user acted on whose `beforeunload`
+  objects show an asynchronous Leave/Stay dialog (fixed text, Stay default); Leave
+  repeats the action. Pages without the user's input never block these.
+- Unsaved form input (D-082): before that, a fixed read-only script in isolated world 1081
+  compares the page's form controls (main document, open shadow roots, same-origin frames)
+  with their defaults and returns a boolean. Mouse-only changes (checkbox, select, slider,
+  picked file) keep the tab; a page that does not answer within 2 s is held for 10
+  minutes. Each check tries at most 3 tabs and discards at most 1.
+- Live capture (D-083): Electron 45 has no "capturing now" signal; the D7 rule (a capture
+  grant keeps the tab until its next document) stays.
+
+**Status: done (2026-12-01).** Verified results on macOS arm64:
+
+- `npm run check` passes (rebased onto D12, D10 and D13; counts include theirs): 2,069
+  unit tests in 166 files. New tests cover the decision
+  flow (`attemptDiscard`: unsaved input and no answer hold the tab without unloading it, a
+  refusal holds it, a timeout is pending, a tab activated while its page was asked is
+  skipped), holds and the 10-minute retry for pages that did not answer, the discarder
+  moving on past kept tabs (3 tries, 1 discard per check) and never overlapping checks,
+  the unsaved-input script on a fake DOM (defaults left alone, including selects without a
+  `selected` option, list boxes, a range's midpoint and a colour's black; ticked and
+  unticked checkboxes, radios, options, multiple selects, sliders, dates, files,
+  textareas; same-origin frames and open shadow roots read, cross-origin frames not;
+  non-HTML elements ignored; the element limit; only booleans accepted), the unload
+  verdict (gesture rule for discards and for the user's actions, Leave's bypass), the
+  10 s window for a recorded action, the fixed dialog, quitting (held, asked per window,
+  Stay cancels and gives windows back their tabs, a second Cmd+Q does not ask twice,
+  failures quit, a window used meanwhile is asked too, the quit is repeated from a later
+  task, the OS ending the session quits without asking after saving), Chromium's
+  activation rule for input (modifier keys alone and Escape do not count) and fullscreen
+  denied to a tab that is not shown.
+- `npm run test:e2e` passes: 223 tests, and `npm run dist:dir && npm run test:packaged`
+  passes (starts and quits cleanly, sandboxed import, fuses, `--no-sandbox` refused).
+  `tab-discard-unsaved.spec.ts` (7): a page
+  the user used whose `beforeunload` objects is asked once, kept, shows no dialog, keeps
+  its live state and works when activated, is not asked again after `pushState`, and is
+  asked again after being activated and left; an objecting page nobody used is
+  discarded; mouse-only changes (a checkbox, one in a same-origin frame, a select) and
+  script changes to a textarea, an input in a shadow root, a range and a colour keep
+  their tabs on pages with CSP `default-src 'none'`; clean forms are discarded; a page
+  busy for 4 s and one hanging 8 s in `beforeunload` do not hold up the next tab;
+  closing, crashing, moving or activating a tab while its unload is pending (the check
+  moves on at once, the crashed tab reloads, the activated one ends up live and shown).
+  `leave-site.spec.ts` (13, dialog stubbed in main): a page nobody used cannot keep a typed
+  address, a tab close or a window close, even with activation from a script; one the
+  user clicked asks before a typed address, Reload and Back (Stay keeps the live page,
+  Leave loads), before closing its tab (activated first; Leave closes, reopen works) and
+  its window (Stay keeps both, Leave closes); quitting asks, Stay cancels the quit, and
+  the session saved later is restored. After a second review: Cmd+W (the key events a
+  real press makes, through `sendInputEvent`) on a page nobody used closes it without
+  asking; one dialog at a time per window, each about the tab on screen, no fullscreen
+  meanwhile; a tab already closing is not unloaded again by a window close that is then
+  cancelled (it does not come back); a tab still closing is not shown next; Reload on a
+  tab whose discard is still waiting asks "Leave site?"; quitting asks a second window
+  the user used while the first asked, and Stay there keeps the session saving; a held
+  quit has already saved the session when the process is killed; `powerMonitor`
+  'shutdown' and a window's 'session-end' quit without asking, with the session saved.
+- Electron's behaviour (D-081) was observed in a standalone script and by an independent
+  review: a refusal is reported in 1–2 ms with the page left alive and scriptable, and
+  running the handler gives the page user activation; a page without a handler or whose
+  handler throws is gone in ~2 ms; a hung handler is ended by Chromium after ~1 s,
+  attached to a window or not (but not under a debugger, as in e2e).
+- Mutation checks: closing without `waitForBeforeUnload` fails both original e2e tests;
+  never comparing `checked` with `defaultChecked` fails 4 unit tests and the first e2e
+  test; letting `attemptDiscard` unload pages with unsaved input fails 2 unit tests and the
+  first e2e test; setting the probe's type first fails 1 unit test; keeping every
+  objecting page on discard fails 3 e2e tests; asking even when the user never acted
+  fails the first `leave-site` test (the two together fail 2 unit tests); releasing holds on
+  same-document navigations, reporting a closed tab's pending unload as `unloaded` and
+  not ending it on a crash each fail their e2e test. After the second review: counting
+  any key press (the Cmd of Cmd+W) as the user acting fails the Cmd+W e2e test; asking
+  only the windows that needed it when the quit started fails the two-window quit e2e
+  test and a unit test; quitting from the answer's continuation instead of a later task
+  fails 3 unit tests. Every file was restored from a backup and compared with `cmp`.
+
+Limitations: **Windows and Linux were never run**; window close and quit were tested on
+macOS only (the macOS "quit with no windows" path has nothing to ask). Forms in
+cross-origin frames are not read (Electron runs frame scripts only in the frame's main
+world); fields filled by framework script look unsaved (kept); state kept only in page
+script is protected only by the page's own `beforeunload`; a hung handler ending after
+~1 s was observed only outside Playwright. A native select popup could not be automated:
+the option was picked with Playwright's `selectOption` (no key events). The real dialog
+was not clicked in e2e (stubbed `dialog.showMessageBox`). A navigation the page starts
+itself away from its own objecting `beforeunload` stays cancelled. Electron has no
+"capturing now" signal (D-083). OS shutdown and logout were only simulated (the events
+emitted, the process killed); Cmd+W was sent with `sendInputEvent`, which reaches
+`before-input-event` and `input-event` like real keys but never the native menu.
+
 ### D12 — Bookmark drags between windows
 
 - Bookmark moves across windows and surfaces (D-084): a bar item or a bookmarks page row

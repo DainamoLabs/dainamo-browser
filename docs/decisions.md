@@ -2512,6 +2512,190 @@ test machine would change the outcome by design).
   unit-tested only (a fake resolver).
 - A real DNS server changing answers mid-test was not used.
 
+### D-081 — Discarding asks the page's `beforeunload` first; "Leave site?" for the user's own actions (2026-12-01)
+
+**Decision (discarding):** A tab picked for discarding (D-066) is unloaded with
+`webContents.close({ waitForBeforeUnload: true })`, which runs the page's `beforeunload`
+handlers first. If one objects, Electron emits `will-prevent-unload`, and main applies
+Chrome's gesture rule (`unloadVerdict` in `src/main/tabs/unload-policy.ts`): the objection
+counts only if the user acted on the current document or the page had sticky activation
+when it was checked. "Acted" follows Chromium's activation rule on `input-event`
+(`activatesPage`): a mouse button pressed, a key pressed other than a modifier or lock key
+alone (the Cmd of Cmd+W reaches the page before the shortcut is consumed) or Escape, a
+touch ended or a tap. The activation is
+read as `navigator.userActivation.hasBeenActive` in the same isolated world as D-082 (no
+answer counts as active). Otherwise main calls `preventDefault()` and the page goes. A
+counted objection is not overruled: the unload is cancelled (no dialog), the page stays
+exactly as it was and the tab is **held**: not discarded again until its page commits a new
+document (same-document navigations such as `pushState` keep the hold) or the user
+activates the tab, after which the next discard attempt asks again. If the page goes, its
+webContents is destroyed and the TabManager's `destroyed` listener turns the tab into the
+`UnloadedTab` built from what the tab read before the unload started (entries, title,
+icon, the user's mute), instead of closing it; that also holds if the tab moved to
+another window meanwhile, and a tab the user activated meanwhile loads again at once
+(the unload cannot be called back). The discarder waits at most 5 s for an answer; after
+that the attempt is `pending` (the tab is skipped while it is), the check moves on, and a
+late answer is still applied. A pending attempt ends (`skipped`) when the tab closes, its
+renderer crashes or it commits a new document, so a later destruction is never taken for
+a discard. When the user activates the tab or starts a browser action on it (Reload,
+Back, a typed address) while a discard still waits on its page, the discard is abandoned:
+the discarder moves on, and the page's objection goes to "Leave site?" instead of
+silently holding the tab (if the page goes anyway, the tab still becomes an unloaded tab,
+and loads again if shown). Each check tries at most 3 tabs and discards at most 1; checks
+never overlap.
+
+**Decision (the user's own actions):** A typed address, Reload, Back/Forward and closing
+a tab, a window or the app no longer end silently at a page whose `beforeunload` objects,
+and show no synchronous dialog. `will-prevent-unload` outside a discard: if the user
+never acted on the document (input as above) or already chose Leave, `preventDefault()`
+and the action proceeds. Otherwise the action is cancelled and main shows an asynchronous,
+window-modal `dialog.showMessageBox` with fixed text only ("Leave site?", "Changes you made
+may not be saved.", buttons Leave/Stay, Stay the default and the cancel answer; nothing
+from the page). Every dialog of a window, whatever asked (a navigation, a tab close, the
+window closing, the app quitting), goes through one queue, so one is shown at a time, and
+its tab is activated right before it shows. While it is up the page may not go
+fullscreen or open popups (its `beforeunload` just gave it transient activation). Leave
+sets a one-shot bypass, valid for 10 s, and repeats the recorded action (load the same
+target, reload, history step, close). The action is recorded when main starts it and is
+valid for 10 s.
+A navigation the page starts itself (a link, `location.href`) stays cancelled: main does
+not know its target, as before D11.
+
+- Closing a tab (Cmd+W, the close button, close-others, closing a group) on a page the
+  user acted on runs `close({ waitForBeforeUnload: true })`; if the page answers nothing
+  within 5 s, the tab is closed anyway. Untouched pages close at once, without running
+  `beforeunload` (as before). A tab waiting for its page to close is never picked as the
+  next active tab (closing a group or several tabs keeps showing a tab that stays).
+- Closing a window: its `close` event is prevented while any tab the user acted on is
+  live, not being closed already (its own close asks it) and not yet agreed to leave;
+  those tabs are unloaded one at a time (5 s each), an objection asks the user, Stay
+  cancels the close (agreements are forgotten; the shown tab loads again if its page had
+  already gone) and Leave goes on. A page the user acts on after agreeing is asked again.
+  Private windows behave the same.
+- Quitting (`installLeaveOnQuit`, registered before the session save): `before-quit` is
+  prevented while any window needs asking, and the session is saved then (not frozen: a
+  held quit may still end in SIGTERM, a logout or a crash). Windows are asked one at a
+  time until none needs asking, a window the user acted on meanwhile included; then the
+  app quits again from a later task (`setImmediate`: a quit made while `before-quit` is
+  still being dispatched, microtasks included, is ignored; see `lifecycle.ts`). While that
+  quit runs, windows close without asking. Stay anywhere cancels the quit (windows asked
+  before get their shown tab back); nothing was frozen, so the session keeps saving. Only
+  the user's answer is waited for; no page can hold the quit for more than 5 s.
+- The OS ending the session never asks: `powerMonitor` 'shutdown' (Linux, macOS: shutdown,
+  restart, logout) and a window's 'session-end' (Windows) save the session and quit
+  without dialogs. Without `preventDefault()` on 'shutdown' (Electron 45's typings give
+  the listener no event), the OS does not wait for the quit; the session is already
+  saved. Linux SIGTERM goes through `before-quit`: with pages to ask it is held (the
+  session saved first), so a session manager's later SIGKILL loses nothing saved.
+
+Observed with Electron 45.5 on macOS arm64 (standalone scripts and the e2e tests):
+
+- A preventing handler produces `will-prevent-unload` 1–2 ms after `close()`; without
+  `preventDefault()` the webContents stays alive and scriptable, a second attempt asks
+  again, and no dialog appears (e2e: `dialog.showMessageBox*` stubbed and counted).
+  `close({ waitForBeforeUnload: true })` fires it even for a page without user
+  activation, **and running the handler gives the page user activation**
+  (`hasBeenActive`/`isActive` false before, true after a refused close; an independent
+  review found this). Before the gesture rule, one refused discard of a page nobody had
+  touched left it sticky-activated, so typed addresses, Reload and Back then failed
+  silently, and it had ~5 s of transient activation in the background (fullscreen,
+  clipboard and file choosers need it). Now a page without the user's input is never
+  left refusing; a discard refused by a page the user did act on still grants it
+  activation it effectively already had. Closing or quitting runs the handler of a hidden
+  page the user acted on the same way, before its dialog activates it; so fullscreen is
+  denied to any tab its window does not show or that a dialog is up for
+  (`permission-handlers.ts`), and popups to a tab a dialog is up for. Running the handler
+  only after activating each tab was rejected: closing a window would flip through its
+  tabs.
+- Browser-initiated navigations (`loadURL`, reload, history) away from a page without
+  user activation do not run its `beforeunload` at all (Chromium's own gesture rule).
+- A page without a handler, or whose handler throws, is destroyed within ~2 ms.
+- A handler that hangs (busy loops of 1.5 s, 4 s and 60 s): Chromium gives up after
+  1,002–1,005 ms and destroys the page, whether or not its view is attached to a window.
+  It does not while a debugger is attached (Playwright): then the handler's own answer
+  counts when it ends, which is what the e2e tests exercise through the 5 s timeout.
+- After `will-prevent-unload` is cancelled, Chromium finishes the attempt only when the
+  page's answer arrives; an unload started before that is dropped. Before repeating an
+  action after Leave, main waits for one isolated-world round trip (`settleUnload`, at
+  most 1 s).
+
+**Rejected:** ignoring every objection (`preventDefault()` always, D7's behaviour: pages
+lose work); keeping every objecting page (the activation leak above, and any page could
+pin itself in memory); dispatching a synthetic `beforeunload` from a script (runs page
+code outside the real unload, and its result is not reliable); asking the user before a
+discard (a background tab discarded under memory pressure should not interrupt; keeping
+the tab is the safe answer); `showMessageBoxSync` or a page-supplied message (blocks main;
+page text in browser UI); holding a refusing tab until the next document only (a user who
+saved and came back would keep it forever).
+
+### D-082 — A read-only isolated-world check for unsaved form input (2026-12-01)
+
+**Decision:** Before unloading (D-081), main asks the page whether a form control holds
+input the user has not submitted, which also covers changes made with the mouse only (a
+checkbox, a select, a slider, a date or colour picker, a file chosen or dropped on a file input) that
+D-066's typing detection cannot see. `Tab.checkUnsavedInput` runs one fixed script
+(`src/main/tabs/unsaved-input.ts`) with `executeJavaScriptInIsolatedWorld(1081, …)`, no
+user gesture: it walks the main document, open shadow roots and same-origin frames
+(`contentDocument`) and compares `checked`/`defaultChecked`, each option's `selected`
+with what a form reset would select (the last `selected` option, or the first enabled one
+of a one-row select), `value`/`defaultValue` (an `<input>`'s default as its type
+sanitizes it: a detached `<input>` gets the same `min`, `max`, `step`, `multiple`,
+`value` and, last, `type`, since Chromium sanitizes when the type is set), and chosen
+files. More than 200,000 elements count as unsaved. It returns a boolean; only
+`true`/`false` are accepted. A page with unsaved input is held like a refusing one; a
+page that does not answer within 2 s (busy or hung), fails, or answers anything else is
+held for 10 minutes and then asked again. The check runs only for the tab about to be
+discarded, so at most 3 pages per memory check; on a small page 20 checks took 2 ms.
+Typing still keeps a tab (D-066): it also covers rich-text and canvas editors no form
+check sees. Internal `dainamo://` pages are not checked (they save as they go and have
+no `beforeunload` of their own). The same world answers one more fixed boolean read,
+`navigator.userActivation.hasBeenActive`, for D-081's gesture rule, and a no-op round trip
+(`settleUnload`) after a cancelled unload.
+
+Limits: a field a script filled in counts as unsaved, since only its `defaultValue` (the
+HTML `value` attribute) is compared. Frameworks that set `value` as a property (Vue's
+`v-model`, Angular, Svelte, React for uncontrolled inputs without `defaultValue`) make a
+page with prefilled data look unsaved, so such pages stay in memory; that errs on the
+safe side. The first check creates the isolated world's context in each frame it runs in
+(its own built-ins and wrappers, kept until the page goes; not measured); only pages about to be discarded pay it.
+
+This replaces D-066's "main does not run code in web content" for this one purpose
+(docs/security.md, "Tab discarding: asking the page"). The isolated world has its own
+built-ins, prototypes and DOM wrappers, so page script cannot change what the check
+calls (observed: a page that replaced `HTMLInputElement.prototype.checked` with a
+throwing getter in its own world did not affect it); it shares only the DOM. A page that
+fakes a clean DOM only loses its own state; one that fakes unsaved input only stays in
+memory, as a `beforeunload` handler already allows. The script runs under the page's
+strictest CSP (e2e: `default-src 'none'`).
+
+**Rejected:** (a) counting mouse input that changes form controls: `input-event` gives
+only coordinates, so main would need to hit-test the page anyway, and counting every
+click keeps nearly every tab; running the check in the page's main world (page script
+could tamper with it and observe it) or through a preload (web content gets none, an
+invariant); reading cross-origin frames: `WebFrameMain.executeJavaScript` runs only in a
+frame's main world, so such frames (e.g. an embedded payment or comment form) are not
+read, and typing in them may not reach `input-event` either (it does not in the PDF
+viewer's out-of-process frame); `contenteditable` and canvas editors (no defaults to
+compare with; typing covers them); state a page keeps only in script (a drag-and-drop
+board): nothing to read, only its own `beforeunload` can protect it.
+
+### D-083 — No "capturing now" signal: the capture grant still keeps a tab (2026-12-01)
+
+**Decision:** A tab granted the camera, microphone or screen capture is still kept from
+discarding until its next document (D-066). Electron 45 has no signal for a page that is
+capturing right now. Checked: `webContents.isBeingCaptured()` (whether the page is being
+captured by the app, not capturing), `isCurrentlyAudible()` and `audio-state-changed`
+(output only), `media-started-playing`/`media-paused` (playback; a call's remote video
+plays, a muted local preview may not), the session's permission request and check
+handlers (requests, not stream state), `desktopCapturer` (sources to pick), and
+`WebFrameMain` (no media state). An isolated world cannot see the page's `MediaStream`
+objects, which live in the page's own world. Chromium's per-tab capture indicator is not
+exposed.
+
+**Rejected:** guessing from audibility or playback (a call on mute would be discarded);
+re-asking the permission (prompts the user); a main-world script tracking streams (page
+code could hide them, and main runs nothing in the page's world).
+
 ### D-084 — Bookmark drags between windows: a main-side registry of drag tokens (2026-12-01)
 
 **Decision:** A bookmark or folder dragged from the bookmarks bar or from a

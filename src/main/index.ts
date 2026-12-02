@@ -97,6 +97,7 @@ import { chooseDirectory, chooseImageFile, chooseSavePath } from './windows/file
 import { createMainWindow, type MainWindowDeps } from './windows/main-window'
 import { createTabDragController, type DragWindow } from './windows/tab-drag'
 import { createTabDiscarder } from './tabs/tab-discarder'
+import { installLeaveOnQuit } from './windows/leave-on-quit'
 import { createPrivateMutedSites, type MutedSites } from './services/muted-sites'
 import { createWindowOrder } from './windows/window-order'
 import {
@@ -327,8 +328,29 @@ function start(): void {
           }),
         log: createLogger('session'),
       })
+      // Pages the user acted on are asked before quitting (D-081); registered first, so a
+      // quit it holds back saves nothing yet.
+      const leaveOnQuit = installLeaveOnQuit({
+        app,
+        windows: () => tabManagers.values(),
+        // A held quit may still end in SIGTERM or a logout: save, but keep saving.
+        saveSession: () => {
+          void sessions.flush()
+        },
+        log: createLogger('leave'),
+      })
+      // Linux and macOS: shutting down, restarting or logging out quits without asking.
+      const onSystemShutdown = () => {
+        leaveOnQuit.systemEnding()
+      }
+      powerMonitor.on('shutdown', onSystemShutdown)
+      onShutdown('leave-on-quit', () => {
+        powerMonitor.off('shutdown', onSystemShutdown)
+        leaveOnQuit.dispose()
+      })
       // Saved before windows start closing; quitting then tears them down without saving.
-      const saveBeforeQuit = () => {
+      const saveBeforeQuit = (event: ElectronEvent) => {
+        if (event.defaultPrevented) return
         void sessions.freeze()
       }
       app.on('before-quit', saveBeforeQuit)
@@ -768,7 +790,8 @@ function start(): void {
       })
       // For e2e tests of unpackaged builds only (reached through app.evaluate in main, never
       // IPC): runs a memory check now instead of waiting for the timer, optionally as if at
-      // a later time (tabs must have been in the background for a while).
+      // a later time (tabs must have been in the background for a while). It resolves once
+      // the pages asked have answered (D-081, D-082).
       if (!app.isPackaged) {
         Object.defineProperty(globalThis, '__dainamoTabDiscarder', {
           value: Object.freeze({ check: (at?: number) => discarder.check(at) }),
@@ -812,6 +835,7 @@ function start(): void {
           onUiGone: (uiId: number) => {
             tabDrags.windowClosed(uiId)
           },
+          leaveOnQuit,
         } satisfies Partial<MainWindowDeps>
         if (kind === 'private') {
           const key = nextPrivateWindowKey++
