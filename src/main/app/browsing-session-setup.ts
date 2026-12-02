@@ -14,6 +14,7 @@ import { createTargetResolver } from '../permissions/local-network-resolver'
 import { serveInternalProtocol, type ServeOptions } from '../protocols/internal-protocol'
 import { installRequestGate } from '../security/request-gate'
 import { configureSpellcheck } from '../security/spellcheck'
+import { warmCookieStore } from './cookie-store-warm-up'
 
 /** Which tabs a session serves: the regular profile's, or private windows' (D-049). */
 export type BrowsingSessionKind = 'regular' | 'private'
@@ -46,7 +47,10 @@ export interface BrowsingSessionDeps {
   readonly downloads: Pick<DownloadManager, 'handle'>
   /** Ad and tracker blocking for the session's requests (D-095); off if absent. */
   readonly adblock?: Pick<SessionBlocker, 'check' | 'responseStarted'>
+  /** The request gate's log (scope `security`). */
   readonly log: Logger
+  /** The session's own events, such as the cookie database warm-up (`browsing-session`). */
+  readonly sessionLog: Logger
 }
 
 /**
@@ -59,7 +63,10 @@ export interface BrowsingSessionDeps {
  *   and the request gate: web pages load no internal resources, the filter lists' ads and
  *   trackers are blocked (D-095; exceptions kept like the others), and public sites reach
  *   the local network only with the user's permission (D-060);
- * - downloads through the download manager (save path, budget D-028, quarantine).
+ * - downloads through the download manager (save path, budget D-028, quarantine);
+ * - on Windows, the regular session's cookie database starts opening at once, not on the
+ *   first page load, which would wait for it (D-101; macOS and Linux stay lazy, since there
+ *   opening it may ask the Keychain or keyring; a private session keeps cookies in memory).
  *
  * App-wide protections cover every session without per-session setup: certificate errors
  * and client certificates (`hardening.ts`), HTTP authentication (`http-auth.ts`), the
@@ -118,6 +125,9 @@ export function setupBrowsingSession(target: Session, deps: BrowsingSessionDeps)
   disposers.push(() => {
     target.off('will-download', onWillDownload)
   })
+  if (deps.kind === 'regular' && deps.platform === 'win32') {
+    void warmCookieStore(target, deps.sessionLog)
+  }
   return () => {
     for (const dispose of disposers.reverse()) {
       try {

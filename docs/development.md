@@ -128,6 +128,16 @@ keep logic in pure functions next to them and test those.
 - `launchApp()` passes `chromiumSandbox: true`: without it Playwright starts Electron with
   `--no-sandbox` on Linux (D-091). `security.spec.ts` fails if the app's command line has
   `--no-sandbox`, and on Linux checks each renderer's seccomp filter and PID namespace.
+- On Windows, `launchApp()` returns once the app has logged `cookie database opened`
+  (D-102): every page load that may send cookies waits for that database, and on stalled
+  Windows runners opening it for a new profile took seconds. The wait gives up after 20 s,
+  closing the app and attaching its log. macOS and Linux launches don't wait. Pass
+  `waitForCookieStore: false` to look at the app's own startup (`first-load.spec.ts`).
+  `readMainLog()` and `waitForMainLog()` read the app's log from a test.
+- `DAINAMO_E2E_NET_LOG=1` makes each launch write Chromium's net-log (`--log-net-log`) into
+  the test's output folder; it is kept and attached for failed tests only. Read one with
+  `tests/e2e/support/net-log.ts`, or load it into Chromium's NetLog viewer
+  (netlog-viewer.appspot.com). That is how D16 found where a stalled request waited.
 - `killApp()` simulates a crash (SIGKILL; the whole process tree on Windows) and waits
   until every process of the app has exited. A failed test gets the app's `main.log`
   attached when it closes the app through `LaunchedApp.close()`.
@@ -246,6 +256,10 @@ app's smoke test failed, so one run shows every failure (the job still fails).
   `npx playwright show-trace <trace.zip>`) and `playwright-report/` (open `index.html`).
   `gh run download <run id>` fetches it.
 - A failed smoke test prints each failed check and the app's stdout and stderr in the log.
+- A request that gets no response: rerun the e2e step with `DAINAMO_E2E_NET_LOG=1` (for
+  instance in a temporary workflow running the spec with `--repeat-each` and
+  `--retries=0`). The failed test's net-log shows where the request waited (proxy
+  resolution, the cookie store, connecting, the response); D-101 is an example.
 
 **Linux sandbox on the runners (D-091).** `.github/scripts/linux-sandbox-host.sh` runs
 before any Electron binary starts. It sets
@@ -443,6 +457,14 @@ profile dainamo-browser /path/to/dainamo-browser flags=(unconfined) {
 ```
 
 The deb package installs an equivalent profile itself.
+
+### Tests that take many minutes on a Mac
+
+If a local e2e test reports a duration of many minutes, check whether the Mac slept
+(`pmset -g log | grep -E "Sleep|DarkWake"`). While the host sleeps, timers do not run, so a
+test's 30 s timeout never fires, and the test usually fails when the host wakes. D16 saw this
+(17.4 min for one test, exactly one sleep period). Keep the Mac awake and its lid open for a
+full run; `caffeinate -i` did not prevent these maintenance sleeps.
 
 ### Stale `out/`
 

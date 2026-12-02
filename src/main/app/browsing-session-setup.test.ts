@@ -2,6 +2,7 @@ import type { Session } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { testLogger } from '../storage/testing'
 import { setupBrowsingSession, type BrowsingSessionKind } from './browsing-session-setup'
+import { COOKIE_WARM_UP_URL } from './cookie-store-warm-up'
 
 // internal-protocol.ts imports `net` and `protocol` at module level; the setup never uses them.
 vi.mock('electron', () => ({ net: {}, protocol: {} }))
@@ -12,6 +13,7 @@ type Handler = (...args: unknown[]) => unknown
 function fakeSession() {
   const installed = new Map<string, Handler | string | null>()
   const listeners = new Map<string, Handler>()
+  const cookieLookups: unknown[] = []
   const record =
     (name: string) =>
     (value: Handler | string | null): void => {
@@ -49,6 +51,12 @@ function fakeSession() {
       },
     },
     // Host names resolve publicly, except one that a public DNS record points at the LAN.
+    cookies: {
+      get: (filter: unknown) => {
+        cookieLookups.push(filter)
+        return Promise.resolve([])
+      },
+    },
     resolveProxy: () => Promise.resolve('DIRECT'),
     resolveHost: (host: string) =>
       Promise.resolve({
@@ -61,10 +69,10 @@ function fakeSession() {
       if (listeners.get(event) === listener) listeners.delete(event)
     },
   }
-  return { session: session as unknown as Session, installed, listeners }
+  return { session: session as unknown as Session, installed, listeners, cookieLookups }
 }
 
-const setup = (kind: BrowsingSessionKind) => {
+const setup = (kind: BrowsingSessionKind, platform: NodeJS.Platform = 'linux') => {
   const fake = fakeSession()
   const handle = vi.fn(() => true)
   const dispose = setupBrowsingSession(fake.session, {
@@ -75,7 +83,7 @@ const setup = (kind: BrowsingSessionKind) => {
       log: testLogger(),
     },
     userAgent: 'Mozilla/5.0 Test',
-    platform: 'linux',
+    platform,
     protocol: {
       rendererDir: '/nowhere',
       devServerOrigin: undefined,
@@ -88,6 +96,7 @@ const setup = (kind: BrowsingSessionKind) => {
     },
     downloads: { handle },
     log: testLogger(),
+    sessionLog: testLogger(),
   })
   return { ...fake, handle, dispose }
 }
@@ -114,6 +123,15 @@ describe('setupBrowsingSession', () => {
     expect(privateOne.installed.get('spellcheck')).toBe('off')
     expect([...privateOne.listeners.keys()]).toEqual(['will-download'])
     expect([...regular.listeners.keys()]).toEqual(['will-download'])
+  })
+
+  it("starts opening the regular session's cookie database on Windows only", () => {
+    expect(setup('regular', 'win32').cookieLookups).toEqual([{ url: COOKIE_WARM_UP_URL }])
+    // macOS and Linux may ask the Keychain or keyring for its key: opened on first use there.
+    expect(setup('regular', 'darwin').cookieLookups).toEqual([])
+    expect(setup('regular', 'linux').cookieLookups).toEqual([])
+    // A private session keeps its cookies in memory.
+    expect(setup('private', 'win32').cookieLookups).toEqual([])
   })
 
   it('hands downloads to the manager and cancels the ones it refuses', () => {
@@ -236,6 +254,7 @@ describe('setupBrowsingSession', () => {
       onNetworkChange: subscribe,
       downloads: { handle: vi.fn(() => true) },
       log: testLogger(),
+      sessionLog: testLogger(),
     })
     expect(subscribe).toHaveBeenCalledTimes(1)
     // A network change drops remembered proxy routes; nothing else to observe here.

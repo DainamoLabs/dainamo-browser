@@ -219,17 +219,19 @@ licences or API terms.
     no window manager), plus the tests that were already platform-specific (macOS-only
     behaviour such as staying open without windows, the quarantine attribute).
   - The Docker e2e image is unverified and not run in CI (D-094).
-  - **Open bug, cause not found** (docs/phase-1-plan.md, D14): on Windows runners a
-    typed navigation to the loopback fixture server sometimes gets no response within
-    5 s although the request gate let it through (seen in `local-network-addresses.spec.ts`
-    lines 151, 191 and 224, `session.spec.ts` 269, `navigation.spec.ts` 276 and
-    `newtab.spec.ts` 201). Five of the six are local network gate tests; real first
-    loads on Windows might hang the same way. CI retries e2e tests once, reports them as
-    flaky and keeps the failed attempt's trace and log. Also seen once: an import pacing
-    slice of 258 ms on a slow macOS runner.
-  - Other known flakes that passed on their CI retry, not investigated:
-    `private.spec.ts` line 183 (Windows) and `local-network.spec.ts` 155 (macOS)
-    (docs/phase-1-plan.md, D14).
+  - The D14 Windows "first-load stall" (a test's first navigation to the loopback fixture
+    server got no response within 5 s) was explained in D16: runner disk stalls, which
+    surfaced where the first page load waited for Chromium to open the new profile's
+    cookie database. The e2e launch on Windows now waits for the app to open it, which is
+    what keeps the tests stable (D-102); the app's Windows-only startup warm-up is a small
+    latency gain (D-101). Left over: runner stalls can still hit other startup steps (the
+    UI page load), and a page load right after launch can still wait for the database on a
+    slow or busy disk; measured on CI runners only, a desktop not hanging is inferred. Also
+    seen once in D14: an import pacing slice of 258 ms on a slow macOS runner.
+  - Other known flakes that passed on their CI retry (docs/phase-1-plan.md, D14), not
+    explained by D16: `private.spec.ts` line 183 (Windows; a new private window's UI page
+    did not load, a different symptom; it passed five repeats on Windows in D16) and
+    `local-network.spec.ts` 155 (macOS; not investigated).
   - On Linux systems that pipe crash dumps to a handler (`systemd-coredump` on the
     Ubuntu runners), the crash panel took over 3.5 s to appear; CI turns dumps off, so
     this is untested on a desktop.

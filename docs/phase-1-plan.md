@@ -2044,8 +2044,10 @@ Real browser profiles were still not tried (fixtures only). Migration 014 was no
 - Getting there took 17 CI runs (two with temporary diagnostics, since removed). Runs 4
   to 8 each still had one to four failing tests, each traced to a cause listed in D-093;
   none was given `continue-on-error` or a looser assertion.
-- **Open bug: Windows loopback first-load stall (cause not found).** Run 9 was fully
-  green without retries. After it, single
+- **Windows loopback first-load stall: explained in D16** (D-101, D-102: runner disk
+  stalls, which surfaced where the first page load waited for Chromium to open the new
+  profile's cookie database; the e2e launch on Windows now waits for that open). As recorded
+  at D14: run 9 was fully green without retries. After it, single
   different tests failed on shared runners: once the 99,000-bookmark pacing test on a
   slow macOS runner (one slice of 258 ms against 250 ms; 12 further runs of the suite on
   the three OSes stayed under 74 ms, with main's own CPU time at most 47 ms), and in
@@ -2057,9 +2059,7 @@ Real browser profiles were still not tried (fixtures only). Migration 014 was no
   launch opens a single new tab" (269); `navigation.spec.ts` "window.open cannot launch
   external apps" (276); `newtab.spec.ts` "add, edit, reorder and remove shortcuts" (201).
   Temporary logging showed the request gate letting the navigation through within 1 ms
-  and no response headers before the app quit; the cause was not found. Five of the six
-  tests are local network gate tests, and real first loads on Windows might hang the same
-  way, so this stays an open bug. CI retries an e2e test once (`retries: 1` on CI only,
+  and no response headers before the app quit; the cause was not found in D14 (see D16). CI retries an e2e test once (`retries: 1` on CI only,
   D-090), reports a test that passed on its retry as flaky, and keeps the failed
   attempt's trace and log in the run's artifact. In run 46828412466, 191 and 224 failed
   that way and passed on their retry. The pacing test now holds main's own CPU time per
@@ -2078,8 +2078,8 @@ Windows and Linux. Windows and Linux run on x64 only (no Windows or Linux arm64,
 macOS x64), Linux only on Ubuntu 24.04 under Xvfb (no Wayland, no other distributions,
 no window manager), and the Docker image was not run (D-094). Installers are unsigned.
 Whether a real crash on Windows leaves the profile busy for a relaunch was not
-investigated beyond the test helper. The Windows loopback stall above is open: if it is
-not specific to CI runners, first page loads on Windows could hang. CI turns core dumps
+investigated beyond the test helper. The Windows loopback stall above was explained in
+D16 (runner disk stalls surfacing at the cookie database open). CI turns core dumps
 off on Linux (see "Known platform limitations"). **Node 22.18, the `engines` floor, is
 not supported in fact:** a one-off run failed 15 unit tests (`node:sqlite` "column index
 out of range" in the history and shortcut repositories, a `windows-1252` bookmark file not
@@ -2195,6 +2195,106 @@ the utility process timeout have unit tests only. The list parser's utility proc
 OS sandbox (D-096).
 List updates use the partition's default User-Agent. Migration 011 only.
 
+### D16 — Windows first-load stall
+
+- What the net-logs show (D-101; Chromium's net-log on `windows-2025` runners): a persistent
+  session opens its cookie database (on a new profile: creates it) on the first cookie
+  access, and every request that may carry cookies waits for it. The first page load's
+  request was that access. On Windows runners the open took 152–641 ms (p50 254 ms, 200
+  launches; about 2 ms on a macOS arm64 machine). In the stalls the runner's I/O as a whole
+  had stalled (the app's own filter engine load took 4.3 s instead of 0.5–1.5 s, and the UI
+  came up late); the first request happened to be sitting in `COOKIE_PERSISTENT_STORE_LOAD`
+  for 4.9 and 8.1 s, until the test gave up, and the fixture server never saw a connection.
+  Synced disk writes in two background processes reproduced it (cookie loads of 3.9 and
+  5.7 s). The cause of the failures is runner disk stalls; the cookie database open is
+  where they surfaced.
+- Ruled out by observation (D-101): proxy resolution (the runners have WPAD auto-detect on,
+  but the PAC decider finished before the first request, and `--no-proxy-server` launches
+  waited the same way), the request gate (the request was past Electron's `webRequest`
+  hooks), the fixture server, host resolution (IP literals) and Windows Defender (real-time
+  protection is off on the runners). Inferred, not measured: real first loads on a Windows
+  desktop wait for the same open, as long as the disk takes; nothing seen suggests a hang.
+- Harness (D-102), what keeps the tests stable: on Windows `launchApp()` returns once the
+  app has logged `cookie database opened`, bounded at 20 s (a failed launch closes the app,
+  bounded, keeps its error, attaches the logs and removes its profile). It waits for a
+  readiness condition the app reports; no navigation or test timeout was raised. No wait on
+  macOS and Linux. `waitForCookieStore: false` skips it; `DAINAMO_E2E_NET_LOG=1` writes a
+  net-log per launch, kept and attached for failed tests; `tests/e2e/support/net-log.ts`
+  reads one.
+- App (D-101), a small latency gain on Windows only: `setupBrowsingSession()` starts opening
+  the regular session's cookie database at once (`warmCookieStore()`,
+  `src/main/app/cookie-store-warm-up.ts`; a cookie lookup for a `.invalid` URL), logging
+  `cookie database opening` and `cookie database opened` (scope `browsing-session`). macOS
+  and Linux stay lazy: there the key is in the Keychain or the desktop's secret store, and
+  whether opening it at startup would prompt at every launch is unverified. Private
+  sessions keep cookies in memory and are left alone.
+- Tests: `cookie-store-warm-up.test.ts` (the lookup, its log lines, a store that fails) and
+  a `browsing-session-setup.test.ts` case (regular sessions on Windows only);
+  `first-load.spec.ts` on Windows (the warm-up starts before the UI has loaded, the database
+  is opened before the first page request in the net-log).
+
+**Status: done (2026-12-02).** Verified results:
+
+- Diagnostic runs on `windows-2025` (temporary workflow, since removed), each e2e run with
+  retries off:
+  [46856405717](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46856405717)
+  and [46859518574](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46859518574)
+  (net-logs of 320 first loads and three full suites of 224 tests: no stall; the cookie
+  database open as the first request's only noticeable wait);
+  [46867171220](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46867171220)
+  (synthetic disk load: 2 of 120 first loads over 3 s, both in the cookie load);
+  [46869467136](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46869467136)
+  (three CI-like runs, `npm run check` then the suite: one had two natural stalls,
+  `print.spec.ts` 98 and `permissions.spec.ts` 396, both in the cookie load, during a
+  runner-wide I/O stall).
+- First version (app warm-up on every platform, harness cookie lookup):
+  [46872437948](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46872437948)
+  (Windows, retries off: the affected spec files five times each, 290 passed and 5 skipped;
+  two CI-like full suites of 224 passed; 240 first loads, with and without disk load, none
+  failed; with the app's warm-up alone, a navigation sent as soon as the UI was up still
+  waited p50 187 ms, max 557, for the database, down from p50 254, max 641; after the
+  harness wait, 0–1 ms), CI
+  [46878956537](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46878956537)
+  and [46883515025](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46883515025)
+  (all six jobs green, no test needed its retry), the Windows repeats
+  [46883515062](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46883515062)
+  (295 passed, 5 skipped) and the reviewed commit's CI
+  [46911447876](https://github.com/DainamoLabs/dainamo-browser/actions/runs/46911447876)
+  (all six jobs green, no retries).
+- After review (warm-up on Windows only, the harness waiting for the app's log line, the
+  failed-launch path bounded): the final commit's own CI run is the one reported with the
+  milestone. Locally on macOS arm64: typecheck, lint, format and the `src/main/app` unit
+  tests pass; with the Windows-only paths temporarily enabled on macOS, `first-load.spec.ts`,
+  `session.spec.ts` and `smoke.spec.ts` passed (12), the warm-up removed failed
+  `first-load.spec.ts` and the harness launch ("did not open the cookie database within
+  20000 ms", the app closed and `main.log` attached, no process left), and the warm-up
+  delayed by 3 s failed `first-load.spec.ts` at the log order; restored. With the real code:
+  `session.spec.ts`, `smoke.spec.ts` and the 9 tests that had failed across host sleeps
+  passed (19, `first-load.spec.ts` skipped on macOS).
+- Earlier local runs: `npm run dist:dir && npm run test:packaged` passed; a full e2e run was
+  cut up by the Mac's maintenance sleeps (failed tests with durations of up to 17.4 min,
+  each matching a sleep in `pmset -g log`; see docs/development.md).
+- Bound check (first version): with the harness wait's bound set to 1 ms, the launch failed
+  in 0.6 s with its message and left no app process.
+- Getting there took 11 CI runs, counting the final one: seven of a temporary diagnostic
+  workflow (five diagnostic, two repeats of the affected specs with the fix) and four of
+  `ci.yml`.
+
+Limitations: the warm-up cannot make a stalled disk faster, and runner stalls can still hit
+other startup steps (the UI page load, the filter engine load) that no harness wait covers.
+A page load that starts right after launch (session restore, a link from another app) can
+still wait for the cookie database, by a few hundred ms on Windows runners and by seconds
+on a stalled or very busy disk. Only GitHub's `windows-2025` runners were measured, not a
+Windows desktop, a hard disk or a large cookie database; the runners have Windows
+Defender's real-time protection off. On macOS and Linux the database still opens on first
+use, and whether a startup warm-up would prompt for the Keychain or a keyring is open. The
+Windows e2e harness waits for the database at every launch, so the suite no longer measures
+that first-load cost (only `first-load.spec.ts` looks at it). CI keeps one e2e retry
+(D-090) for other runner stalls; D16's runs needed none. Not explained by D16: D14's
+`private.spec.ts` 183 flake (Windows: a new private window's UI page did not load within
+28 s, no web request involved; it passed its five repeats here) and
+`local-network.spec.ts` 155 (macOS, not investigated).
+
 ## Out of scope for Phase 1 (tracked)
 
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)
@@ -2227,9 +2327,14 @@ List updates use the partition's default User-Agent. Migration 011 only.
   `systemd-coredump` (the Ubuntu runners), a crashed renderer is held until its dump is
   read, and the crash panel took over 3.5 s to appear. CI turns dumps off; Ubuntu
   desktops may show the delay. Not measured on a desktop.
-- **Windows first-load stall** (D14, open): on Windows CI runners a typed navigation to a
-  local fixture server sometimes got no response within 5 s; the request gate had let it
-  through. Unknown whether real first loads on Windows are affected.
+- **First page load after launch and the cookie database** (D16): Chromium holds every
+  request that may carry cookies until the session's cookie database is open. On Windows
+  the app starts opening it at startup (D-101), but a page load that starts right after
+  launch (session restore, a link from another app) can still wait for it: a few hundred ms
+  on a new profile on Windows CI runners, seconds when the disk stalls. Measured on GitHub's
+  Windows runners only, not on a Windows desktop or with a large cookie database. macOS and
+  Linux open it on first use (about 2 ms on macOS arm64); whether a startup warm-up would
+  prompt for the Keychain or a keyring there is unverified.
 
 ## Open items
 

@@ -3387,3 +3387,121 @@ working around differences the shipped app never meets. CI already uses Node 24
 (`.nvmrc`), as does the Docker e2e image.
 
 **Not verified:** no run on exactly 24.11.0; CI uses the newest 24.x.
+
+### D-101 — Runner disk stalls surfaced at the cookie database open; Windows opens it at startup (2026-12-02)
+
+**Context:** D14 left an open bug (D-093, "Still open"): on Windows runners a test's first
+typed navigation to the loopback fixture server sometimes got no response within 5 s, after
+the request gate had let it through. D16 looked at it with Chromium's net-log
+(`--log-net-log`, one per launch, temporary diagnostic workflow on `windows-2025`).
+
+**What the net-logs show:** Chromium opens a persistent session's cookie database (on a new
+profile: creates it) on the first cookie access, and every request that may carry cookies
+waits for it before it is sent (`URL_REQUEST_START_JOB` → `COOKIE_PERSISTENT_STORE_LOAD`,
+and only then `NETWORK_DELEGATE_BEFORE_START_TRANSACTION`). The first such access was the
+first page load's main request. On Windows runners the open took 152–641 ms (p50 254 ms,
+200 launches on new profiles) against about 2 ms on a macOS arm64 machine; it was the
+first request's only noticeable wait. In the two stalls caught with a net-log (a CI-like
+run without retries, `print.spec.ts` 98 and `permissions.spec.ts` 396) the whole runner's
+I/O had stalled: in the same launch the app's own filter engine load took 4.3 s instead of
+the usual 0.5–1.5 s and the UI came up late. The first request happened to be waiting in
+`COOKIE_PERSISTENT_STORE_LOAD`, which had not finished 4.9 s and 8.1 s later, and the
+fixture server never saw a connection. Two processes making synced 64 KB writes reproduced
+it: 2 of 120 first loads took over 3 s, with cookie loads of 3.9 and 5.7 s. So the failures
+came from runner disk stalls; the cookie database open is where the first request was
+waiting when they happened, not a fault of its own.
+
+**Ruled out (observed):**
+
+- **Proxy resolution:** the runners' system settings have WPAD auto-detect on, so each
+  session runs Chromium's PAC decider (DHCP, then nothing found), but it finished before the
+  first request in every net-log, and the request's proxy step took 1–4 ms. Launches with
+  `--no-proxy-server` (no PAC decider at all) waited for the cookie database the same way,
+  and `local-network-addresses.spec.ts`, which passes it, stalled in D14.
+- **The request gate:** the request was past `NETWORK_DELEGATE_BEFORE_URL_REQUEST` (Electron's
+  `webRequest` hooks) in the network service; D14's logging showed both callbacks answered.
+- **The fixture server:** listening (on `127.0.0.1`, before the launch) and never connected
+  to in the stalls. Host resolution: an IP literal. Windows Defender real-time protection is
+  off on the runners.
+
+**Inferred, never measured on a desktop:** real first loads on Windows wait for the same
+database open, for as long as the disk takes: on a healthy disk the few hundred ms above,
+and nothing seen suggests a hang. No Windows desktop, hard disk or large cookie database was
+measured.
+
+**Decision:**
+
+- **On Windows**, `setupBrowsingSession()` starts opening the regular session's cookie
+  database when the session is set up (`warmCookieStore()`,
+  `src/main/app/cookie-store-warm-up.ts`): a cookie lookup for
+  `https://cookie-store-warm-up.invalid/`, which returns nothing. It logs
+  `cookie database opening`, then `cookie database opened` with its duration (scope
+  `browsing-session`). The lookup resolves once the database is opened and initialised and
+  that URL's key is loaded; Chromium may still be loading the other cookies after that. A
+  store that cannot answer is logged as a warning and left to the first page load. Private
+  sessions keep cookies in memory and are not touched.
+- **Windows only**, because the latency was measured there and because there the cookie
+  key in packaged builds (the `EnableCookieEncryption` fuse) is protected with DPAPI, which
+  never prompts. On macOS the key is in the Keychain and on Linux in the desktop's secret
+  store: opening the database at startup could newly ask for Keychain access or a keyring
+  unlock at every launch, including launches that only show `dainamo://newtab`. Nothing has
+  checked that (the packaged smoke test runs with `--use-mock-keychain`, and Linux CI has no
+  secret store), so macOS and Linux open it on first use, as before; the open took about
+  2 ms on macOS arm64. **Open:** whether a startup warm-up would prompt there.
+
+**Effect (Windows runners, net-log):** a small latency gain. The load starts about 200 ms
+before a navigation sent as soon as the UI is up, so such a navigation's wait for the
+database fell from p50 254 ms (max 641) to p50 187 ms (max 557); a navigation sent later
+than the load (400 ms p50 there) does not wait at all. It does not fix the test failures: a
+stalled disk stalls the warm-up as well. What keeps the e2e tests stable is the harness
+waiting for the open (D-102). Other startup steps stay exposed to runner stalls, for
+instance the browser UI's page load (D14's `private.spec.ts` 183 flake: a private window's
+UI page did not load) and the filter engine load.
+
+**Rejected:** leaving Windows lazy (every first load after launch pays the open, a few
+hundred ms on runners); a warm-up on every platform (possible Keychain or keyring prompts,
+unverified); a global `--no-proxy-server` or explicit proxy settings (not the cause, and
+users' proxy settings must apply); in-memory cookies (cookies must persist).
+
+### D-102 — e2e launches on Windows wait for the app to open the cookie database; net-logs on demand (2026-12-02)
+
+**Decision:**
+
+- **On Windows**, `launchApp()` returns once the app has logged `cookie database opened`
+  (D-101), read from the profile's `main.log`. The harness does no cookie lookup of its own,
+  so the app alone opens the store, in the product's order. This wait is what keeps the
+  Windows e2e tests stable on stalled runners: a test's navigation wait is about what the
+  navigation does, a new profile's database setup is the launch's, and on a stalled runner
+  the launch now takes longer instead of a navigation missing its 5 s wait.
+- **Not a raised timeout** (the D16 brief excluded those): the launch waits for a concrete
+  readiness condition the app reports; no navigation, poll or test timeout was raised. The
+  wait is bounded at 20 s, inside the 30 s test timeout: past it the launch fails with "the
+  app did not open the cookie database within 20000 ms", and the app's warning (store could
+  not answer) fails it at once.
+- **A failed launch** closes the app (bounded at 10 s, then `killApp()`), attaches its
+  `main.log` and net-log, and removes a profile it created. Problems in those steps go to
+  stderr and never replace the launch's own error.
+- **macOS and Linux: no wait.** The app does not warm up there (D-101), and the open takes
+  about 2 ms on first use. The first D16 version did its own cookie lookup in the harness,
+  which opened `persist:browsing` before the app's session setup, an order the product never
+  uses; it was dropped rather than moved after `browser UI loaded`.
+- `launchApp({ waitForCookieStore: false })` skips the wait, for tests of startup itself.
+- **`first-load.spec.ts`** (Windows only; skipped elsewhere with the reason): without the
+  harness wait, the app logs `cookie database opening` before `browser UI loaded` (catches a
+  missing or late warm-up) and then `cookie database opened`, and in Chromium's net-log the
+  database's one load began and ended before the first page request existed. Mutation
+  checks, run on macOS with the Windows-only paths temporarily enabled there: with the
+  warm-up call removed the test fails (no `cookie database opened` within 20 s), and so does
+  every harness launch; with the warm-up delayed by 3 s it fails at the log order. A first
+  version compared only when the load and the request began; on a Windows runner both began
+  in the same millisecond once, so the test waits for the log line first.
+  `tests/e2e/support/net-log.ts` reads a net-log, also an unfinished one.
+- `DAINAMO_E2E_NET_LOG=1` makes every launch write a net-log into the test's output folder,
+  kept and attached for failed tests only (as `main.log`), so a network stall can be read
+  from CI's `e2e-results-<OS>` artifact. A test that passes its own `--log-net-log` keeps
+  it (one switch per launch). Off by default: CI does not set it.
+
+**Rejected:** longer navigation waits or more retries (would hide a stall instead of
+removing it from what the test measures); a cookie lookup in the harness (opened the store
+in an order the product never uses); a test-only "ready" signal (the log lines are the
+app's ordinary diagnostics, as `browser UI loaded` is for the packaged smoke test).

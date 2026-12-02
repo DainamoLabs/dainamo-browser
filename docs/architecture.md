@@ -599,7 +599,9 @@ Both browsing sessions are set up by one function, `setupBrowsingSession()`
 the page protocol, the request gate (`security/request-gate.ts`: the internal request
 gate and the local network gate behind Electron's one `onBeforeRequest` listener, D-060;
 the local network gate's connected-address check on its one `onHeadersReceived` listener,
-D-078) and `will-download`. A source-scanning test
+D-078) and `will-download`; on Windows, for the regular session, it also starts opening
+the cookie database at once, since Chromium holds the first page load's request until it
+is open (D-101; macOS and Linux open it on first use). A source-scanning test
 (`src/main/app/browsing-session-guard.test.ts`) keeps every session handler there.
 
 The scheme is registered separately on each session (`src/main/protocols`), so a tab cannot

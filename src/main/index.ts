@@ -600,6 +600,7 @@ function start(): void {
           }
         },
       }
+      const browsingSessionLog = createLogger('browsing-session')
       // Site permissions are asked in the tab and remembered per origin (D-032).
       onShutdown(
         'browsing-session',
@@ -614,6 +615,7 @@ function start(): void {
           downloads,
           adblock: adblock.sessionBlocker('regular'),
           log: securityLog,
+          sessionLog: browsingSessionLog,
         }),
       )
       const privateBrowsing = createPrivateBrowsing({
@@ -632,6 +634,7 @@ function start(): void {
             downloads: parts.downloads,
             adblock: blocker,
             log: privateLogger(securityLog),
+            sessionLog: privateLogger(browsingSessionLog),
           })
           return () => {
             removeSetup()
