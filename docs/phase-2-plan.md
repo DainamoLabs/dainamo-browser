@@ -66,7 +66,7 @@ model); API keys in `safeStorage`; no network traffic until a provider is config
 
 **Status: done (2026-12-02).** Verified results (macOS arm64 only):
 
-- `npm run check` passes, with 2613 unit tests. New tests cover:
+- `npm run check` passes, with 2635 unit tests. New tests cover:
   - each wire format against fixture streams: normal, split at 1–64 characters, tool
     calls, 401/403/404/429/500/503, malformed, oversized, cut off, cancelled mid-stream,
     and provider removed mid-stream;
@@ -85,8 +85,15 @@ model); API keys in `safeStorage`; no network traffic until a provider is config
   - the https, LAN-confirmation and certificate refusals.
 - Mutations caught:
   - unit tests: allowing http to the internet, allowing unconfirmed LAN http, a full key as
-    the hint, error messages quoting the response body, dropping the origin binding;
+    the hint, error messages quoting the response body, dropping the origin binding, a
+    default model falling back to another provider (including local to remote), a disabled
+    default kept, other providers' defaults not cleared, plain http to a host name that
+    resolves to a public address;
   - e2e: the first and third of these.
+- Independent security review: no critical or high findings; its medium and low findings
+  are fixed (D-110–D-113). The final CI run passed on all three OSes; one unrelated Windows
+  password test passed only on retry (the app took over 20 s to open its cookie database at
+  startup, the runner disk stall described in D-101).
 - The packaged smoke test checks that a packaged app ignores `DAINAMO_E2E_AI_ENDPOINTS` and
   uses the OS cipher.
 
@@ -100,7 +107,10 @@ Limitations:
   keyring only through the password manager's cipher check).
 - Anthropic requests omit temperature (API version 2026-10-21).
 - llama.cpp's preset uses port 9931 (current docs); older builds use 8080.
-- Model lists are not cached: each Test connection or picker listing contacts the providers.
+- Model lists are cached for 60 s per provider connection; a listing after that, or an
+  explicit refresh, contacts the providers again.
+- The check that a plain-http host name doesn't resolve to a public address is unit-tested,
+  but its wiring at startup is not (e2e can't resolve a public name offline).
 - Providers cannot be reordered.
 
 ### P2-2 — Streaming chat in the sidebar
