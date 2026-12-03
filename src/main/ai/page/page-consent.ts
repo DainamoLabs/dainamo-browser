@@ -43,8 +43,11 @@ export async function createPageConsentStore(deps: {
   readonly repository: AiPageConsentRepository
   readonly now: () => number
   readonly log: Logger
+  /** What the choices are about, for the log (default: page text; P3-4 also stores tab lists). */
+  readonly subject?: string
 }): Promise<PageConsentStore> {
   const { repository, log } = deps
+  const subject = deps.subject ?? 'page text'
   const allowed = new Map<string, string>()
   for (const row of await repository.all()) allowed.set(row.providerId, row.origin)
   const listeners = new Set<() => void>()
@@ -53,7 +56,7 @@ export async function createPageConsentStore(deps: {
       try {
         listener()
       } catch (error) {
-        log.error('a page consent listener failed', { error })
+        log.error('a consent listener failed', { subject, error })
       }
     }
   }
@@ -63,11 +66,11 @@ export async function createPageConsentStore(deps: {
       try {
         if (!(await repository.allow(providerId, origin, deps.now()))) return false
       } catch (error) {
-        log.error('could not store a page text choice', { error })
+        log.error('could not store a choice', { subject, error })
         return false
       }
       allowed.set(providerId, origin)
-      log.info('page text may go to a provider without asking', { provider: providerId })
+      log.info('may go to a provider without asking', { subject, provider: providerId })
       changed()
       return true
     },
@@ -76,11 +79,11 @@ export async function createPageConsentStore(deps: {
       try {
         await repository.remove(providerId)
       } catch (error) {
-        log.error('could not forget a page text choice', { error })
+        log.error('could not forget a choice', { subject, error })
         throw error
       }
       allowed.delete(providerId)
-      log.info('page text to a provider asks again', { provider: providerId })
+      log.info('asks again before going to a provider', { subject, provider: providerId })
       changed()
     },
     retain(providers) {
@@ -89,10 +92,10 @@ export async function createPageConsentStore(deps: {
       for (const [id] of stale) {
         allowed.delete(id)
         repository.remove(id).catch((error: unknown) => {
-          log.error('could not forget a page text choice of a moved provider', { error })
+          log.error('could not forget a choice of a moved provider', { subject, error })
         })
       }
-      log.info('page text to moved or removed providers asks again', { count: stale.length })
+      log.info('asks again for moved or removed providers', { subject, count: stale.length })
       changed()
     },
     entries: () => allowed,

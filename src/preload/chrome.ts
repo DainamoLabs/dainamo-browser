@@ -270,6 +270,22 @@ const bridge: ChromeBridge = Object.freeze({
         listener()
       }),
   }),
+  tabOrganizer: Object.freeze({
+    getState: () => invoke('tab-organizer:get-state'),
+    start: (id: number, remember: boolean) => invoke('tab-organizer:start', { id, remember }),
+    cancel: (id: number) => invoke('tab-organizer:cancel', { id }),
+    apply: (id: number, groups: Parameters<ChromeBridge['tabOrganizer']['apply']>[1]) =>
+      invoke('tab-organizer:apply', {
+        id,
+        groups: groups.map((group) => ({
+          index: group.index,
+          name: group.name,
+          tabs: [...group.tabs],
+        })),
+      }),
+    onStateChanged: (listener: Parameters<ChromeBridge['tabOrganizer']['onStateChanged']>[0]) =>
+      subscribe('tab-organizer:state-changed', listener),
+  }),
   layout: Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>
       invoke('layout:set-content-insets', { ...insets }),

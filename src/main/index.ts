@@ -30,6 +30,7 @@ import { createContentsRegistry } from './app/contents-registry'
 import type { ChatService } from './ai/chat/chat-service'
 import { setupChat } from './ai/chat/setup'
 import { createPageConsentStore } from './ai/page/page-consent'
+import { setupTabOrganizer } from './ai/tab-organizer/setup'
 import { currentPageOf, readableTab } from './ai/page/tab-page'
 import { uiLanguageName } from './ai/page/ui-language'
 import { testModelRegistry } from './ai/test-models'
@@ -735,9 +736,17 @@ function start(): void {
         now: Date.now,
         log: aiLog,
       })
+      // "Don't ask again" for tab titles and addresses (P3-4, D-152), apart from page text.
+      const tabListConsent = await createPageConsentStore({
+        repository: storage.aiTabListConsents,
+        now: Date.now,
+        log: aiLog,
+        subject: 'tab lists',
+      })
       const aiFeature = await setupAi({
         router,
         pageConsent,
+        tabListConsent,
         repository: storage.aiProviders,
         session: () => {
           const target = session.fromPartition(AI_PROVIDERS_PARTITION)
@@ -854,6 +863,28 @@ function start(): void {
       // Registered after the model connections, so it is disposed before them.
       onShutdown('chat', () => {
         chat.dispose()
+      })
+      // AI tab organization (P3-4, D-150 to D-154): the default model suggests groups for a
+      // window's ungrouped tabs, only from the tab strip menu's item; the user applies them.
+      const tabOrganizer = setupTabOrganizer({
+        router,
+        registry: fakeModels ?? aiFeature.registry,
+        windows: tabManagers,
+        uiContents: (uiId) => webContents.fromId(uiId),
+        isFocused: (uiId) => windowOfUi(uiId)?.isFocused() === true,
+        focusUi: (uiId) => {
+          const ui = webContents.fromId(uiId)
+          if (ui !== undefined && !ui.isDestroyed()) ui.focus()
+        },
+        originOf: (providerId) => {
+          const config = aiFeature.registry.configOf(providerId)
+          return config === undefined ? null : endpointOriginOf(config.baseUrl)
+        },
+        consent: tabListConsent,
+        log: createLogger('tab-organizer'),
+      })
+      onShutdown('tab-organizer', () => {
+        tabOrganizer.dispose()
       })
       // LLM Hub's states and start/stop (P2-5): hubs are P2-1 providers; main contacts one
       // only on the user's action, and never starts a process itself (D-130 to D-133).
@@ -1217,6 +1248,9 @@ function start(): void {
           onTabsPublished: (uiId: number) => {
             chat.service.pagesChanged(uiId)
           },
+          organizeTabs: (uiId: number) => {
+            tabOrganizer.organizer.organize(uiId)
+          },
         } satisfies Partial<MainWindowDeps>
         if (kind === 'private') {
           const key = nextPrivateWindowKey++
@@ -1251,6 +1285,7 @@ function start(): void {
               applicationMenu.refresh()
               tabDrags.windowClosed(uiId)
               chat.service.windowClosed(uiId)
+              tabOrganizer.windowClosed(uiId)
               void privateBrowsing.close(key).finally(() => {
                 // The session ended with its last window: so do its muted sites.
                 if (privateBrowsing.current?.generation === generation) return
@@ -1288,6 +1323,7 @@ function start(): void {
             stopWatchingPlacement()
             tabDrags.windowClosed(uiId)
             chat.service.windowClosed(uiId)
+            tabOrganizer.windowClosed(uiId)
           },
         })
         // Moving or resizing the window saves the session too (D-063).

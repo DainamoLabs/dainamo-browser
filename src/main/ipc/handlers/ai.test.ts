@@ -7,7 +7,10 @@ import { createModelRegistry } from '../../ai/model-registry'
 import { createProviderStore, type ProviderStore } from '../../ai/provider-store'
 import { createPageConsentStore, type PageConsentStore } from '../../ai/page/page-consent'
 import { createTestCipher } from '../../passwords/login-cipher'
-import { createAiPageConsentRepository } from '../../storage/ai-page-consent-repository'
+import {
+  createAiPageConsentRepository,
+  createAiTabListConsentRepository,
+} from '../../storage/ai-page-consent-repository'
 import { createAiProviderRepository } from '../../storage/ai-provider-repository'
 import { openTestDatabase, testLogger } from '../../storage/testing'
 import { registerAiHandlers } from './ai'
@@ -18,6 +21,7 @@ let router: TestRouter
 let store: ProviderStore
 let fetch: FakeFetch
 let pageConsent: PageConsentStore
+let tabListConsent: PageConsentStore
 
 const silent = { info: () => undefined, warn: () => undefined, error: () => undefined }
 
@@ -62,7 +66,20 @@ beforeEach(async () => {
     now: () => 1,
     log: testLogger(),
   })
-  registerAiHandlers(router.router, { store, registry, listing, pageConsent, log: silent })
+  tabListConsent = await createPageConsentStore({
+    repository: createAiTabListConsentRepository(db),
+    now: () => 1,
+    log: testLogger(),
+    subject: 'tab lists',
+  })
+  registerAiHandlers(router.router, {
+    store,
+    registry,
+    listing,
+    pageConsent,
+    tabListConsent,
+    log: silent,
+  })
 })
 
 const ok = (value: unknown) => ({ ok: true, value })
@@ -218,6 +235,7 @@ describe('AI IPC (P2-1)', () => {
       ['ai:set-default-model', { selection: { providerId: id, modelId: 'gpt' } }],
       ['ai:set-default-model', { selection: null }],
       ['ai:ask-before-page-text', { id }],
+      ['ai:ask-before-tab-lists', { id }],
     ]
     const others = [
       SENDERS.chrome,
@@ -260,6 +278,32 @@ describe('AI IPC (P2-1)', () => {
     expect(await shown()).toBe(false)
     expect(pageConsent.has(id, 'https://api.anthropic.com')).toBe(false)
     expect(await settings('ai:ask-before-page-text', { id: 'not an id' })).toMatchObject(invalid)
+  })
+
+  it('shows and resets "Don’t ask again" for tab lists apart from page text (D-152)', async () => {
+    const id = await addProvider('anthropic')
+    const shown = async () => {
+      const result = (await settings('ai:get-providers')) as {
+        value: {
+          providers: {
+            id: string
+            pageTextWithoutAsking: boolean
+            tabListsWithoutAsking: boolean
+          }[]
+        }
+      }
+      const provider = result.value.providers.find((candidate) => candidate.id === id)
+      return [provider?.pageTextWithoutAsking, provider?.tabListsWithoutAsking]
+    }
+    expect(await shown()).toEqual([false, false])
+    expect(await tabListConsent.allow(id, 'https://api.anthropic.com')).toBe(true)
+    // One choice does not grant the other.
+    expect(await shown()).toEqual([false, true])
+    expect(pageConsent.has(id, 'https://api.anthropic.com')).toBe(false)
+    expect(await pageConsent.allow(id, 'https://api.anthropic.com')).toBe(true)
+    expect(await settings('ai:ask-before-tab-lists', { id })).toEqual(ok(undefined))
+    expect(await shown()).toEqual([true, false])
+    expect(await settings('ai:ask-before-tab-lists', { id: 'not an id' })).toMatchObject(invalid)
   })
 
   it('reuses the picker’s listing for a minute, refreshes on request, and shares concurrent calls', async () => {

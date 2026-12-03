@@ -145,6 +145,15 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       "INSERT INTO ai_page_consents VALUES ('anthropic-0a1b2c', 'https://api.anthropic.com', 8)",
     ).run()
   },
+  15: (db) => {
+    // A saved conversation with one message (P3-1).
+    db.prepare(
+      "INSERT INTO ai_conversations VALUES ('0b9e6c3a-6d1f-4c2e-9a51-2f3d4e5f6a7b', 'Trip ideas', 9, 10)",
+    ).run()
+    db.prepare(
+      "INSERT INTO ai_messages VALUES ('0b9e6c3a-6d1f-4c2e-9a51-2f3d4e5f6a7b', 1, 'user', 'Where to go?', '{\"v\":1}', 9)",
+    ).run()
+  },
 }
 
 /**

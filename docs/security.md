@@ -1178,6 +1178,41 @@ Regular windows' chats are kept in the profile database (D-135 to D-139):
   message while it is off is never saved, even after it is turned on again, and its sidebar
   keeps saying so (D-135).
 
+### Tab titles and addresses sent to models (P3-4)
+
+What a tab suggestion sends, when, to whom, and what its answer can do (D-150 to D-154):
+
+- **Only on the user's click** (D-150). Main starts the request from the tab strip's native
+  menu item "Organize Tabs with AI…"; no renderer intent can start one. Opening the menu
+  sends nothing.
+- **What is sent** (D-151): the window's ungrouped, unpinned tabs on http(s) or `dainamo:`
+  pages (at most 100), each as `N. <title> — <host><path>`. Other schemes (`data:`, `file:`,
+  `blob:`, `about:`) are not offered. Titles are cleaned and cut to 120 characters, and sent
+  empty when they could show the address: Chromium's URL title for a page without
+  `<title>`, a title starting with the host, or one containing the URL's query string or
+  fragment; error pages' titles are never sent. Addresses lose the scheme, credentials,
+  query, fragment and `;` path parameters, token-like path segments (≥ 24 characters of
+  `A-Z a-z 0-9 _ -` mixing letters and digits) become `…`, and they are cut to 160
+  characters. No page text, tab ids, history or other windows' tabs. The list is one
+  `untrusted-text` part framed per D-113, never in the system message.
+- **To whom** (D-152): local models without asking. A remote destination asks first, naming
+  the provider and the tab count, with Cancel focused and key repeats ignored. "Don't ask
+  again for <provider>" is stored per provider and endpoint origin in
+  `ai_tab_list_consents`, separate from page text's choice, dropped when the provider moves
+  or is removed, and revocable in Settings → AI. Private windows always ask and never store
+  or use it. A confirmation answered after the destination changed sends nothing.
+- **What the answer can do** (D-153, D-154): nothing until the user applies. The answer is
+  bounded (20,000 characters, D-116's timeouts, cancellable) and must pass a strict zod
+  schema. Unknown or repeated numbers are dropped, names are cleaned (control, bidi and
+  zero-width characters, 50 characters) and shown as text only. Invalid output applies
+  nothing.
+- **Apply** (D-154): `tab-organizer:apply` is browser UI only, from the focused window, one
+  per window per second, and carries only the proposal id main issued for that window plus
+  the user's narrowing edits (group indexes, names, numbers); a number outside its proposed
+  group is rejected. Main maps numbers to the tabs it bound at request time and skips any
+  tab that closed, moved, was pinned or grouped, has another webContents, or navigated to
+  another address. Tab groups have no undo; the preview says what Apply does.
+
 ### LLM Hub (P2-5)
 
 [LLM Hub](https://github.com/William-Kruta/LLMHub) runs llama.cpp servers; Dainamo is only

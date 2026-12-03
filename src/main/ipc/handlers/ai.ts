@@ -16,6 +16,8 @@ export interface AiHandlerDeps {
   readonly listing: ModelListing
   /** "Don't ask again" for page text (P2-3, D-122): shown per provider, and reset here. */
   readonly pageConsent: Pick<PageConsentStore, 'has' | 'forget'>
+  /** "Don't ask again" for tab titles and addresses (P3-4, D-152), likewise. */
+  readonly tabListConsent: Pick<PageConsentStore, 'has' | 'forget'>
   readonly log: Pick<Logger, 'warn' | 'error'>
 }
 
@@ -25,8 +27,12 @@ export interface AiHandlerDeps {
  */
 export function providerView(
   config: ProviderConfig,
-  pageConsent: Pick<PageConsentStore, 'has'>,
+  consents: {
+    readonly pageConsent: Pick<PageConsentStore, 'has'>
+    readonly tabListConsent: Pick<PageConsentStore, 'has'>
+  },
 ): ProviderView {
+  const origin = endpointOriginOf(config.baseUrl)
   return {
     id: config.id,
     kind: config.kind,
@@ -40,7 +46,8 @@ export function providerView(
     keyHint: config.keyHint,
     network: config.network,
     location: config.location,
-    pageTextWithoutAsking: pageConsent.has(config.id, endpointOriginOf(config.baseUrl)),
+    pageTextWithoutAsking: consents.pageConsent.has(config.id, origin),
+    tabListsWithoutAsking: consents.tabListConsent.has(config.id, origin),
   }
 }
 
@@ -48,11 +55,11 @@ export function providerView(
 export async function providersState(
   store: AiHandlerDeps['store'],
   registry: AiHandlerDeps['registry'],
-  pageConsent: AiHandlerDeps['pageConsent'],
+  consents: Pick<AiHandlerDeps, 'pageConsent' | 'tabListConsent'>,
 ): Promise<ProvidersState> {
   const storage = await store.keyStorage()
   return {
-    providers: store.list().map((config) => providerView(config, pageConsent)),
+    providers: store.list().map((config) => providerView(config, consents)),
     defaultModel: registry.defaultModel(),
     keyStorage: {
       available: storage.available,
@@ -68,9 +75,10 @@ export async function providersState(
  * restricts each channel to its surface; no response carries a key.
  */
 export function registerAiHandlers(router: IpcRouter, deps: AiHandlerDeps): void {
-  const { store, registry, listing, pageConsent } = deps
+  const { store, registry, listing, pageConsent, tabListConsent } = deps
+  const consents = { pageConsent, tabListConsent }
 
-  router.handle('ai:get-providers', () => providersState(store, registry, pageConsent))
+  router.handle('ai:get-providers', () => providersState(store, registry, consents))
 
   router.handle('ai:add-provider', async (request) => {
     const result = await store.add({
@@ -80,7 +88,7 @@ export function registerAiHandlers(router: IpcRouter, deps: AiHandlerDeps): void
       ...(request.baseUrl !== undefined && { baseUrl: request.baseUrl }),
     })
     return result.outcome === 'added'
-      ? { outcome: 'added', provider: providerView(result.provider, pageConsent) }
+      ? { outcome: 'added', provider: providerView(result.provider, consents) }
       : result
   })
 
@@ -94,7 +102,7 @@ export function registerAiHandlers(router: IpcRouter, deps: AiHandlerDeps): void
     return result.outcome === 'updated'
       ? {
           outcome: 'updated',
-          provider: providerView(result.provider, pageConsent),
+          provider: providerView(result.provider, consents),
           keyRemoved: result.keyRemoved,
         }
       : result
@@ -112,6 +120,10 @@ export function registerAiHandlers(router: IpcRouter, deps: AiHandlerDeps): void
 
   router.handle('ai:ask-before-page-text', async ({ id }) => {
     await pageConsent.forget(id)
+  })
+
+  router.handle('ai:ask-before-tab-lists', async ({ id }) => {
+    await tabListConsent.forget(id)
   })
 
   router.handle('ai:list-models', ({ id }) => {

@@ -257,6 +257,7 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
       askBeforePageText: (id: string) => invoke('ai:ask-before-page-text', { id }),
       countConversations: () => invoke('ai:count-conversations'),
       deleteAllConversations: () => invoke('ai:delete-all-conversations'),
+      askBeforeTabLists: (id: string) => invoke('ai:ask-before-tab-lists', { id }),
       listModels: (id: string) => invoke('ai:list-models', { id }),
       setDefaultModel: (
         selection: { readonly providerId: string; readonly modelId: string } | null,

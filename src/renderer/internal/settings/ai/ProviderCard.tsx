@@ -160,6 +160,9 @@ export function ProviderCard({
           {provider.location === 'remote' && (
             <PageTextSection provider={provider} onError={setError} />
           )}
+          {provider.location === 'remote' && provider.tabListsWithoutAsking && (
+            <TabListSection provider={provider} onError={setError} />
+          )}
 
           {provider.kind === 'llmhub' ? (
             <HubSection
@@ -633,6 +636,49 @@ function PageTextSection({
             .askBeforePageText(provider.id)
             .catch((reason: unknown) => {
               console.error('[settings] could not reset the page text choice', reason)
+              onError('The choice could not be reset.')
+            })
+            .finally(() => {
+              setBusy(false)
+            })
+        }}
+      >
+        Ask again
+      </Button>
+    </div>
+  )
+}
+
+/**
+ * Tab lists (P3-4, D-152): shown only after the user chose "Don't ask again" when organizing
+ * tabs with this remote provider, with "Ask again".
+ */
+function TabListSection({
+  provider,
+  onError,
+}: {
+  readonly provider: ProviderView
+  readonly onError: (message: string | null) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <div className="flex items-center gap-3">
+      <p data-testid="ai-provider-tab-lists" className="flex-1 text-[12px] text-text-muted">
+        Tab titles and addresses are sent to {provider.name} without asking when you organize tabs
+        (you chose “Don’t ask again”).
+      </p>
+      <Button
+        data-testid="ai-provider-tab-lists-reset"
+        className="h-7 px-2.5 text-[12px]"
+        disabled={busy}
+        onClick={() => {
+          if (bridge === undefined) return
+          setBusy(true)
+          onError(null)
+          bridge.ai
+            .askBeforeTabLists(provider.id)
+            .catch((reason: unknown) => {
+              console.error('[settings] could not reset the tab list choice', reason)
               onError('The choice could not be reset.')
             })
             .finally(() => {

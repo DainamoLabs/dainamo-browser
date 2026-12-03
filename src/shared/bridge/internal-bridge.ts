@@ -270,6 +270,8 @@ export interface InternalBridge {
     countConversations(): Promise<{ count: number }>
     /** Deletes every saved AI conversation with its page text (P3-1). */
     deleteAllConversations(): Promise<{ deleted: number }>
+    /** "Ask again" before tab titles and addresses go to this provider (P3-4, D-152). */
+    askBeforeTabLists(id: string): Promise<void>
     /** "Test connection": the provider's models, or a user-safe error. */
     listModels(id: string): Promise<ListModelsResult>
     setDefaultModel(

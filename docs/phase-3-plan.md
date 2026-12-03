@@ -38,7 +38,7 @@ page text and model output are untrusted; `src/core` stays Electron-free. In add
 | Milestone | What                            | Decisions   | Migration         | Starts after |
 | --------- | ------------------------------- | ----------- | ----------------- | ------------ |
 | P3-1      | Saved conversations             | D-135–D-139 | 015               | kickoff      |
-| P3-4      | AI tab organization             | D-150–D-154 | next free, if any | kickoff      |
+| P3-4      | AI tab organization             | D-150–D-154 | 016               | kickoff      |
 | P3-2      | Choosing which tabs the AI sees | D-140–D-144 | next free, if any | P3-1 merged  |
 | P3-3      | Research across pages           | D-145–D-149 | next free, if any | P3-2 merged  |
 
@@ -186,7 +186,52 @@ them.
 - **Optional, if small:** "Name this group" for an existing group (same rules, one group's
   tab titles).
 
-**Status: planned.**
+**Status: done (2026-12-03).** Verified results (macOS arm64 only):
+
+- `npm run check` passes, with 3114 unit tests after P3-1 (93 new here). They cover:
+  - request building: which tabs (web and Dainamo pages only), numbering, the 100-tab, 120-
+    and 160-character bounds, address stripping (credentials, query, fragment, `;`
+    parameters, token-like segments), titles that are or show the URL, framing;
+  - parsing: plain, fenced, prose-wrapped and `<think>`-prefixed JSON, junk, broken and
+    wrong-shaped JSON, oversized answers and fields, unknown and repeated numbers, hostile
+    names, colours, the group cap, linear time on hostile input;
+  - consent: local, remote, remembered, re-pointed (twice before answering), private,
+    declined;
+  - apply: the user's edits, skips (closed, moved, pinned, grouped, other webContents,
+    navigated),
+    only the proposal main issued for that window, edits outside it rejected;
+  - model errors, too-long answers, timeouts, cancel and the run limit;
+  - IPC: valid, invalid payloads, wrong surface, other window, unfocused, rate limit;
+  - the tab menu item, the Settings "Ask again" channel and the panel's copy.
+- `tests/e2e/tab-organize.spec.ts` (5 tests) runs against fixture model servers (a local
+  OpenAI-compatible one, and OpenAI redirected per D-114). It checks:
+  - menu → preview → rename and uncheck → Apply makes the right groups;
+  - the request holds only numbered titles and stripped addresses, framed, with no page
+    text, query or fragment, and nothing is sent before the click;
+  - a page without `<title>` at `/cb?code=secret#tok` is sent as "(no title)" with its
+    stripped address, and neither `secret` nor `tok` reaches the model;
+  - invalid output shows an error and applies nothing; a tab closed before Apply is
+    skipped;
+  - the remote confirmation names the provider and tab count, "Don't ask again" is stored
+    and honoured, a private window always asks and stores nothing, Settings' "Ask again"
+    clears it;
+  - without a model, the panel links to Settings → AI and nothing is sent.
+- The full `npm run test:e2e` (rebased on P3-1): 281 passed, 1 skipped, and one
+  window-stacking test (`bookmark-cross-window.spec.ts:344`) that failed while a dev build
+  of the app was open on the same desktop and passed when rerun. An earlier full run had 3
+  such timing failures in other specs that passed when rerun alone.
+- Mutations caught: applying without the user's click (9 unit tests), a number outside its
+  proposed group (2 unit tests), sending full URLs (11 unit tests and the e2e request
+  check), and sending titles unfiltered (2 unit tests and the e2e no-title check, which
+  received `127.0.0.1:…/cb?code=secret#tok` as the title). Each file was restored and
+  compared with `cmp`.
+
+Limitations: one entry point (the tab strip menu), the default model only, no undo (the
+panel says what Apply does), at most 100 tabs per suggestion, already grouped and pinned
+tabs are never offered, tabs on schemes other than http(s) and `dainamo:` are not offered,
+a title is dropped whenever it contains a non-empty query string or fragment (a short one
+can hide an innocent title), and "Name this group" is not built. Its migration is 016
+(P3-1 took 015). Windows and Linux are covered by CI only.
 
 ## Testing (every milestone)
 

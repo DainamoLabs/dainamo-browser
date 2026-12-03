@@ -33,6 +33,8 @@ import type {
   TabDropOutcome,
   TabGroupId,
   TabId,
+  TabOrganizerEdits,
+  TabOrganizerState,
   TabsSnapshot,
   TabStripLayout,
   WindowState,
@@ -42,6 +44,7 @@ import type { ChatSendOutcome } from '../chat'
 import type { FindDirection } from '../find'
 import type { HubAction } from '../llm-hub'
 import type { TabGroupColor } from '../tab-groups'
+import type { TabOrganizerApplyOutcome, TabOrganizerStartOutcome } from '../tab-organizer'
 import type { Platform } from '../platform'
 
 /** The API the browser UI preload exposes as `window.dainamo`. */
@@ -322,6 +325,25 @@ export interface ChromeBridge {
     deleteConversation(conversationId: string): Promise<void>
     /** The saved conversations changed (an open list reads again). */
     onConversationsChanged(listener: () => void): () => void
+  }
+  /**
+   * AI tab organization (P3-4): the window's panel. A suggestion starts from the tab strip's
+   * menu (main's own); these read and answer the panel. Each intent names the panel state it
+   * answers; main ignores stale ones.
+   */
+  readonly tabOrganizer: {
+    getState(): Promise<TabOrganizerState>
+    /** "Send to <provider>" on the remote confirmation; `remember`: "Don't ask again". */
+    start(id: number, remember: boolean): Promise<{ readonly outcome: TabOrganizerStartOutcome }>
+    /** Closes the panel: stops a running suggestion, declines a confirmation. */
+    cancel(id: number): Promise<void>
+    /** Applies proposal `id` as edited: its groups by index, names, and a subset of tabs. */
+    apply(
+      id: number,
+      groups: TabOrganizerEdits,
+    ): Promise<{ readonly outcome: TabOrganizerApplyOutcome }>
+    /** Main's panel state changed. Returns an unsubscribe function. */
+    onStateChanged(listener: (state: TabOrganizerState) => void): () => void
   }
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */

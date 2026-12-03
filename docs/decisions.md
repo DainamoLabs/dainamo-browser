@@ -4447,3 +4447,126 @@ new chat. Removing a provider deletes nothing. Unknown ids are refused.
 not leave it recoverable in free pages. Off by default in Clear browsing data keeps a routine
 clear from wiping chats the user did not think of as browsing data. The tombstones stop a
 window's pending write from bringing a deleted conversation back.
+
+### D-150 — Tab organization starts from the tab strip's menu and uses the default model (2026-12-03)
+
+**Decision:** "Organize Tabs with AI…" is an item in the tab strip's context menu (after "Add
+Tab to New Group"), enabled when the window has at least two ungrouped, unpinned tabs. It is
+the only entry point: no sidebar button, no command-menu entry and no app-menu item. It asks
+the default model (D-118) and does not offer a model choice. Without a default model the
+panel says so and offers "Open Settings" (Settings → AI); nothing is sent. Nothing leaves
+the device before that click: opening the menu does nothing, and main starts the request
+itself from the native menu's click handler (no renderer intent can start one). The result
+shows in a panel drawn as a bar above the content area (as the shield panel and the bookmark
+editor, D-099 and D-020), since native views paint over DOM popovers. "Name this group"
+(optional in the plan) is not built.
+
+**Why:** the tab strip is where tabs and groups are managed, and a native menu click can
+only come from the user. One entry point and one model keep the confirmation and the
+destination line unambiguous. Naming a single group can follow with the same parts if it is
+wanted.
+
+### D-151 — What a tab suggestion sends: numbered titles and stripped addresses (2026-12-03)
+
+**Decision:** only the window's ungrouped, unpinned tabs on http(s) or `dainamo:` pages are
+offered (pinned tabs are never grouped, D-064; existing groups are left as they are), in
+strip order, at most 100 (the panel says how many were left out). Tabs on other schemes
+(`about:`, `data:`, `file:`, `blob:`) are not offered at all: their titles can carry a
+document's content or a file name, and without a title or address the model has nothing to
+group them by. Each offered tab is sent as one line, `N. <title> — <address>`:
+
+- `N` is a number from 1, never a tab id. Main keeps each number bound to the tab id, its
+  webContents id and its sent address at the time of the request (D-154).
+- The title is cleaned as chat labels are (one line, no control, bidi or zero-width
+  characters), at most 120 characters. It is sent empty ("(no title)") when it could show
+  the address: a page without `<title>` has Chromium's formatted URL as its title, query and
+  fragment included. So a title is dropped when `committedTitle` finds it is the URL, when
+  it is the host or starts with the host and `/`, `?` or `#` (with or without a scheme or
+  `www.`, so a cut display title too), or when it contains the URL's whole non-empty query
+  string or fragment, raw or decoded (a short fragment can hide an innocent title; the
+  address still goes). An error page's title is never sent. `dainamo:` pages have fixed
+  titles.
+- The address is the host and path only, at most 160 characters. The scheme, user name and
+  password, query and fragment are dropped, because queries and fragments often hold
+  session tokens, search terms and one-time codes, and the host and path are enough to tell
+  sites and sections apart. Each path segment also loses its `;` parameters
+  (`;jsessionid=…`), and a segment that looks like a token becomes `…`: at least 24
+  characters of `A-Z a-z 0-9 _ -` with both letters and digits (capability links, reset
+  and invitation tokens, document ids, UUIDs). Words and slugs (no digits) and short ids
+  stay. `dainamo:` pages send `dainamo://<host>`.
+
+No page text, favicon, history or other window's tab is read. The list is one
+`untrusted-text` part ("Titles and addresses of open browser tabs") in the user message,
+framed per D-113; the system message holds only fixed instructions (the JSON shape and the
+colour palette).
+
+**Why:** titles and hosts are what a person uses to sort tabs, and they are the least
+sensitive data that still works. Numbers keep the model from naming tab ids, so a reply can
+only refer to tabs main offered. Titles are page-controlled text, so the framing keeps them
+data.
+
+### D-152 — Remote tab suggestions ask first; the choice is separate from page text's (2026-12-03)
+
+**Decision:** the rule is D-122's (`needsPageConfirmation`): local models never ask. Before a
+remote destination (a provider at an endpoint origin, LAN included) receives a tab list, the
+panel asks "Send the titles and addresses of N tabs to <provider>?", with Cancel focused,
+key repeats ignored and "Don't ask again for <provider>". The choice is stored in its own
+table, `ai_tab_list_consents` (provider id, endpoint origin; migration 016, as P3-1 took
+015), and is not shared with page text's `ai_page_consents`. Re-pointing or
+removing a provider drops it, as for page text. A confirmation answered after the
+destination changed sends nothing and asks again. The choice is stored only once the request
+starts. Settings → AI shows it on the provider's card with "Ask again"
+(`ai:ask-before-tab-lists`, Settings only). Private windows always ask, never offer the
+checkbox and never store or use the choice.
+
+**Why:** agreeing to send tab titles is not agreeing to send page text, and the reverse, so
+each is asked and revoked on its own. Reusing D-122's rule and store keeps the two consistent
+and tested once.
+
+### D-153 — Model output: lenient extraction, strict validation, bounded (2026-12-03)
+
+**Decision:**
+
+- **Extraction:** the answer may wrap the JSON in a code fence or prose and may start with a
+  `<think>` block. Main strips that block and tries the fenced blocks, then a few balanced
+  `{`/`[` spans, in linear time, and parses with `JSON.parse`.
+- **Validation:** the result must pass a zod schema: `{groups: [{name, color, tabs}]}` or a
+  bare array of groups, at most 40 groups, names up to 200 characters, at most 200 numbers
+  per group, integers or digit strings. Anything else is "did not answer with groups Dainamo
+  could read" and nothing is applied.
+- **Cleaning:** numbers not offered, or already used by an earlier group, are dropped; groups
+  left empty are dropped, and at most 12 are kept. Names are cleaned as tab-group names (one
+  line, no control, bidi or zero-width characters, at most 50 characters). Colours outside
+  the palette get the next unused one. If no group is left, the panel says the model found no
+  groups.
+- **Bounds:** answers over 20,000 characters are stopped. Timeouts are 120 s to the first
+  event, 60 s between events and 300 s in total (D-116). Cancel stops the request. At most two
+  suggestions run at once across windows; a third gets "busy".
+
+**Why:** local models often add prose or reasoning around JSON, so a strict parser would fail
+them; a strict schema after a lenient search still means only well-formed, bounded data
+reaches the preview.
+
+### D-154 — Applying: only main's proposal, only the user's subset, only the same tabs (2026-12-03)
+
+**Decision:** main keeps the proposal (its id, the numbered tabs and the groups) for the
+window it was made in. The browser UI's intents are `tab-organizer:start {id, remember}`,
+`tab-organizer:cancel {id}` and `tab-organizer:apply {id, groups: [{index, name, tabs}]}`,
+plus `get-state`, all browser UI only and zod-bounded (at most 12 groups, numbers 1–100,
+names up to 200 characters). Main checks that the id is the sender window's current panel
+(otherwise `stale`), that start and apply come from the focused window, and limits each to
+one per window per second (`too-soon`, as D-129). Apply's edits may only narrow the proposal:
+each index once, each number once and only in the group the proposal put it in, with any new
+name. Anything else is rejected as an invalid request and nothing is applied.
+
+Apply makes each group with the existing tab-group operation, in one step. A tab is skipped if
+it closed, moved to another window, was pinned or grouped, or now has a different webContents
+than when the list was sent. A tab unloaded or loaded since (no webContents on one side) is
+still the same tab and is kept. A tab whose stripped address (D-151) changed, so it
+navigated to another page, is skipped too. The panel then says how many tabs were skipped. Tab groups
+have no undo, so the preview says what Apply does ("puts the checked tabs into new groups; no
+tab is closed or reloaded").
+
+**Why:** the renderer never names a tab id, so a compromised browser UI can at most group
+tabs main itself offered and the model proposed, in that window. Re-checking each tab at
+apply means a closed tab never makes the number point at another one.

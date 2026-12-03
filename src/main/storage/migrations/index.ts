@@ -14,6 +14,7 @@ import passwords from './012_passwords.sql?raw'
 import aiProviders from './013_ai_providers.sql?raw'
 import aiPageConsents from './014_ai_page_consents.sql?raw'
 import aiConversations from './015_ai_conversations.sql?raw'
+import aiTabListConsents from './016_ai_tab_list_consents.sql?raw'
 
 /**
  * Every schema migration, in order. Append only: a released migration is never edited,
@@ -36,4 +37,5 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 13, name: 'ai_providers', sql: aiProviders },
   { version: 14, name: 'ai_page_consents', sql: aiPageConsents },
   { version: 15, name: 'ai_conversations', sql: aiConversations },
+  { version: 16, name: 'ai_tab_list_consents', sql: aiTabListConsents },
 ]

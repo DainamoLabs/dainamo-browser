@@ -22,6 +22,7 @@ import {
   showTabGroupContextMenu,
 } from '../context-menu/context-menu'
 import type { AiMenuRequest } from '../context-menu/context-menu-items'
+import { organizableCount } from '../ai/tab-organizer/window-tabs'
 import { windowStateOf } from '../ipc/handlers/window'
 import type { IpcRouter } from '../ipc/router'
 import { createLogger, privateLogger, type Logger } from '../logging'
@@ -146,6 +147,11 @@ export interface MainWindowDeps {
   }
   /** The window's tabs changed (any state the tab strip shows); `uiContentsId` is its UI. */
   readonly onTabsPublished?: (uiContentsId: number) => void
+  /**
+   * "Organize Tabs with AI…" in the tab strip's menu (P3-4): runs it for the window whose
+   * browser UI is `uiContentsId`. Absent: no item.
+   */
+  readonly organizeTabs?: (uiContentsId: number) => void
 }
 
 /** The window title suffix of a private window (also shown in the Window menu). */
@@ -188,6 +194,7 @@ export function createMainWindow({
   leaveOnQuit,
   pageAi,
   onTabsPublished,
+  organizeTabs,
 }: MainWindowDeps): BrowserWindow {
   const isPrivate = kind === 'private'
   /** Every logger of a private window hides page addresses and file names (D-051). */
@@ -394,6 +401,14 @@ export function createMainWindow({
         if (moved !== undefined) openWindowWith?.({ moved: { tabs: [moved] } })
       },
       mutedSites,
+      ...(organizeTabs !== undefined && {
+        organize: {
+          count: () => organizableCount(tabs),
+          run: () => {
+            organizeTabs(uiContentsId)
+          },
+        },
+      }),
       log: contextMenuLog,
     })
   })

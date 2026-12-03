@@ -37,7 +37,11 @@ built around these principles:
 > machine can be added too: its llama.cpp server configs appear as models with their status,
 > and you can start (after confirming), stop or restart them from Settings → AI or the
 > sidebar's model picker; the hub runs the servers, Dainamo never does (see the
-> [roadmap](docs/roadmap.md) and [Phase 2 plan](docs/phase-2-plan.md)). Continuous integration builds and
+> [roadmap](docs/roadmap.md) and [Phase 2 plan](docs/phase-2-plan.md)). Phase 3 has begun
+> (see the [Phase 3 plan](docs/phase-3-plan.md)): "Organize Tabs with AI…" in a tab's menu
+> asks your default model to group the window's ungrouped tabs, sending only their titles
+> and addresses without queries (a cloud provider only after you confirm), and shows the
+> groups for you to rename, trim and apply. Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned.
 

@@ -412,6 +412,8 @@ test('the browser UI: an edit menu for its fields, and the tab strip menu', asyn
     'new-tab-to-right',
     // D7: groups (no other group yet, so no "Add Tab to Group") and per-site mute.
     'new-group',
+    // P3-4 (D-150): asks the default model to group the window's ungrouped tabs.
+    'organize-tabs',
     '-',
     'reload',
     'duplicate',

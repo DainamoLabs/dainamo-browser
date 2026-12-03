@@ -77,6 +77,12 @@ import {
 } from '../llm-hub'
 import { MAX_SHORTCUT_TITLE_LENGTH, MAX_SHORTCUT_URL_LENGTH, MAX_SHORTCUTS } from '../shortcuts'
 import { MAX_TAB_GROUP_NAME_LENGTH, TAB_GROUP_COLORS } from '../tab-groups'
+import {
+  TAB_ORGANIZER_APPLY_OUTCOMES,
+  TAB_ORGANIZER_FAILURES,
+  TAB_ORGANIZER_LIMITS,
+  TAB_ORGANIZER_START_OUTCOMES,
+} from '../tab-organizer'
 import { MAX_MATCH_RANGES, MAX_SUGGESTION_QUERY_LENGTH } from '../suggestions/match'
 import { MAX_SUGGESTIONS, SUGGESTION_KINDS } from '../suggestions/rank'
 import type { SurfaceAccess } from './surface'
@@ -786,6 +792,8 @@ export const providerViewSchema = z.object({
   location: z.enum(['local', 'remote']),
   /** The user chose "Don't ask again" for sending page text to it (P2-3, D-122). */
   pageTextWithoutAsking: z.boolean(),
+  /** The user chose "Don't ask again" for sending tab titles and addresses (P3-4, D-152). */
+  tabListsWithoutAsking: z.boolean(),
 })
 export const providersStateSchema = z.object({
   providers: z.array(providerViewSchema).max(MAX_PROVIDERS),
@@ -1032,6 +1040,89 @@ export const conversationListSchema = z.object({
  * window is answering in it, so it was not moved). An id that is not stored is refused.
  */
 export const CONVERSATION_OPEN_OUTCOMES = ['opened', 'busy'] as const
+
+/** A panel state's id (P3-4): unique across windows; intents name the state they answer. */
+const organizerIdSchema = z.number().int().positive()
+const organizerTabNumber = z.number().int().min(1).max(TAB_ORGANIZER_LIMITS.maxTabs)
+/** The model a suggestion goes to, as the panel names it (cleaned in main). */
+const organizerModelSchema = z.object({
+  providerName: z.string().max(MAX_PROVIDER_NAME_LENGTH),
+  modelName: z.string().max(MAX_MODEL_NAME_LENGTH),
+  location: z.enum(['local', 'remote']),
+})
+/** A tab of a proposal: its number and what was sent for it (shown as text only). */
+const organizerTabSchema = z.object({
+  number: organizerTabNumber,
+  title: z.string().max(TAB_ORGANIZER_LIMITS.maxTitleLength * 2),
+  address: z.string().max(TAB_ORGANIZER_LIMITS.maxAddressLength * 2),
+})
+const organizerGroupSchema = z.object({
+  index: z
+    .number()
+    .int()
+    .min(0)
+    .max(TAB_ORGANIZER_LIMITS.maxGroups - 1),
+  name: z.string().max(MAX_TAB_GROUP_NAME_LENGTH * 2),
+  color: z.enum(TAB_GROUP_COLORS),
+  tabs: z.array(organizerTabSchema).min(1).max(TAB_ORGANIZER_LIMITS.maxTabs),
+})
+
+/**
+ * A window's tab organizer panel (P3-4, D-150 to D-154), as main keeps it: closed (`idle`),
+ * no model, too few tabs, the remote confirmation, a suggestion running, a proposal to edit
+ * and apply, an error, or what an apply skipped. Titles and addresses are what was (or would
+ * be) sent; the browser UI renders them as text only.
+ */
+export const tabOrganizerStateSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('idle') }),
+  z.object({ status: z.literal('no-model'), id: organizerIdSchema, hasProviders: z.boolean() }),
+  z.object({
+    status: z.literal('too-few'),
+    id: organizerIdSchema,
+    count: z.number().int().min(0),
+  }),
+  z.object({
+    status: z.literal('confirm'),
+    id: organizerIdSchema,
+    model: organizerModelSchema,
+    tabCount: z.number().int().min(1).max(TAB_ORGANIZER_LIMITS.maxTabs),
+    /** Ungrouped tabs past `maxTabs`, which are not sent. */
+    leftOut: z.number().int().min(0),
+    /** "Don't ask again" is offered (never in a private window). */
+    canRemember: z.boolean(),
+  }),
+  z.object({
+    status: z.literal('working'),
+    id: organizerIdSchema,
+    model: organizerModelSchema,
+    tabCount: z.number().int().min(1).max(TAB_ORGANIZER_LIMITS.maxTabs),
+    leftOut: z.number().int().min(0),
+  }),
+  z.object({
+    status: z.literal('proposal'),
+    id: organizerIdSchema,
+    model: organizerModelSchema,
+    groups: z.array(organizerGroupSchema).min(1).max(TAB_ORGANIZER_LIMITS.maxGroups),
+    /** Offered tabs the proposal leaves out. */
+    ungrouped: z.number().int().min(0).max(TAB_ORGANIZER_LIMITS.maxTabs),
+  }),
+  z.object({
+    status: z.literal('error'),
+    id: organizerIdSchema,
+    model: organizerModelSchema.nullable(),
+    failure: z.enum(TAB_ORGANIZER_FAILURES),
+    /** The provider's own message, cleaned (empty when there is none). */
+    detail: z.string().max(MAX_ERROR_DETAIL_LENGTH),
+  }),
+  z.object({
+    status: z.literal('applied'),
+    id: organizerIdSchema,
+    groups: z.number().int().min(0).max(TAB_ORGANIZER_LIMITS.maxGroups),
+    tabs: z.number().int().min(0).max(TAB_ORGANIZER_LIMITS.maxTabs),
+    /** Tabs left out because they closed, moved, were pinned or grouped meanwhile. */
+    skipped: z.number().int().min(1).max(TAB_ORGANIZER_LIMITS.maxTabs),
+  }),
+])
 
 const noRequest = z.undefined()
 const noResponse = z.void()
@@ -1436,6 +1527,12 @@ export const invokeContract = {
     response: z.object({ deleted: z.number().int().min(0) }),
     access: { internal: ['settings'] },
   },
+  /** "Ask again": tab titles and addresses to this provider need confirmation (P3-4, D-152). */
+  'ai:ask-before-tab-lists': {
+    request: z.strictObject({ id: providerIdSchema }),
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
   /**
    * "Test connection": lists the provider's models, on the user's click (also for a disabled
    * provider). The error message is user-safe (never a response body).
@@ -1785,6 +1882,51 @@ export const invokeContract = {
   'chat:copy-text': {
     request: z.strictObject({ text: z.string().min(1).max(MAX_CHAT_MESSAGE_LENGTH) }),
     response: noResponse,
+    access: { chrome: true },
+  },
+  /**
+   * AI tab organization (P3-4, D-150 to D-154): the browser UI only, and always the sender's
+   * own window's panel. A suggestion starts from the tab strip's menu (main's own menu);
+   * these answer the panel. `start` sends what the remote confirmation named; `apply` takes
+   * the proposal's id and the user's edits (which groups, their names, a subset of each
+   * group's tab numbers), never tab ids. Start and apply need a focused window and are taken
+   * at most once a second per window (D-129).
+   */
+  'tab-organizer:get-state': {
+    request: noRequest,
+    response: tabOrganizerStateSchema,
+    access: { chrome: true },
+  },
+  'tab-organizer:start': {
+    request: z.strictObject({ id: organizerIdSchema, remember: z.boolean() }),
+    response: z.object({ outcome: z.enum(TAB_ORGANIZER_START_OUTCOMES) }),
+    access: { chrome: true },
+  },
+  /** Closes the panel: stops a running suggestion, declines a confirmation. */
+  'tab-organizer:cancel': {
+    request: z.strictObject({ id: organizerIdSchema }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  'tab-organizer:apply': {
+    request: z.strictObject({
+      id: organizerIdSchema,
+      groups: z
+        .array(
+          z.strictObject({
+            index: z
+              .number()
+              .int()
+              .min(0)
+              .max(TAB_ORGANIZER_LIMITS.maxGroups - 1),
+            name: z.string().max(MAX_TAB_GROUP_NAME_LENGTH * 4),
+            tabs: z.array(organizerTabNumber).min(1).max(TAB_ORGANIZER_LIMITS.maxTabs),
+          }),
+        )
+        .min(1)
+        .max(TAB_ORGANIZER_LIMITS.maxGroups),
+    }),
+    response: z.object({ outcome: z.enum(TAB_ORGANIZER_APPLY_OUTCOMES) }),
     access: { chrome: true },
   },
   'search:get-engine': {
@@ -2616,6 +2758,11 @@ export const eventContract = {
     payload: pageActionResultSchema,
     access: { chrome: true },
   },
+  /** The window's tab organizer panel changed (P3-4). */
+  'tab-organizer:state-changed': {
+    payload: tabOrganizerStateSchema,
+    access: { chrome: true },
+  },
   /** The user clicked a dropdown row (relayed from the overlay). */
   'suggestions:pointer': {
     payload: suggestionPointerSchema,
@@ -2714,6 +2861,10 @@ export type ConversationList = z.output<typeof conversationListSchema>
 export type ConversationCursor = z.output<typeof conversationCursorSchema>
 export type ConversationOpenOutcome = (typeof CONVERSATION_OPEN_OUTCOMES)[number]
 export type PageActionResult = z.output<typeof pageActionResultSchema>
+export type TabOrganizerState = z.output<typeof tabOrganizerStateSchema>
+export type TabOrganizerModel = z.output<typeof organizerModelSchema>
+export type TabOrganizerGroup = z.output<typeof organizerGroupSchema>
+export type TabOrganizerEdits = InvokeRequest<'tab-organizer:apply'>['groups']
 export type HistoryEntry = z.output<typeof historyEntrySchema>
 export type HistoryCursor = z.output<typeof historyCursorSchema>
 export type HistoryPage = z.output<typeof historyPageSchema>

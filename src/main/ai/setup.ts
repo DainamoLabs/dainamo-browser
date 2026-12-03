@@ -37,6 +37,8 @@ export interface AiSetupDeps {
   readonly emitToBrowserUis: () => void
   /** "Don't ask again" for page text (P2-3): Settings shows and resets it per provider. */
   readonly pageConsent: PageConsentStore
+  /** "Don't ask again" for tab titles and addresses (P3-4, D-152), shown and reset likewise. */
+  readonly tabListConsent: PageConsentStore
   readonly log: Logger
 }
 
@@ -117,19 +119,23 @@ export async function setupAi(deps: AiSetupDeps): Promise<AiFeature> {
     log,
   })
   const listing = createModelListing({ registry, log })
-  const { pageConsent } = deps
-  registerAiHandlers(deps.router, { store, registry, listing, pageConsent, log })
+  const { pageConsent, tabListConsent } = deps
+  const consents = { pageConsent, tabListConsent }
+  registerAiHandlers(deps.router, { store, registry, listing, ...consents, log })
   const emitSettings = () => {
-    providersState(store, registry, pageConsent).then(deps.emitToSettings, (error: unknown) => {
+    providersState(store, registry, consents).then(deps.emitToSettings, (error: unknown) => {
       log.error('could not tell settings pages of a model provider change', { error })
     })
   }
   const stopWatchingConsent = pageConsent.onChange(emitSettings)
-  // A choice holds for a provider at one address (D-122): drop it when that changes.
+  const stopWatchingTabLists = tabListConsent.onChange(emitSettings)
+  // A choice holds for a provider at one address (D-122, D-152): drop it when that changes.
   const pruneConsents = () => {
-    pageConsent.retain(
-      new Map(store.list().map((config) => [config.id, endpointOriginOf(config.baseUrl)])),
+    const origins = new Map(
+      store.list().map((config) => [config.id, endpointOriginOf(config.baseUrl)]),
     )
+    pageConsent.retain(origins)
+    tabListConsent.retain(origins)
   }
   pruneConsents()
   // The browser UI hears of changes that can change its model list, not of renames.
@@ -160,6 +166,7 @@ export async function setupAi(deps: AiSetupDeps): Promise<AiFeature> {
     dispose() {
       placeListeners.clear()
       stopWatchingConsent()
+      stopWatchingTabLists()
       unsubscribe()
       registry.dispose()
     },

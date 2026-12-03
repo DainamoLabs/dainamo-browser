@@ -128,6 +128,7 @@ test.describe('browser UI renderer', () => {
         'sidebar',
         'suggestions',
         'tabGroups',
+        'tabOrganizer',
         'tabs',
         'versions',
         'window',

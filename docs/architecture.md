@@ -1594,6 +1594,43 @@ page context menu item       →  PageActions.fromMenu(uiId, contentsId, request
 - Settings → AI shows a remote provider's stored choice with "Ask again"
   (`ai:ask-before-page-text`; `ProviderView.pageTextWithoutAsking`).
 
+### Tab organization (P3-4)
+
+The tab strip's menu asks the default model to group the window's ungrouped tabs; a panel
+previews the groups and Apply makes them (D-150 to D-154). Main owns the request, the
+proposal and the apply; the browser UI renders the panel state and sends intents.
+
+```
+tab strip menu (native)            main (TabOrganizer, per window)                model
+  "Organize Tabs with AI…"     →  organize(uiId): offeredTabs (numbers 1..N bound
+                                    to tab id + webContents id)
+                                   remote and not consented? → panel "confirm"
+  tab-organizer:start {id,     →  begin: buildOrganizeRequest (untrusted-text   ──→ stream
+    remember}                       list, D-113)                                ←──  JSON
+                                   parseProposal → panel "proposal" | "error"
+  tab-organizer:apply {id,     →  edits ⊆ proposal? re-check each bound tab →
+    groups[{index,name,tabs}]}      TabManager.createGroup per group → "applied" | idle
+  tab-organizer:cancel {id}    →  stop the request, close the panel
+          ←  tab-organizer:state-changed (to the window's browser UI)
+```
+
+- `src/main/ai/tab-organizer/`: `organize-request.ts` (which tabs, numbering, title and
+  address cleaning, the request), `proposal-parser.ts` (lenient extraction, zod schema,
+  dropping unknown or repeated numbers, name and colour cleaning), `tab-organizer.ts` (panel
+  states, consent, timeouts, run limit, apply), `window-tabs.ts` (a window's `TabManager` as
+  an `OrganizerWindow`), `setup.ts` (wiring and state events).
+- `ipc/handlers/tab-organizer.ts`: browser UI only; checks the sender is a window,
+  focus for start and apply, one start and one apply per window per second.
+- The menu item is built in `context-menu-items.ts` (`organize-tabs`) and enabled from
+  `organizableCount`; `main-window.ts` passes the click to `TabOrganizer.organize`.
+- Consent reuses `page-consent.ts` over a second table, `ai_tab_list_consents` (migration
+  016), through `createAiTabListConsentRepository`; `ai/setup.ts` prunes both stores when
+  providers change. Settings → AI shows it on remote providers' cards
+  (`tabListsWithoutAsking`, `ai:ask-before-tab-lists`).
+- Renderer: `state/tab-organizer.ts` (store and intents) and
+  `components/organizer/TabOrganizerPanel.tsx`, a bar above the content area like the shield
+  panel, since native views paint over DOM popovers.
+
 ### LLM Hub (P2-5)
 
 [LLM Hub](https://github.com/William-Kruta/LLMHub) is a local app that runs llama.cpp

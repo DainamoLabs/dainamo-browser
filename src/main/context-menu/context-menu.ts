@@ -9,6 +9,7 @@ import {
 import type { SearchEngine } from '@shared/search-engines'
 import type { TabGroupId, TabId } from '@shared/ipc/contract'
 import { isTabGroupColor } from '@shared/tab-groups'
+import { TAB_ORGANIZER_LIMITS } from '@shared/tab-organizer'
 import type { Logger } from '../logging'
 import { isPrintablePage } from '../tabs/print-guard'
 import type { Tab } from '../tabs/tab'
@@ -316,6 +317,14 @@ export interface TabContextMenuDeps {
     isMuted(origin: string): boolean
     setMuted(origin: string, muted: boolean): Promise<void>
   }
+  /**
+   * "Organize Tabs with AI…" (P3-4): how many tabs it could group (enabled from 2), and
+   * running it for this window. Absent: no item.
+   */
+  readonly organize?: {
+    readonly count: () => number
+    readonly run: () => void
+  }
   readonly log: Logger
 }
 
@@ -363,6 +372,9 @@ export function showTabContextMenu(tabId: TabId, deps: TabContextMenuDeps): void
     groupId: manager.groupOf(tabId),
     groups: manager.groups(),
     site: site === null ? null : { muted: deps.mutedSites.isMuted(site) },
+    ...(deps.organize !== undefined && {
+      organize: { enabled: deps.organize.count() >= TAB_ORGANIZER_LIMITS.minTabs },
+    }),
   })
   const run = (action: TabMenuAction) => {
     // The tab may have closed while the menu was open.
@@ -382,6 +394,10 @@ export function showTabContextMenu(tabId: TabId, deps: TabContextMenuDeps): void
         return
       case 'remove-from-group':
         manager.removeFromGroup(tabId)
+        return
+      case 'organize-tabs':
+        // The user's click in main's own menu: the one way a suggestion starts (D-150).
+        deps.organize?.run()
         return
       case 'mute-site':
       case 'unmute-site':

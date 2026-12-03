@@ -410,6 +410,7 @@ export type TabMenuAction =
   | 'new-group'
   | `add-to-group:${number}`
   | 'remove-from-group'
+  | 'organize-tabs'
   | 'reload'
   | 'duplicate'
   | 'move-to-new-window'
@@ -461,6 +462,7 @@ export function buildTabContextMenu({
   groupId = null,
   groups = [],
   site = null,
+  organize,
 }: {
   /** Tabs "Close Other Tabs" would close (pinned tabs are kept, D-055). */
   readonly othersToClose: number
@@ -482,6 +484,11 @@ export function buildTabContextMenu({
   }[]
   /** The tab's site and whether it is muted (D-067); null for pages without one. */
   readonly site?: { readonly muted: boolean } | null
+  /**
+   * "Organize Tabs with AI…" (P3-4): enabled when the window has enough ungrouped tabs.
+   * Absent: no item.
+   */
+  readonly organize?: { readonly enabled: boolean }
 }): MenuEntry<TabMenuAction>[] {
   const entry = (id: TabMenuAction, label: string, enabled = true): TabMenuEntry => ({
     type: 'item',
@@ -505,6 +512,9 @@ export function buildTabContextMenu({
     })
   }
   if (groupId !== null) groupItems.push(entry('remove-from-group', 'Remove from Group'))
+  if (organize !== undefined) {
+    groupItems.push(entry('organize-tabs', 'Organize Tabs with AI…', organize.enabled))
+  }
   return [
     entry('new-tab-to-right', 'New Tab to the Right'),
     ...groupItems,

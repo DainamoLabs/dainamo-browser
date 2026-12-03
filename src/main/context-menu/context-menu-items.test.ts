@@ -509,6 +509,22 @@ describe('buildTabContextMenu', () => {
       'unmute-site': true,
     })
   })
+
+  it('offers "Organize Tabs with AI…" after the group items when wired (P3-4)', () => {
+    const entries = buildTabContextMenu({ ...base, organize: { enabled: true } })
+    const ids = entries.flatMap((entry) => (entry.type === 'item' ? [entry.id] : []))
+    expect(ids.slice(0, 3)).toEqual(['new-tab-to-right', 'new-group', 'organize-tabs'])
+    expect(entries.find((entry) => entry.type === 'item' && entry.id === 'organize-tabs')).toEqual({
+      type: 'item',
+      id: 'organize-tabs',
+      label: 'Organize Tabs with AI…',
+      enabled: true,
+    })
+    expect(enabled(buildTabContextMenu({ ...base, organize: { enabled: false } }))).toMatchObject({
+      'organize-tabs': false,
+    })
+    expect(enabled(buildTabContextMenu(base))).not.toHaveProperty('organize-tabs')
+  })
 })
 
 describe('buildTabGroupContextMenu', () => {

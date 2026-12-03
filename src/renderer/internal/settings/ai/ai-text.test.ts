@@ -78,6 +78,7 @@ describe('Settings → AI copy', () => {
             network: 'this-device',
             location: 'local',
             pageTextWithoutAsking: false,
+            tabListsWithoutAsking: false,
           },
         ],
         defaultModel: { providerId: 'ollama-000000000000', modelId: 'qwen3:8b' },
