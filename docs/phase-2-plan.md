@@ -54,6 +54,7 @@ defined in `src/core/ai/types.ts`.
 | P2-2      | D-115–D-119 | 014       |
 | P2-3      | D-120–D-124 | 015       |
 | P2-4      | D-125–D-129 | 016       |
+| P2-5      | D-130–D-134 | 017       |
 
 ## Milestones
 
@@ -166,5 +167,24 @@ rewrite…), sending page content only on a user action and only as untrusted da
 
 Replace the "WIP" feature cards on the new-tab page with working entry points into Phase 2
 features; keep cards for later phases clearly marked.
+
+**Status: planned.**
+
+### P2-5 — LLM Hub integration
+
+Connect to a running [LLM Hub](https://github.com/William-Kruta/LLMHub), a local manager for
+llama.cpp servers, as a new provider kind (default `http://127.0.0.1:8005`):
+
+- **The hub's server configs appear as models** with their status (healthy, loading,
+  unreachable or stopped).
+- **Start, stop and restart** from Settings → AI and from the sidebar's model picker.
+  Starting a stopped server asks first, because it loads a model into memory or the GPU.
+- **Chat goes through the hub's per-config OpenAI-compatible proxy**
+  (`/api/configs/{id}/v1/…`), so the hub's token tracking keeps working.
+
+Dainamo never starts or stops model server processes itself; the hub does. Calls come from
+main only, on a user action, to loopback by default (a hub elsewhere on the network needs
+P2-1's plain-http confirmation). Status is refreshed only while the picker or the settings
+section is open, with bounded polling. Builds on P2-1's adapters and P2-2's picker.
 
 **Status: planned.**

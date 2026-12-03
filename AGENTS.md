@@ -18,6 +18,9 @@ daily-driver milestones D1–D17 are done). See [docs/roadmap.md](docs/roadmap.m
 persistent conversations, semantic memory) unless asked. Leave clean interfaces for them
 instead.
 
+Dainamo talks to model servers over their HTTP APIs. It never starts or stops model server
+processes itself; process management belongs to a dedicated manager such as LLM Hub (P2-5).
+
 ## Key documents
 
 | Doc                                          | Read when                                                                                                    |
