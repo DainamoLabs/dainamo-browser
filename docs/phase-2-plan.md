@@ -4,6 +4,12 @@ Goal: real, model-agnostic AI in the browser, local-first, without weakening any
 in [security.md](security.md). Scope comes from [roadmap.md](roadmap.md), "Phase 2". As in
 Phase 1, record "done" in a milestone's status only for work that is implemented and tested.
 
+**Phase 2 status: done (2026-12-03).** P2-1 to P2-5 are merged, each after an independent
+security review and a green CI run on macOS, Windows and Linux. Open across the phase:
+nothing was tested against a real model, a real LLM Hub or real sites (fixture servers and
+pages only), and Windows and Linux were tested only by CI. Leftovers are listed in
+[MISSING_FEATURES.md](../MISSING_FEATURES.md) ("AI features: leftovers").
+
 Ground rules for every Phase 2 milestone:
 
 - **Nothing leaves the machine unless the user configured a provider and asked for

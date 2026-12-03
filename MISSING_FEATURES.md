@@ -216,6 +216,25 @@ or smaller.
     first.
   - Never run on Windows or Linux, and not tried on real sites (fixtures only). The OS
     keychain itself is never used by automated tests (e2e uses the D-109 substitute).
+- **AI features: leftovers (Phase 2).** Shipped in P2-1 to P2-5 (D-110 to D-134): model
+  connections, streaming chat in the sidebar, page awareness and selected-text actions,
+  Ask AI from the new tab, and LLM Hub. Deliberately missing or not done:
+  - **Never used with a real model or a real LLM Hub**: every test uses fixture servers
+    speaking each provider's wire format, and no page action was tried on real sites.
+  - **Conversations are lost** when a window closes (persistence is Phase 3). One chat per
+    window; no context from other tabs (Phase 3).
+  - **Page reading**: top frame only; no PDFs, frames or canvas text; simple heuristics (no
+    Readability-style scoring); same-colour and some other visually hidden text is still
+    read (D-120). A long page can exceed a small local model's context.
+  - **Translation** goes to the system UI language only.
+  - **No tools or agents** (Phase 4); tool calls from providers are mapped but never
+    offered.
+  - **LLM Hub**: a hub at `[::1]` fails the hub's own Host check; a LAN hub needs
+    `LLMHUB_ALLOWED_HOSTS` on the hub; hub models count as remote until Dainamo has read the
+    hub's configs after a restart. LLM Hub itself has no authentication.
+  - Providers can't be reordered; Anthropic requests send no temperature (API version
+    2026-10-21).
+  - Windows and Linux only tested by CI.
 
 ## Bigger gaps
 

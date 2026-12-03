@@ -12,8 +12,9 @@ Philosophy: **Your web. Your models. Your rules.**
   chatbot.
 - It should feel like a polished consumer product, not an admin dashboard.
 
-Current phase: **Phase 2, AI integration** (Phase 1, the browser foundation, and the
-daily-driver milestones D1–D17 are done). See [docs/roadmap.md](docs/roadmap.md) and
+Current phase: **between Phase 2 and Phase 3.** Phase 1 (browser foundation), the
+daily-driver milestones D1–D17 and Phase 2 (AI integration, P2-1–P2-5) are done; Phase 3
+(contextual intelligence) has no plan yet. See [docs/roadmap.md](docs/roadmap.md) and
 [docs/phase-2-plan.md](docs/phase-2-plan.md). Do not build Phase 3+ features (agents,
 persistent conversations, semantic memory) unless asked. Leave clean interfaces for them
 instead.

@@ -19,7 +19,7 @@ built around these principles:
 > tab groups, browser import, local network protection, built-in ad and tracker
 > blocking (EasyList and EasyPrivacy, no extension needed) and a built-in password
 > manager (encrypted with the system keychain, filled only when you click the key). Phase 2
-> (AI) has started. Settings → AI connects Ollama, LM Studio, llama.cpp, any
+> (AI) is complete. Settings → AI connects Ollama, LM Studio, llama.cpp, any
 > OpenAI-compatible server, OpenAI, Anthropic and Gemini, with API keys encrypted by the
 > system keychain and nothing contacted until you ask. The sidebar is a streaming chat with
 > those models: a model picker that shows whether a message stays on your machine or is
