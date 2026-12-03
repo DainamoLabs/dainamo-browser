@@ -1053,7 +1053,8 @@ Model output is untrusted data, like page content (D-115 to D-119):
 - **What is sent.** What the user typed (and the conversation so far) goes to the chosen
   model. The UI shows whether that is local or "Sent to <provider>" before sending. Page
   content is sent only as P2-3 describes below.
-- **Private windows** keep chats in memory like regular ones and never write them to disk.
+- **Private windows** keep chats in memory only and never write them to disk; regular
+  windows' chats are saved (P3-1, see "Saved conversations" below).
 - **Ask AI on the new-tab page (P2-4, D-125, D-126, D-129).** `newtab:ask-ai {text,
 expected}` (strict; the text at most 16,000 characters, the chat input's limit;
   `expected` the provider and model ids the page showed, or null) is allowed for
@@ -1127,7 +1128,8 @@ What a page contributes to a chat, when, and to whom (D-120 to D-124):
 - **What exactly is sent** (D-124): the page's title, URL (without its fragment) and text,
   as one `untrusted-text` part framed per D-113, before the user's text in the user message;
   never in the system prompt. The chip shows all of it before sending (preview included). The
-  text stays in the in-memory conversation and goes with follow-ups to the same model.
+  text stays in the conversation and goes with follow-ups to the same model; in a regular
+  window with saving on, it is stored with the question that carried it (P3-1).
 - **Never another page** (D-121): an attachment is tied to its tab's webContents, document
   generation and URL. If the tab navigates, the chip shows it is stale and main refuses to
   send it; a confirmation is re-checked the same way when answered.
@@ -1142,6 +1144,39 @@ What a page contributes to a chat, when, and to whom (D-120 to D-124):
 - **Model output** about a page stays untrusted (P2-2's rendering rules: no HTML, no
   images, no navigation or request without a click). There are no tools for page text to
   call.
+
+### Saved conversations (P3-1)
+
+Regular windows' chats are kept in the profile database (D-135 to D-139):
+
+- **What is stored** (migration 015): each message's text, its model and provider (ids and
+  display names), status, timestamps, and the page or selection text a question carried
+  (title, URL without fragment, text, truncation). Never API keys, D-122's "already sent"
+  records, or anything from a private window. Titles come from the first question; no model
+  is asked.
+- **Who writes it:** main only (`ConversationStore`), batched at most once a second and never
+  per streamed delta; renderers list, open, rename and delete by id.
+- **Private windows** are never given the store and are refused every history channel
+  (`forbidden`); they do not receive `chat:conversations-changed`. A unit test spies on every
+  repository method and fails if a private window's chat causes any call.
+- **IPC.** `chat:list-conversations` ({query ≤ 64 characters, keyset cursor}), `chat:open-conversation`,
+  `chat:rename-conversation` (title ≤ 400 in the request, cleaned and cut to 100 in main) and
+  `chat:delete-conversation` are browser UI only and strict; ids are UUIDs, unknown ids are
+  refused. `ai:count-conversations` and `ai:delete-all-conversations` are Settings only.
+  Opening another window's conversation moves it (that window starts a new chat), refused
+  while it answers there.
+- **Read back as untrusted:** rows are validated with a strict versioned schema; names and
+  error details are cleaned again; invalid or oversized rows are skipped and logged by kind
+  only (never content). Search uses bound `LIKE` parameters with wildcards escaped.
+- **Consents after a reopen:** page text in a reopened conversation goes to a remote provider
+  only after the sidebar asks again (or a stored "Don't ask again" for that provider).
+- **Deleting** (one, all in Settings → AI, or "AI conversations" in Clear browsing data with
+  its time range) runs under `secure_delete` with a WAL checkpoint; deleted ids are never
+  written again in that run, and windows showing them start a new chat. Every save runs under
+  `secure_delete` too (a replaced answer, dropped rows, freed space).
+- **The setting** "Save AI conversations" stops all writes when off. A chat that gains a
+  message while it is off is never saved, even after it is turned on again, and its sidebar
+  keeps saying so (D-135).
 
 ### LLM Hub (P2-5)
 

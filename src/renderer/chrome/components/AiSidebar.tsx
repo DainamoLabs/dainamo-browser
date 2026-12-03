@@ -5,12 +5,13 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from 'react'
-import { SquarePen, Sparkles, X } from 'lucide-react'
+import { History, SquarePen, Sparkles, X } from 'lucide-react'
 import { AI_SIDEBAR_WIDTH } from '@shared/settings/schema'
 import { IconButton } from '../../ui/components/IconButton'
 import { cx } from '../../ui/cx'
-import { newChat, useChat } from '../state/chat'
+import { newChat, showHistory, useChat } from '../state/chat'
 import { ChatPanel } from './chat/ChatPanel'
+import { ConversationList } from './chat/ConversationList'
 import {
   clampSidebarWidth,
   draggedSidebarWidth,
@@ -43,6 +44,10 @@ export function AiSidebar() {
   } | null>(null)
   const viewport = useSyncExternalStore(subscribeToResize, viewportWidth)
   const hasMessages = useChat((state) => (state.snapshot?.messages.length ?? 0) > 0)
+  // Saved chats (P3-1): regular windows only; a private window never sees the list (D-139).
+  const isPrivate = useChat((state) => state.snapshot?.isPrivate !== false)
+  const view = useChat((state) => state.view)
+  const showingHistory = view === 'history' && !isPrivate
   if (!open) return null
   // At most half the window; the saved width comes back when the window is wide again.
   const width = Math.min(dragWidth ?? savedWidth, maxSidebarWidth(viewport))
@@ -108,12 +113,27 @@ export function AiSidebar() {
       />
       <header className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-1.5 pl-3.5">
         <Sparkles size={15} strokeWidth={1.75} aria-hidden="true" className="text-accent" />
-        <h2 className="text-[13px] font-semibold text-text">Dainamo AI</h2>
+        <h2 className="text-[13px] font-semibold text-text">
+          {showingHistory ? 'Chats' : 'Dainamo AI'}
+        </h2>
         <div className="flex-1" />
+        {!isPrivate && (
+          <IconButton
+            data-testid="chat-history-toggle"
+            label={showingHistory ? 'Back to the chat' : 'Saved chats'}
+            aria-pressed={showingHistory}
+            className={cx(showingHistory && 'bg-surface-3 text-text')}
+            onClick={() => {
+              showHistory(!showingHistory)
+            }}
+          >
+            <History size={15} strokeWidth={1.75} aria-hidden="true" />
+          </IconButton>
+        )}
         <IconButton
           data-testid="chat-new"
           label="New chat"
-          disabled={!hasMessages}
+          disabled={!hasMessages && !showingHistory}
           onClick={newChat}
         >
           <SquarePen size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -128,7 +148,7 @@ export function AiSidebar() {
           <X size={16} strokeWidth={1.75} aria-hidden="true" />
         </IconButton>
       </header>
-      <ChatPanel />
+      {showingHistory ? <ConversationList /> : <ChatPanel />}
     </aside>
   )
 }

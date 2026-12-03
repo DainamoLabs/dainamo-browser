@@ -4334,3 +4334,116 @@ text, so it asks before sending." This replaces reporting such a question as `se
 
 **Why:** "Asked in the AI sidebar" suggested the question had gone to the model when it was
 waiting for the user's answer.
+
+### D-135 — Regular windows' chats are saved by main in the profile (2026-12-03)
+
+**Decision:** P3-1 keeps the AI sidebar's conversations of regular windows in the profile
+database (migration 015: `ai_conversations` and `ai_messages`, `STRICT`, `WITHOUT ROWID`, the
+messages keyed by conversation id and message id). Main writes them: a `ConversationStore`
+(`src/main/ai/chat/conversation-store.ts`) over `AiConversationRepository`
+(`src/main/storage/ai-conversation-repository.ts`), fed by the chat service from each
+regular window's `ChatSession`. Renderers only list, open, rename and delete by id
+(`chat:list-conversations`, `chat:open-conversation`, `chat:rename-conversation`,
+`chat:delete-conversation`, browser UI only; `ai:count-conversations` and
+`ai:delete-all-conversations`, Settings only). Private windows are unchanged from D-115: the
+service never hands their sessions the store (`isPrivate ? undefined : deps.history`), and
+main refuses them every `chat:*` history channel. The setting `ai.saveConversations`
+(default on, settable by Settings) turns saving off: nothing is written or listed while it is
+off (`saving: false`), what is stored stays until deleted, Settings offers to delete it, and
+the sidebar says chats are not kept, as before. Turning it off writes each window's chat as
+it is then (an answer still streaming as `stopped`, so no marker is left). A conversation that
+gains a message while saving is off (or is started then) is **held**: it is never saved, also
+after saving is turned on again (or the setting is reset), and its sidebar keeps saying it is
+not kept; New chat or opening another conversation ends that. A window's kind (private or
+regular) is fixed when its chat is created. This replaces D-115's "in memory only" for
+regular windows.
+
+**Why:** chats the user cannot find again after closing a window are the main gap left by
+Phase 2. Main owning the writes keeps the bounds and the private-window rule in one place, and
+renderers never hold more than the snapshot they show. A setting, on by default with an
+explicit "not kept" state, matches what users expect from a browser's history while leaving
+a way out. Saving a chat the sidebar said was not kept, because the setting changed later,
+would break that promise.
+
+### D-136 — Stored format, bounds and batching (2026-12-03)
+
+**Decision:** a message row holds its role, its text and `data`, versioned JSON (`v: 1`)
+validated by a strict zod schema on read: status, the model (provider and model ids plus the
+display names at the time, so a removed provider's answers keep their label), truncation,
+error, and `attachments`: a list (at most 16) of `page` or `selection` records with title,
+URL, the text that was sent and its truncation. P3-1 writes one page per question; the list is
+P3-2's and P3-3's seam. Writes are batched: a change schedules the conversation, and the store
+writes it at most once a second, as a diff against fingerprints of what it last wrote (only
+new or changed messages, and the ids the conversation has, so stored rows not among them are
+deleted: an answer Regenerate replaced, rows a load skipped), in one transaction. A
+streaming answer is written once as a marker (status `streaming`, no text) and again when it
+ends, never per delta; a marker read back (the app crashed) becomes the error "This answer
+was not finished" (`not-finished`). New chat, opening another conversation, closing the
+window and quitting stop an answer first and write the final state at once (`stopped`). Reads
+skip and log (problem kind only, never content) rows that fail the schema, are too large
+(`text` past the answer bound, `data` past 6× the conversation bound) or are inconsistent (a
+question with a model, an answer with a page), clean page titles and names again, and load at
+most CHAT_LIMITS' conversation length; every row not loaded (skipped, or past a bound) is
+deleted at the next write, so it never comes back in a later load. At most 500 conversations
+are kept: creating one past that deletes the least recently changed, never one open in a
+window. There is no pinning.
+
+**Why:** one row per message with a JSON body keeps the schema small while letting later
+milestones add attachment kinds under a version. Fingerprint diffs and a 1 s batch keep the
+main thread's SQLite work small and independent of how fast a model streams. A marker means a
+crash loses only the answer being written, and says so. Skipping bad rows keeps one damaged
+message from hiding a whole conversation. A count cap bounds the profile without asking the
+user to manage it; dropping what was least recently used matches browser history.
+
+### D-137 — Titles come from the first question; renaming does not reorder (2026-12-03)
+
+**Decision:** a conversation's title is its first question, cleaned like other chat labels
+(control and bidi characters removed, whitespace collapsed) and cut at a word boundary to 60
+code points with "…". The user can rename it from the list (at most 100 code points, cleaned
+the same way in main; a title empty once cleaned is refused). Renaming does not change its
+place in the list (`updated_at` stays). No model is asked to write titles.
+
+**Why:** a model call per conversation would send the user's question somewhere they did not
+choose, cost tokens and fail when no model is available. The first question is what users
+recognise. A rename is not new activity, so it should not move the conversation to the top.
+
+### D-138 — Search, paging, the two-window rule and consents after a reopen (2026-12-03)
+
+**Decision:** the sidebar's list is newest first by `updated_at` (then id), 50 per page with a
+keyset cursor. Search is a bounded `LIKE` (at most 64 characters, wildcards escaped) over
+titles and message text, not the stored page text; SQLite's `LIKE` folds ASCII case only.
+There is no FTS index. A conversation open in another regular window is **moved**: opening it
+starts a new chat in the other window (its state written first), unless that window is
+answering in it, which is refused (`busy`, "That chat is answering in another window"). A reopened
+conversation restores its messages and page text, but not D-122's "already sent to this
+destination" records: the first send after a reopen that carries page text to a remote
+provider asks again; a stored "Don't ask again" still applies.
+
+**Why:** a `LIKE` scan over at most 500 bounded conversations needs no shadow tables, which would keep copies of deleted text
+that `secure_delete` does not reach. It runs on the main thread and costs O(text × query) in
+the worst case: in a benchmark, about 11 ms per million characters for a 16-character query
+and 43 ms for a 64-character one over repetitive text (123 ms at 200 characters, hence the
+cap); ordinary text mismatches early and costs less. Searching page text would match pages
+rather than what was said. Moving keeps exactly one live copy without a read-only mode; refusing while it
+streams avoids stopping an answer the user is watching. Consents were given for a window's
+live conversation; a reopen days later is a new decision.
+
+### D-139 — Deleting conversations (2026-12-03)
+
+**Decision:** the user can delete one conversation from the list (asked first, Cancel
+focused), all of them from Settings → AI ("Delete all conversations…", asked first; also
+offered when saving is turned off), and those changed in a time range through a new "AI
+conversations" kind in Clear browsing data (`aiConversations`, optional in the request, off by
+default in the dialog, using the history time range: whole conversations whose last change
+falls in the range; "All time" and "Delete all" delete every row, whatever its time).
+Deleting removes the messages first, then the conversation, inside `scrubbing()`
+(`secure_delete` and a WAL checkpoint, as for logins and keys); every save runs the same way,
+so an answer Regenerate replaced, a dropped row and the space an updated row frees are
+overwritten too. The store keeps the ids it deleted (only ids that were stored) for its
+lifetime and never writes them again, and a window showing a deleted conversation starts a
+new chat. Removing a provider deletes nothing. Unknown ids are refused.
+
+**Why:** conversations hold page text, which can be as sensitive as history, so deleting must
+not leave it recoverable in free pages. Off by default in Clear browsing data keeps a routine
+clear from wiping chats the user did not think of as browsing data. The tombstones stop a
+window's pending write from bringing a deleted conversation back.

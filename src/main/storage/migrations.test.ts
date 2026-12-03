@@ -139,6 +139,12 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
       "INSERT INTO ai_provider_keys VALUES ('anthropic-0a1b2c', X'763131', 'https://api.anthropic.com', NULL, 7)",
     ).run()
   },
+  14: (db) => {
+    // "Don't ask again" for the provider 13 seeded.
+    db.prepare(
+      "INSERT INTO ai_page_consents VALUES ('anthropic-0a1b2c', 'https://api.anthropic.com', 8)",
+    ).run()
+  },
 }
 
 /**

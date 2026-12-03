@@ -64,6 +64,12 @@ export function failureCopy(code: ChatFailure, model: ChatModel | null): Failure
         hint: 'Choose another model to go on.',
         settings: false,
       }
+    case 'not-finished':
+      return {
+        title: 'This answer was not finished.',
+        hint: 'Dainamo closed while it was being written. Try again.',
+        settings: false,
+      }
     case 'unknown':
       return {
         title: 'Something went wrong while getting the answer.',

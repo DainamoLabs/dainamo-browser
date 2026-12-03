@@ -17,6 +17,9 @@ import type {
   ChatDelta,
   ChatModelListing,
   ChatSnapshot,
+  ConversationCursor,
+  ConversationList,
+  ConversationOpenOutcome,
   PageActionResult,
   ContentInsets,
   DownloadSummary,
@@ -305,6 +308,20 @@ export interface ChromeBridge {
     ): () => void
     /** How a page action from the context menu ended (P2-3). */
     onNotice(listener: (result: PageActionResult) => void): () => void
+    /**
+     * Saved conversations (P3-1): a page of the list, newest first, optionally only those
+     * matching `query`; `after` is the previous page's `next`. Refused in private windows.
+     */
+    listConversations(query?: string, after?: ConversationCursor): Promise<ConversationList>
+    /** Opens a saved conversation here (moving it from another window, unless busy there). */
+    openConversation(
+      conversationId: string,
+    ): Promise<{ outcome: ConversationOpenOutcome; snapshot: ChatSnapshot }>
+    renameConversation(conversationId: string, title: string): Promise<void>
+    /** Deletes a saved conversation with its page text. */
+    deleteConversation(conversationId: string): Promise<void>
+    /** The saved conversations changed (an open list reads again). */
+    onConversationsChanged(listener: () => void): () => void
   }
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */

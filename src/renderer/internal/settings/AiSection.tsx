@@ -2,17 +2,19 @@ import { useState } from 'react'
 import { Plus, ShieldCheck, Sparkles } from 'lucide-react'
 import { Button } from '../../ui/components/Button'
 import { AddProviderForm } from './ai/AddProviderForm'
+import { ConversationsCard } from './ai/ConversationsCard'
 import { defaultModelText, keyStorageText } from './ai/ai-text'
 import { ProviderCard } from './ai/ProviderCard'
 import { useAiProviders } from './ai/use-ai-providers'
 import { SettingsCard, SettingsSection, StatusLine } from './SettingsControls'
+import type { SettingsState } from './use-settings'
 
 /**
  * Settings → AI (P2-1): the model providers Dainamo may use, their keys, and the default
  * model. Local providers keep conversations on this device or network; remote ones get what
  * the user sends them. Nothing is contacted until the user adds a provider and asks.
  */
-export function AiSection() {
+export function AiSection({ state: settingsState }: { readonly state: SettingsState }) {
   const { state, failed } = useAiProviders()
   const [adding, setAdding] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -107,6 +109,8 @@ export function AiSection() {
           </StatusLine>
         )}
       </SettingsCard>
+
+      <ConversationsCard state={settingsState} />
 
       <SettingsCard title="Where your data goes" data-testid="ai-privacy">
         <div className="flex items-start gap-3">

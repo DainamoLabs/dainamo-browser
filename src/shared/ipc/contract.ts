@@ -28,6 +28,7 @@ import {
   CHAT_MESSAGE_ROLES,
   CHAT_MESSAGE_STATUSES,
   CHAT_SEND_OUTCOMES,
+  CONVERSATION_LIMITS,
   MAX_CHAT_LINK_LENGTH,
   MAX_CHAT_MODELS,
   MAX_ERROR_DETAIL_LENGTH,
@@ -582,11 +583,13 @@ export const PAGE_SETTABLE_SETTING_KEYS = [
   'adblock.enabled',
   'adblock.updateLists',
   'passwords.offerToSave',
+  'ai.saveConversations',
 ] as const satisfies readonly SettingKey[]
 
 /**
- * "Clear browsing data": history for a time range; cookies, site data and the cache always
- * for all time (Chromium cannot clear them by time through Electron). At least one kind.
+ * "Clear browsing data": history and saved AI conversations (P3-1) for a time range; cookies,
+ * site data and the cache always for all time (Chromium cannot clear them by time through
+ * Electron). At least one kind.
  */
 export const clearBrowsingDataSchema = z
   .strictObject({
@@ -594,8 +597,13 @@ export const clearBrowsingDataSchema = z
     history: z.boolean(),
     siteData: z.boolean(),
     cache: z.boolean(),
+    /** Saved AI conversations with activity in the range (D-139). */
+    aiConversations: z.boolean().optional(),
   })
-  .refine((request) => request.history || request.siteData || request.cache)
+  .refine(
+    (request) =>
+      request.history || request.siteData || request.cache || request.aiConversations === true,
+  )
 
 export const downloadStateSchema = z.enum(['progressing', 'completed', 'cancelled', 'interrupted'])
 
@@ -907,8 +915,21 @@ export const chatMessageSchema = z.object({
  */
 export const chatSnapshotSchema = z.object({
   conversationId: chatConversationIdSchema,
-  /** The window is private (the chat is kept in memory either way). */
+  /** The window is private: its chat is kept in memory only, never saved (D-115, D-139). */
   isPrivate: z.boolean(),
+  /**
+   * The conversation is saved to the profile as it changes (P3-1, D-135): a regular window
+   * with "Save AI conversations" on. Otherwise it is gone when the window closes.
+   */
+  saved: z.boolean(),
+  /**
+   * Its title: the first question, shortened, or what the user renamed it to (D-137); null
+   * before the first message. Untrusted (the user's or a stored text); shown as text only.
+   */
+  title: z
+    .string()
+    .max(CONVERSATION_LIMITS.maxTitleLength * 2)
+    .nullable(),
   messages: z.array(chatMessageSchema).max(CHAT_LIMITS.maxMessages),
   /** An answer is streaming (the last message). */
   streaming: z.boolean(),
@@ -975,6 +996,42 @@ export const NEW_TAB_ASK_OUTCOMES = [
 ] as const
 export type NewTabAskOutcome = (typeof NEW_TAB_ASK_OUTCOMES)[number]
 const conversationRequest = z.strictObject({ conversationId: chatConversationIdSchema })
+
+/** A saved conversation in the sidebar's list (P3-1, D-138). */
+export const conversationSummarySchema = z.object({
+  id: chatConversationIdSchema,
+  /** Cleaned in main; may be empty (shown as "Untitled chat"). Shown as text only. */
+  title: z.string().max(CONVERSATION_LIMITS.maxTitleLength * 2),
+  /** When it last changed (ms since epoch). */
+  updatedAt: z.number().int().min(0),
+  messageCount: z.number().int().min(0).max(CHAT_LIMITS.maxMessages),
+  /** It is this window's conversation. */
+  current: z.boolean(),
+  /** Another window has it open: opening it here moves it (D-138). */
+  openElsewhere: z.boolean(),
+})
+
+/** Where the next page of the list starts: after this conversation. */
+const conversationCursorSchema = z.strictObject({
+  updatedAt: z.number().int().min(0),
+  id: chatConversationIdSchema,
+})
+
+/**
+ * A page of the list, newest first. `saving`: "Save AI conversations" is on; when it is off,
+ * nothing is listed (D-139).
+ */
+export const conversationListSchema = z.object({
+  saving: z.boolean(),
+  conversations: z.array(conversationSummarySchema).max(CONVERSATION_LIMITS.pageSize),
+  next: conversationCursorSchema.nullable(),
+})
+
+/**
+ * What opening a saved conversation did: `opened` (the snapshot is it), or `busy` (another
+ * window is answering in it, so it was not moved). An id that is not stored is refused.
+ */
+export const CONVERSATION_OPEN_OUTCOMES = ['opened', 'busy'] as const
 
 const noRequest = z.undefined()
 const noResponse = z.void()
@@ -1363,6 +1420,22 @@ export const invokeContract = {
     response: noResponse,
     access: { internal: ['settings'] },
   },
+  /** How many AI conversations are saved (Settings → AI, P3-1). */
+  'ai:count-conversations': {
+    request: noRequest,
+    response: z.object({ count: z.number().int().min(0) }),
+    access: { internal: ['settings'] },
+  },
+  /**
+   * "Delete all conversations" (Settings → AI): every saved conversation, with its page text.
+   * Windows showing one get a new, empty chat; private windows' chats are not saved, so they
+   * are not touched.
+   */
+  'ai:delete-all-conversations': {
+    request: noRequest,
+    response: z.object({ deleted: z.number().int().min(0) }),
+    access: { internal: ['settings'] },
+  },
   /**
    * "Test connection": lists the provider's models, on the user's click (also for a disabled
    * provider). The error message is user-safe (never a response body).
@@ -1612,6 +1685,53 @@ export const invokeContract = {
   'chat:new': {
     request: noRequest,
     response: chatSnapshotSchema,
+    access: { chrome: true },
+  },
+  /**
+   * Saved conversations (P3-1, D-135 to D-139): a page of the list, newest first, optionally
+   * only those whose title or messages contain `query`. Regular windows only: a private
+   * window never sees the list (refused).
+   */
+  'chat:list-conversations': {
+    request: z.strictObject({
+      query: z.string().max(CONVERSATION_LIMITS.maxSearchLength).optional(),
+      after: conversationCursorSchema.optional(),
+    }),
+    response: conversationListSchema,
+    access: { chrome: true },
+  },
+  /**
+   * Opens a saved conversation in the sender's window, replacing its chat (which stays
+   * saved). One open in another window moves here, unless an answer is streaming there
+   * (D-138). An id that is neither saved nor open in a regular window is refused.
+   */
+  'chat:open-conversation': {
+    request: conversationRequest,
+    response: z.object({
+      outcome: z.enum(CONVERSATION_OPEN_OUTCOMES),
+      snapshot: chatSnapshotSchema,
+    }),
+    access: { chrome: true },
+  },
+  /** Renames a saved conversation (the title is cleaned in main; empty is refused). */
+  'chat:rename-conversation': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      title: z
+        .string()
+        .min(1)
+        .max(CONVERSATION_LIMITS.maxTitleLength * 4),
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /**
+   * Deletes a saved conversation, with its messages and page text. A window that has it open
+   * gets a new, empty chat.
+   */
+  'chat:delete-conversation': {
+    request: conversationRequest,
+    response: noResponse,
     access: { chrome: true },
   },
   /**
@@ -2483,6 +2603,14 @@ export const eventContract = {
     }),
     access: { chrome: true },
   },
+  /**
+   * The saved conversations changed (one was saved, renamed or deleted, or saving was turned
+   * on or off): an open list reads its page again (P3-1). Regular windows only.
+   */
+  'chat:conversations-changed': {
+    payload: z.strictObject({}),
+    access: { chrome: true },
+  },
   /** How a page action from the context menu ended, when the sidebar should say so (P2-3). */
   'chat:notice': {
     payload: pageActionResultSchema,
@@ -2581,6 +2709,10 @@ export type ChatModelListing = z.output<typeof chatModelListingSchema>
 export type ChatAttachment = z.output<typeof chatAttachmentSchema>
 export type ChatMessageAttachment = z.output<typeof chatMessageAttachmentSchema>
 export type ChatConfirmation = z.output<typeof chatConfirmationSchema>
+export type ConversationSummary = z.output<typeof conversationSummarySchema>
+export type ConversationList = z.output<typeof conversationListSchema>
+export type ConversationCursor = z.output<typeof conversationCursorSchema>
+export type ConversationOpenOutcome = (typeof CONVERSATION_OPEN_OUTCOMES)[number]
 export type PageActionResult = z.output<typeof pageActionResultSchema>
 export type HistoryEntry = z.output<typeof historyEntrySchema>
 export type HistoryCursor = z.output<typeof historyCursorSchema>

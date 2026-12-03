@@ -25,6 +25,7 @@ import {
 } from './chat-session'
 import type { PageAttachmentInput } from '../page/page-text'
 import { createModelCatalog } from './model-catalog'
+import type { ConversationRecord } from './conversation-record'
 
 interface Setup {
   readonly session: ChatSession
@@ -49,6 +50,7 @@ function setup(
     readonly location?: 'local' | 'remote'
     /** Overrides the model's location as the registry describes it (a re-pointed provider). */
     readonly locationNow?: { value: 'local' | 'remote' }
+    readonly onReplace?: (previous: ConversationRecord) => void
   } = {},
 ): Setup {
   const fake = createFakeProvider({
@@ -81,6 +83,7 @@ function setup(
     },
     isPrivate: options.isPrivate ?? false,
     ...(options.page !== undefined && { page: options.page }),
+    ...(options.onReplace !== undefined && { onReplace: options.onReplace, saved: () => true }),
     gate: {
       acquire: () => {
         if (streams.count >= max) return null
@@ -865,5 +868,152 @@ describe('chat session: bounds', () => {
     expect(() => session.send('   ')).toThrow(RangeError)
     expect(() => session.send('x'.repeat(11))).toThrow(RangeError)
     expect(session.snapshot().messages).toEqual([])
+  })
+})
+
+describe('saved conversations in the session (P3-1)', () => {
+  const PAGE_RECORD = {
+    kind: 'page',
+    title: 'Saved Page',
+    url: 'https://saved.example/a',
+    text: 'SAVED-PAGE-TEXT',
+    truncated: false,
+  } as const
+
+  it('titles the conversation by its first question, shortened, and renames it', async () => {
+    const { session } = setup()
+    expect(session.snapshot().title).toBeNull()
+    session.send(`  What   is‮ ${'a very long question '.repeat(10)}`)
+    await settled(session)
+    const title = session.snapshot().title ?? ''
+    expect(title.startsWith('What is a very long question')).toBe(true)
+    expect(title.endsWith('…')).toBe(true)
+    expect(Array.from(title).length).toBeLessThanOrEqual(60)
+    session.send('second question')
+    await settled(session)
+    expect(session.snapshot().title).toBe(title)
+    session.rename('  My​ chat  ')
+    expect(session.snapshot().title).toBe('My chat')
+    session.reset()
+    expect(session.snapshot().title).toBeNull()
+  })
+
+  it('records a streaming answer as a marker without its text', async () => {
+    const { session } = setup({ respond: () => [{ text: 'partial ' }, { hang: true }] })
+    session.send('question')
+    await vi.waitFor(() => {
+      expect(lastMessage(session)?.text).toBe('partial ')
+    })
+    const record = session.record()
+    expect(record.messages.map((message) => [message.role, message.status, message.text])).toEqual([
+      ['user', 'complete', 'question'],
+      ['assistant', 'streaming', ''],
+    ])
+    session.stop()
+    expect(session.record().messages[1]).toMatchObject({ status: 'stopped', text: 'partial ' })
+  })
+
+  it('hands over the final state on New chat, on opening another and on disposal', async () => {
+    const replaced: ConversationRecord[] = []
+    const { session } = setup({
+      respond: () => [{ text: 'partial ' }, { hang: true }],
+      onReplace: (previous) => replaced.push(previous),
+    })
+    expect(session.snapshot().saved).toBe(true)
+    const first = session.conversationId
+    session.send('question')
+    await vi.waitFor(() => {
+      expect(lastMessage(session)?.text).toBe('partial ')
+    })
+    // New chat stops the answer; what arrived is handed over as stopped.
+    session.reset()
+    expect(replaced.at(-1)).toMatchObject({ id: first, title: 'question' })
+    expect(replaced.at(-1)?.messages[1]).toMatchObject({ status: 'stopped', text: 'partial ' })
+    session.restore({
+      id: '00000000-0000-4000-8000-0000000000aa',
+      title: 'Restored',
+      messages: [],
+      nextId: 1,
+    })
+    expect(replaced).toHaveLength(2)
+    session.dispose()
+    expect(replaced.at(-1)?.id).toBe('00000000-0000-4000-8000-0000000000aa')
+    session.dispose()
+    expect(replaced).toHaveLength(3)
+  })
+
+  it('restores messages, page text and ids; a remote destination asks again', async () => {
+    const consents = new Set<string>()
+    const { session, provider } = setup({
+      location: 'remote',
+      page: {
+        isCurrent: () => true,
+        originOf: () => 'https://api.example',
+        consented: (providerId) => consents.has(providerId),
+        remember: () => undefined,
+      },
+    })
+    session.restore({
+      id: '00000000-0000-4000-8000-0000000000bb',
+      title: 'Restored chat',
+      messages: [
+        {
+          id: 3,
+          role: 'user',
+          text: 'What is it?',
+          status: 'complete',
+          model: null,
+          truncated: false,
+          error: null,
+          attachments: [PAGE_RECORD],
+          at: 1,
+        },
+        {
+          id: 7,
+          role: 'assistant',
+          text: 'A page.',
+          status: 'complete',
+          model: {
+            providerId: 'gone',
+            modelId: 'old',
+            providerName: 'Removed Provider',
+            modelName: 'Old Model',
+            location: 'remote',
+          },
+          truncated: false,
+          error: null,
+          attachments: [],
+          at: 2,
+        },
+      ],
+      nextId: 9,
+    })
+    const snapshot = session.snapshot()
+    expect(snapshot).toMatchObject({
+      conversationId: '00000000-0000-4000-8000-0000000000bb',
+      title: 'Restored chat',
+      canRegenerate: true,
+    })
+    expect(snapshot.messages[0]?.attachment).toMatchObject({
+      kind: 'page',
+      title: 'Saved Page',
+      chars: 'SAVED-PAGE-TEXT'.length,
+    })
+    // The answer keeps the name of a provider that was removed.
+    expect(snapshot.messages[1]?.model?.providerName).toBe('Removed Provider')
+    // The page text was sent before, but that was not saved: the remote provider asks again.
+    expect(session.send('More?')).toBe('needs-confirmation')
+    expect(provider.requests).toHaveLength(0)
+    consents.add('prov')
+    expect(session.send('More?')).toBe('sent')
+    await settled(session)
+    expect(JSON.stringify(provider.requests[0])).toContain('SAVED-PAGE-TEXT')
+    // New messages take ids after the stored ones.
+    expect(
+      session
+        .snapshot()
+        .messages.slice(2)
+        .map((message) => message.id),
+    ).toEqual([9, 10])
   })
 })

@@ -10,7 +10,10 @@ import { createPageActions, type PageActions } from '../page/page-actions'
 import type { PageConsentStore } from '../page/page-consent'
 import type { ReadableTab } from '../page/page-reader'
 import { isSamePage, type PageSource } from '../page/page-text'
+import { registerConversationHandlers } from '../../ipc/handlers/conversations'
+import type { AiConversationRepository } from '../../storage/ai-conversation-repository'
 import { createChatService, type ChatService } from './chat-service'
+import { createConversationStore } from './conversation-store'
 
 /** What the chat needs of a window's tabs. */
 export interface ChatWindowTabs {
@@ -37,7 +40,17 @@ export interface ChatSetupDeps {
   readonly page: ChatPageDeps
   /** A model's place changed (an LLM Hub config's host, D-130); absent with fake models. */
   readonly onModelPlacesChanged?: (listener: () => void) => () => void
+  /** Saved conversations (P3-1, D-135 to D-139). */
+  readonly conversations: ChatConversationDeps
   readonly log: Logger
+}
+
+export interface ChatConversationDeps {
+  readonly repository: AiConversationRepository
+  /** "Save AI conversations". */
+  readonly saving: () => boolean
+  /** Calls `listener` when that setting changes. Returns an unsubscribe. */
+  readonly onSavingChanged: (listener: () => void) => () => void
 }
 
 export interface ChatPageDeps {
@@ -84,7 +97,23 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
     }
   }
   const { page } = deps
-  const service = createChatService({
+  // Only regular windows hear of the saved conversations (a private one never sees them).
+  const listChanged = () => {
+    for (const [uiId, tabs] of windows) {
+      if (!tabs.isPrivate) emit(uiId, 'chat:conversations-changed', {})
+    }
+  }
+  const store = createConversationStore({
+    repository: deps.conversations.repository,
+    openIds: () => service.openConversationIds(),
+    onChange: listChanged,
+    log,
+  })
+  const service: ChatService = createChatService({
+    history: { store, saving: deps.conversations.saving },
+    emitConversationsChanged: (uiId) => {
+      emit(uiId, 'chat:conversations-changed', {})
+    },
     ...(deps.onModelPlacesChanged !== undefined && {
       onModelPlacesChanged: deps.onModelPlacesChanged,
     }),
@@ -149,6 +178,10 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
     },
     copyText: deps.writeClipboard,
   })
+  registerConversationHandlers(router, { service })
+  const stopSaving = deps.conversations.onSavingChanged(() => {
+    service.savingChanged()
+  })
   // Ask AI on the new-tab page: the question goes to the window's chat, in the sidebar.
   registerNewTabAiHandlers(router, {
     service,
@@ -169,6 +202,7 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
     service,
     pageActions,
     dispose() {
+      stopSaving()
       service.dispose()
     },
   }

@@ -101,15 +101,21 @@ function EmptyState({ snapshot }: { readonly snapshot: ChatSnapshot }) {
         </p>
       )}
       <div className="mt-auto flex flex-col gap-2 pt-6 text-[12px] leading-relaxed text-text-subtle">
-        {snapshot.isPrivate && (
+        {snapshot.isPrivate ? (
           <p data-testid="chat-private-note" className="flex items-start gap-1.5">
             <EyeOff size={13} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 shrink-0" />
             This is a private window: the chat is not saved, like everything else here.
           </p>
+        ) : snapshot.saved ? (
+          <p data-testid="chat-saved-note">
+            Chats are saved on this device, with any page text you send. Find them under Saved
+            chats; delete them there, in Settings → AI or with Clear browsing data.
+          </p>
+        ) : (
+          <p data-testid="chat-memory-note">
+            Saving chats is off: this chat is gone when you close this window or quit.
+          </p>
         )}
-        <p data-testid="chat-memory-note">
-          Chats are kept in memory only: they are gone when you close this window or quit.
-        </p>
       </div>
     </div>
   )
@@ -149,10 +155,28 @@ function MessageList({ snapshot }: { readonly snapshot: ChatSnapshot }) {
         className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4"
         onScroll={onScroll}
       >
-        {snapshot.isPrivate && (
+        {snapshot.isPrivate ? (
           <p className="flex items-center gap-1.5 text-[11px] text-text-subtle">
             <EyeOff size={12} strokeWidth={1.75} aria-hidden="true" />
             Private window: this chat is not saved.
+          </p>
+        ) : (
+          !snapshot.saved && (
+            <p
+              data-testid="chat-not-saved"
+              className="flex items-center gap-1.5 text-[11px] text-text-subtle"
+            >
+              <EyeOff size={12} strokeWidth={1.75} aria-hidden="true" />
+              Saving chats is off: this chat is not kept.
+            </p>
+          )
+        )}
+        {snapshot.title !== null && snapshot.saved && (
+          <p
+            data-testid="chat-title"
+            className="truncate text-[12px] font-medium text-text-muted [unicode-bidi:plaintext]"
+          >
+            {snapshot.title === '' ? 'Untitled chat' : snapshot.title}
           </p>
         )}
         {messages.map((message, index) => (

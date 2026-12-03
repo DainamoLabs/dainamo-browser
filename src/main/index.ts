@@ -27,6 +27,7 @@ import { parsePlatform } from '@shared/platform'
 import { endpointOriginOf } from '@shared/ai-providers'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
+import type { ChatService } from './ai/chat/chat-service'
 import { setupChat } from './ai/chat/setup'
 import { createPageConsentStore } from './ai/page/page-consent'
 import { currentPageOf, readableTab } from './ai/page/tab-page'
@@ -473,6 +474,8 @@ function start(): void {
           return uiId === undefined ? undefined : chooseImageFile(uiId)
         },
       })
+      // The AI sidebar's chats, set up below with the models (saved conversations, P3-1).
+      const chatHolder: { service?: ChatService } = {}
       registerSettingsHandlers(router, {
         settings: storage.settings,
         chooseDirectory: async (contentsId) => {
@@ -483,6 +486,14 @@ function start(): void {
         clearBrowsingData: createBrowsingDataCleaner({
           session: browsingSession,
           history,
+          // The chat is set up further down, before any window can ask for this.
+          clearConversations: (since) => {
+            const chatService = chatHolder.service
+            if (chatService === undefined) {
+              return Promise.reject(new Error('the chat is not set up yet'))
+            }
+            return chatService.remove({ since })
+          },
           log: createLogger('browsing-data'),
         }),
       })
@@ -827,8 +838,19 @@ function start(): void {
         ...(fakeModels === undefined && {
           onModelPlacesChanged: (listener: () => void) => aiFeature.onModelPlacesChanged(listener),
         }),
+        // Saved conversations (P3-1, D-135 to D-139): regular windows only, while the
+        // setting is on.
+        conversations: {
+          repository: storage.aiConversations,
+          saving: () => storage.settings.get('ai.saveConversations'),
+          onSavingChanged: (listener) =>
+            storage.settings.onChange((key) => {
+              if (key === 'ai.saveConversations') listener()
+            }),
+        },
         log: chatLog,
       })
+      chatHolder.service = chat.service
       // Registered after the model connections, so it is disposed before them.
       onShutdown('chat', () => {
         chat.dispose()

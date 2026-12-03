@@ -266,6 +266,10 @@ export interface InternalBridge {
     clearKey(id: string): Promise<void>
     /** "Ask again" before page text goes to this provider (P2-3, D-122). */
     askBeforePageText(id: string): Promise<void>
+    /** How many AI conversations are saved (P3-1). */
+    countConversations(): Promise<{ count: number }>
+    /** Deletes every saved AI conversation with its page text (P3-1). */
+    deleteAllConversations(): Promise<{ deleted: number }>
     /** "Test connection": the provider's models, or a user-safe error. */
     listModels(id: string): Promise<ListModelsResult>
     setDefaultModel(

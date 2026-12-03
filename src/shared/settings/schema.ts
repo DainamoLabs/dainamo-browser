@@ -87,6 +87,12 @@ export const SETTINGS = {
   'adblock.updateLists': define(z.boolean(), false),
   /** Offer to save passwords typed into sites (D17). Off: nothing is captured or offered. */
   'passwords.offerToSave': define(z.boolean(), true),
+  /**
+   * Save regular windows' AI sidebar chats to the profile (P3-1, D-139). Off: nothing new is
+   * written or listed, and chats are gone when their window closes; what is stored stays
+   * until deleted. Private windows never save, whatever this says.
+   */
+  'ai.saveConversations': define(z.boolean(), true),
 } as const
 
 export type SettingKey = keyof typeof SETTINGS

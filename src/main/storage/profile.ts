@@ -22,6 +22,10 @@ import {
   createAiPageConsentRepository,
   type AiPageConsentRepository,
 } from './ai-page-consent-repository'
+import {
+  createAiConversationRepository,
+  type AiConversationRepository,
+} from './ai-conversation-repository'
 import { MIGRATIONS } from './migrations'
 import { createMutedSiteRepository } from './muted-site-repository'
 import { createSessionRepository, type SessionRepository } from './session-repository'
@@ -49,6 +53,8 @@ export interface ProfileStorage {
   readonly aiProviders: AiProviderRepository
   /** Providers allowed to receive page text without asking (P2-3, D-122). */
   readonly aiPageConsents: AiPageConsentRepository
+  /** Saved AI sidebar conversations of regular windows (P3-1, D-135). */
+  readonly aiConversations: AiConversationRepository
   /** Final paths of downloads a crash or forced quit cut off (their partial files remain). */
   readonly interruptedDownloads: readonly string[]
   close(): void
@@ -128,6 +134,7 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
         logins: createLoginRepository(db),
         aiProviders: createAiProviderRepository(db),
         aiPageConsents: createAiPageConsentRepository(db),
+        aiConversations: createAiConversationRepository(db),
         interruptedDownloads: recovered.interrupted,
         close: () => {
           if (db.isOpen) db.close()

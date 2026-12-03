@@ -253,6 +253,22 @@ const bridge: ChromeBridge = Object.freeze({
       }),
     onNotice: (listener: Parameters<ChromeBridge['chat']['onNotice']>[0]) =>
       subscribe('chat:notice', listener),
+    // Saved conversations (P3-1).
+    listConversations: (query?: string, after?: { updatedAt: number; id: string }) =>
+      invoke('chat:list-conversations', {
+        ...(query !== undefined && { query }),
+        ...(after !== undefined && { after: { updatedAt: after.updatedAt, id: after.id } }),
+      }),
+    openConversation: (conversationId: string) =>
+      invoke('chat:open-conversation', { conversationId }),
+    renameConversation: (conversationId: string, title: string) =>
+      invoke('chat:rename-conversation', { conversationId, title }),
+    deleteConversation: (conversationId: string) =>
+      invoke('chat:delete-conversation', { conversationId }),
+    onConversationsChanged: (listener: () => void) =>
+      subscribe('chat:conversations-changed', () => {
+        listener()
+      }),
   }),
   layout: Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>

@@ -13,7 +13,7 @@ interface ClearBrowsingDataDialogProps {
   readonly onConfirm: (request: ClearBrowsingDataRequest) => Promise<void>
 }
 
-type Kind = 'history' | 'siteData' | 'cache'
+type Kind = 'history' | 'aiConversations' | 'siteData' | 'cache'
 
 const KINDS: readonly {
   readonly kind: Kind
@@ -24,6 +24,12 @@ const KINDS: readonly {
     kind: 'history',
     label: 'Browsing history',
     description: 'Pages you visited and their icons, for the time range above.',
+  },
+  {
+    kind: 'aiConversations',
+    label: 'AI conversations',
+    description:
+      'Saved AI sidebar chats with activity in the time range above, with the page text they include.',
   },
   {
     kind: 'siteData',
@@ -50,6 +56,8 @@ export function ClearBrowsingDataDialog({
   const [range, setRange] = useState<HistoryClearRange>('last-hour')
   const [kinds, setKinds] = useState<Readonly<Record<Kind, boolean>>>({
     history: true,
+    // Off by default, like Chrome's "Passwords": chats are things the user chose to keep.
+    aiConversations: false,
     siteData: true,
     cache: true,
   })
@@ -70,7 +78,7 @@ export function ClearBrowsingDataDialog({
     }
   }, [open])
 
-  const nothingChosen = !kinds.history && !kinds.siteData && !kinds.cache
+  const nothingChosen = !kinds.history && !kinds.aiConversations && !kinds.siteData && !kinds.cache
 
   return (
     <dialog
@@ -90,14 +98,14 @@ export function ClearBrowsingDataDialog({
         Removes data from this device. Bookmarks, shortcuts and settings are kept.
       </p>
       <label htmlFor={selectId} className="mt-4 block text-[12px] text-text-muted">
-        Time range for history
+        Time range for history and AI conversations
       </label>
       <select
         id={selectId}
         data-testid="clear-data-range"
         value={range}
-        // The range only applies to history.
-        disabled={busy || !kinds.history}
+        // The range only applies to history and AI conversations.
+        disabled={busy || (!kinds.history && !kinds.aiConversations)}
         className="mt-1.5 h-8 w-full rounded-md border border-border bg-surface-3 px-2 text-[13px] text-text outline-none focus:border-accent/50 disabled:opacity-50"
         onChange={(event) => {
           const value = HISTORY_CLEAR_RANGES.find((candidate) => candidate === event.target.value)

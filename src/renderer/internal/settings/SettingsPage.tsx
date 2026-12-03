@@ -133,7 +133,7 @@ function SectionContent({
     case 'privacy':
       return <PrivacySection state={state} />
     case 'ai':
-      return <AiSection />
+      return <AiSection state={state} />
     case 'about':
       return <AboutSection />
     case 'import':

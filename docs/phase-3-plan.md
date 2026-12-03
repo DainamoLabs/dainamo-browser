@@ -81,7 +81,43 @@ for regular windows.
 - **Seam for P3-2 and P3-3:** the stored message format allows several attachments per
   message (tabs, a tab list, research sources), even if P3-1 only writes one page.
 
-**Status: planned.**
+**Status: done (2026-12-03).** Decisions D-135 to D-139; migration 015. Verified results
+(macOS arm64 locally, plus CI on macOS, Windows and Linux):
+
+- `npm run check`: 236 unit test files, 3,020 tests pass. New: the repository (create,
+  update, rows not kept deleted under `secure_delete`, load bounds, paging, search with
+  literal wildcards, rename keeps order, delete and delete-all leave no rows, time range,
+  cap), migration 015 over a seeded 014 profile, the stored format (round trip, streaming
+  marker → "not finished", every refusal kind), the session (titles, rename, marker, final
+  state on New chat/open/dispose, restore with a remote provider asking again), the service
+  end to end on SQLite (batching: a 2,000-delta answer is at most 3 writes; private windows
+  cause no repository call, also when the setting changes or `isPrivate` answers differently
+  later; saving off, and chats held while off never saved after it is on again; no marker
+  left when saving stops mid-answer; move and busy; delete, unknown ids, clear by range;
+  invalid and oversized rows skipped and dropped; page titles cleaned again) and the IPC
+  handlers (valid, invalid payloads, wrong surface, private window, unknown ids, another
+  window's id moves it).
+- e2e `chat-history.spec.ts` (4 tests, fake models and fixture servers): chat, quit,
+  relaunch the same profile, list, search, rename, reopen, continue, delete; page text kept
+  with its question and, after a relaunch, a remote fixture provider asks again before the
+  follow-up; a private window stores and lists nothing (bridge refused, nothing in the
+  database); Clear browsing data's "AI conversations", Settings' "Delete all", and the
+  setting turned off. `newtab-ai.spec.ts` checks a private window's Ask AI stores nothing;
+  `chat.spec.ts`, `security.spec.ts` (bridge keys) and `storage.spec.ts` (migration 015)
+  updated.
+- Mutation checks (each restored and compared): giving private windows the store fails the
+  private-window test; not holding chats changed while saving is off fails the held-chat
+  test; asking `isPrivate` at call time fails the fixed-kind test; tombstoning ids without
+  checking they are stored fails three unknown-id tests; dropping the store's tombstone check
+  fails three deletion tests; saving without `secure_delete` fails the scrubbing test.
+  Dropping the explicit message delete is caught by nothing because the foreign key's
+  `ON DELETE CASCADE` removes them too (foreign keys are on in every profile).
+
+Limitations: search folds ASCII case only, does not search page text, and runs on the main
+thread (queries at most 64 characters, D-138); no pinning (past 500 the least recently changed
+go). Local full e2e runs had focus-dependent failures in unrelated specs while a dev app and
+other e2e runs held the focus; they passed when run alone and on CI. Windows and Linux are
+tested by CI only, never by hand.
 
 ### P3-2 — Choosing which tabs the AI sees
 

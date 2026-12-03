@@ -221,8 +221,11 @@ or smaller.
   Ask AI from the new tab, and LLM Hub. Deliberately missing or not done:
   - **Never used with a real model or a real LLM Hub**: every test uses fixture servers
     speaking each provider's wire format, and no page action was tried on real sites.
-  - **Conversations are lost** when a window closes (persistence is Phase 3). One chat per
-    window; no context from other tabs (Phase 3).
+  - **Saved conversations (P3-1, D-135 to D-139)** replaced "lost when a window closes" for
+    regular windows. Left out: search folds ASCII case only and does not search page text;
+    no pinning (the oldest of more than 500 are dropped); no export; search runs on the main
+    thread (queries are capped at 64 characters); conversations are not synced (local only,
+    by design). One chat per window; no context from other tabs (P3-2).
   - **Page reading**: top frame only; no PDFs, frames or canvas text; simple heuristics (no
     Readability-style scoring); same-colour and some other visually hidden text is still
     read (D-120). A long page can exceed a small local model's context.

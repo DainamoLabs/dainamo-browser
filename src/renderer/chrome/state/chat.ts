@@ -1,6 +1,12 @@
 import { create } from 'zustand'
 import { CHAT_LIMITS, type ChatSendOutcome } from '@shared/chat'
-import type { ChatModel, ChatSnapshot, PageActionResult } from '@shared/ipc/contract'
+import type {
+  ChatModel,
+  ChatSnapshot,
+  ConversationCursor,
+  ConversationSummary,
+  PageActionResult,
+} from '@shared/ipc/contract'
 import { bridge } from '../bridge'
 import { pageActionNotice, sendNotice } from '../components/chat/chat-copy'
 import { applyDelta } from './chat-deltas'
@@ -33,6 +39,33 @@ interface ChatStore {
   readonly heldDraft: string | null
   /** A page is being read for "Ask about this page" or "Summarize". */
   readonly readingPage: boolean
+  /** What the sidebar shows: the chat, or the list of saved chats (P3-1). */
+  readonly view: 'chat' | 'history'
+  readonly history: HistoryState
+}
+
+/** The list of saved chats (P3-1, D-138): pages main read, newest first. */
+export interface HistoryState {
+  readonly status: 'idle' | 'loading' | 'ready' | 'failed'
+  /** The search text (the list shows only matching chats). */
+  readonly query: string
+  /** "Save AI conversations" is on (otherwise nothing is listed). */
+  readonly saving: boolean
+  readonly items: readonly ConversationSummary[]
+  readonly next: ConversationCursor | null
+  readonly loadingMore: boolean
+  /** Why the last list action failed, shown above the list. */
+  readonly error: string | null
+}
+
+const EMPTY_HISTORY: HistoryState = {
+  status: 'idle',
+  query: '',
+  saving: true,
+  items: [],
+  next: null,
+  loadingMore: false,
+  error: null,
 }
 
 /** Mirror of main's chat for this window (D-115): main owns it, the sidebar renders it. */
@@ -46,6 +79,8 @@ export const useChat = create<ChatStore>(() => ({
   notice: null,
   heldDraft: null,
   readingPage: false,
+  view: 'chat',
+  history: EMPTY_HISTORY,
 }))
 
 /**
@@ -132,6 +167,10 @@ export function syncChat(): () => void {
     }),
     // LLM Hub (P2-5): a start, stop or restart, or the wait after a start, changed a state.
     bridge.ai.onHubChanged(applyHubChange),
+    // Saved conversations (P3-1): a list on screen reads again.
+    bridge.chat.onConversationsChanged(() => {
+      if (useChat.getState().view === 'history') void loadHistory()
+    }),
   ]
   void refresh()
   return () => {
@@ -139,8 +178,9 @@ export function syncChat(): () => void {
   }
 }
 
+/** Shows the chat (not the saved chats' list) and gives its input the focus. */
 export function requestInputFocus(): void {
-  useChat.setState((state) => ({ focusRequest: state.focusRequest + 1 }))
+  useChat.setState((state) => ({ focusRequest: state.focusRequest + 1, view: 'chat' }))
 }
 
 const conversationId = () => useChat.getState().snapshot?.conversationId
@@ -258,12 +298,140 @@ export function newChat(): void {
   bridge.chat
     .newChat()
     .then((snapshot) => {
-      useChat.setState({ snapshot })
+      useChat.setState({ snapshot, view: 'chat' })
       requestInputFocus()
     })
     .catch((error: unknown) => {
       log('could not start a new chat', error)
     })
+}
+
+const setHistory = (changes: Partial<HistoryState>) => {
+  useChat.setState((state) => ({ history: { ...state.history, ...changes } }))
+}
+
+/** Each read of the list gets a number: only the latest one's answer is shown. */
+let historyRequest = 0
+
+/** Reads the first page of the saved chats (matching the search text). */
+export async function loadHistory(): Promise<void> {
+  const request = (historyRequest += 1)
+  const { query, status } = useChat.getState().history
+  // Keep what is shown while it is read again; say "Loading" only the first time.
+  if (status !== 'ready') setHistory({ status: 'loading' })
+  try {
+    const page = await bridge.chat.listConversations(query.trim() === '' ? undefined : query)
+    if (request !== historyRequest) return
+    setHistory({
+      status: 'ready',
+      saving: page.saving,
+      items: page.conversations,
+      next: page.next,
+      loadingMore: false,
+      error: null,
+    })
+  } catch (error) {
+    if (request !== historyRequest) return
+    log('could not list the saved chats', error)
+    setHistory({ status: 'failed', loadingMore: false })
+  }
+}
+
+/** Reads the next page of the list. */
+export async function loadMoreHistory(): Promise<void> {
+  const { history } = useChat.getState()
+  if (history.next === null || history.loadingMore) return
+  const request = historyRequest
+  setHistory({ loadingMore: true })
+  try {
+    const page = await bridge.chat.listConversations(
+      history.query.trim() === '' ? undefined : history.query,
+      history.next,
+    )
+    if (request !== historyRequest) return
+    const seen = new Set(history.items.map((item) => item.id))
+    setHistory({
+      items: [...history.items, ...page.conversations.filter((item) => !seen.has(item.id))],
+      next: page.next,
+      loadingMore: false,
+    })
+  } catch (error) {
+    log('could not list more saved chats', error)
+    setHistory({ loadingMore: false, error: 'More chats could not be loaded.' })
+  }
+}
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+
+/** The search text changed: the list is read again shortly (not on every key). */
+export function setHistoryQuery(query: string): void {
+  setHistory({ query })
+  if (searchTimer !== null) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    void loadHistory()
+  }, 150)
+}
+
+/** Shows the list of saved chats, or the chat again. */
+export function showHistory(show: boolean): void {
+  useChat.setState({ view: show ? 'history' : 'chat' })
+  if (show) {
+    setHistory({ error: null })
+    void loadHistory()
+  } else {
+    requestInputFocus()
+  }
+}
+
+/** Opens a saved chat here; one open in another window moves here (D-138). */
+export async function openConversation(id: string): Promise<void> {
+  try {
+    const { outcome, snapshot } = await bridge.chat.openConversation(id)
+    if (outcome === 'busy') {
+      setHistory({
+        error: 'That chat is answering in another window. Try again when the answer ends.',
+      })
+      return
+    }
+    useChat.setState({ snapshot, view: 'chat', notice: null })
+    requestInputFocus()
+  } catch (error) {
+    log('could not open a saved chat', error)
+    setHistory({ error: 'That chat could not be opened. It may have been deleted.' })
+    void loadHistory()
+  }
+}
+
+export async function renameConversation(id: string, title: string): Promise<boolean> {
+  try {
+    await bridge.chat.renameConversation(id, title)
+    setHistory({
+      items: useChat
+        .getState()
+        .history.items.map((item) => (item.id === id ? { ...item, title: title.trim() } : item)),
+    })
+    void loadHistory()
+    return true
+  } catch (error) {
+    log('could not rename a saved chat', error)
+    setHistory({ error: 'The chat could not be renamed.' })
+    return false
+  }
+}
+
+export async function deleteConversation(id: string): Promise<boolean> {
+  try {
+    await bridge.chat.deleteConversation(id)
+    setHistory({ items: useChat.getState().history.items.filter((item) => item.id !== id) })
+    void loadHistory()
+    return true
+  } catch (error) {
+    log('could not delete a saved chat', error)
+    setHistory({ error: 'The chat could not be deleted.' })
+    void loadHistory()
+    return false
+  }
 }
 
 /** Lists the models (opening the picker is the user's request to ask the providers). */

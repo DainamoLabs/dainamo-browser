@@ -25,7 +25,7 @@ export function PrivacySection({ state }: { readonly state: SettingsState }) {
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="text-[13px] text-text">Clear browsing data</span>
             <span className="text-[12px] text-text-subtle">
-              History, cookies and other site data, and cached files
+              History, AI conversations, cookies and other site data, and cached files
             </span>
           </div>
           <Button

@@ -3,6 +3,8 @@ import {
   CHAT_LIMITS,
   CHAT_TIMEOUTS,
   cleanChatLabel,
+  cleanConversationTitle,
+  conversationTitleFrom,
   MAX_ERROR_DETAIL_LENGTH,
   type ChatFailure,
   type ChatMessageStatus,
@@ -21,6 +23,12 @@ import type { ModelRegistry, ModelSelection } from '../model-registry-types'
 import { needsPageConfirmation } from '../page/page-consent'
 import type { PageAttachmentInput, PageSource } from '../page/page-text'
 import { buildChatRequest, type ChatTurn, type UntrustedTextPart } from './chat-request'
+import type {
+  ConversationRecord,
+  MessageRecord,
+  PageRecord,
+  RestoredConversation,
+} from './conversation-record'
 
 export interface ChatLimits {
   readonly maxInputLength: number
@@ -96,6 +104,17 @@ export interface ChatSessionDeps {
   readonly timeouts?: Partial<ChatTimeouts>
   /** Page awareness (P2-3); see `PageAccess`. */
   readonly page?: PageAccess
+  /**
+   * Whether the conversation is being saved (P3-1, D-135), for the snapshot; false when
+   * absent (private windows, or saving turned off).
+   */
+  readonly saved?: () => boolean
+  /**
+   * The conversation is about to be replaced (New chat, opening a saved one) or the session
+   * ends: its final state, with a streaming answer already stopped (P3-1).
+   */
+  readonly onReplace?: (previous: ConversationRecord) => void
+  readonly now?: () => number
 }
 
 export interface SendOptions {
@@ -132,6 +151,19 @@ export interface ChatSession {
   pagesChanged(): void
   /** A new, empty conversation (with a new id); any answer stops. */
   reset(): void
+  /**
+   * Replaces the conversation with a saved one (P3-1): any answer stops; the attachment and a
+   * pending confirmation are dropped. Nothing records where its page content was sent, so a
+   * remote provider asks again before it is re-sent (D-122, D-138).
+   */
+  restore(conversation: RestoredConversation): void
+  /** Renames the conversation (cleaned; the caller checked it is not empty). */
+  rename(title: string): void
+  /**
+   * The conversation as it is saved: a streaming answer is a marker without its text, or,
+   * `settled`, what arrived of it as `stopped` (saving is turned off while it streams).
+   */
+  record(settled?: boolean): ConversationRecord
   /** The model for the next messages (the caller checked it is listed). */
   selectModel(selection: ModelSelection): void
   /** Providers or the default changed: drop a selection whose provider is gone. */
@@ -147,9 +179,14 @@ interface Entry {
   readonly model: ChatModel | null
   truncated: boolean
   error: { readonly code: ChatFailure; readonly detail: string } | null
+  /** What the message carried, with its text (saved with it, P3-1). */
+  readonly pages: readonly PageRecord[]
+  /** `pages` as the model receives them. */
   readonly context: readonly UntrustedTextPart[]
   /** What the message carried from a page, as the conversation shows it. */
   readonly attachment: ChatMessageAttachment | null
+  /** When it was added (ms since epoch). */
+  readonly at: number
   /**
    * The remote destinations (`Destination.key`) its page content has been sent to (asked for,
    * or allowed without asking). Local sends are not recorded: they never vouch for a remote.
@@ -180,7 +217,9 @@ interface Confirmation {
  * page's title and address with its text (all of it from the page, so all of it untrusted;
  * D-113 frames it).
  */
-export function attachmentContext(attachment: PageAttachmentInput): UntrustedTextPart {
+export function attachmentContext(
+  attachment: Pick<PageRecord, 'kind' | 'title' | 'url' | 'text'>,
+): UntrustedTextPart {
   const url = attachmentUrl(attachment.url)
   const heading =
     attachment.kind === 'page'
@@ -193,7 +232,7 @@ export function attachmentContext(attachment: PageAttachmentInput): UntrustedTex
   }
 }
 
-function attachmentInfo(attachment: PageAttachmentInput): ChatMessageAttachment {
+function attachmentInfo(attachment: PageRecord): ChatMessageAttachment {
   return {
     kind: attachment.kind,
     title: attachment.title,
@@ -201,6 +240,37 @@ function attachmentInfo(attachment: PageAttachmentInput): ChatMessageAttachment 
     chars: attachment.text.length,
     truncated: attachment.truncated,
     quote: attachment.kind === 'selection' ? attachment.text : null,
+  }
+}
+
+/** What an attachment is saved as: no tab, webContents or document, only what was sent. */
+function pageRecordOf(attachment: PageAttachmentInput): PageRecord {
+  return {
+    kind: attachment.kind,
+    title: attachment.title,
+    url: attachmentUrl(attachment.url),
+    text: attachment.text,
+    truncated: attachment.truncated,
+  }
+}
+
+/** A saved message as the session keeps it (`sentTo` empty: consents are not saved, D-138). */
+function entryOf(message: MessageRecord): Entry {
+  const first = message.attachments[0]
+  return {
+    id: message.id,
+    role: message.role,
+    text: message.text,
+    status: message.status,
+    model: message.model,
+    truncated: message.truncated,
+    error: message.error,
+    pages: message.attachments,
+    context: message.attachments.map(attachmentContext),
+    // The conversation shows a message's first attachment (P3-1 writes one at most).
+    attachment: first === undefined ? null : attachmentInfo(first),
+    at: message.at,
+    sentTo: new Set(),
   }
 }
 
@@ -268,8 +338,9 @@ function cutText(text: string, max: number): string {
 }
 
 /**
- * One window's conversation (D-115): its messages, the streaming answer and its bounds, kept
- * in memory only. Electron-free; the chat service wires it to IPC.
+ * One window's conversation (D-115): its messages, the streaming answer and its bounds.
+ * Electron-free; the chat service wires it to IPC and, for regular windows, to the
+ * conversation store (P3-1), which saves `record()` as it changes.
  *
  * At most one answer streams at a time. `send` adds the user's message and an empty answer,
  * then streams the provider's deltas into it. Every way an answer ends (done, a provider
@@ -285,6 +356,9 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
   let conversationId = deps.newConversationId()
   let entries: Entry[] = []
   let nextId = 1
+  /** The first question, shortened, or the user's name for it (D-137); null before. */
+  let title: string | null = null
+  const now = deps.now ?? (() => Date.now())
   let selected: ModelSelection | null = null
   let run: Run | null = null
   let disposed = false
@@ -443,8 +517,10 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       model: chosen.model,
       truncated: false,
       error: null,
+      pages: [],
       context: [],
       attachment: null,
+      at: now(),
       sentTo: new Set(),
     }
     entries.push(entry)
@@ -544,6 +620,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     if (release === null) return 'busy'
     confirmation = null
     if (action.kind === 'send') {
+      const pages = attached === null ? [] : [pageRecordOf(attached)]
       entries.push({
         id: nextId++,
         role: 'user',
@@ -552,10 +629,14 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
         model: null,
         truncated: false,
         error: null,
-        context: attached === null ? [] : [attachmentContext(attached)],
-        attachment: attached === null ? null : attachmentInfo(attached),
+        pages,
+        context: pages.map(attachmentContext),
+        attachment: pages[0] === undefined ? null : attachmentInfo(pages[0]),
+        at: now(),
         sentTo: new Set(),
       })
+      // The first question names the conversation (D-137); never a model call.
+      title ??= conversationTitleFrom(action.text)
       // Attaching is per message.
       if (attached !== null) attachment = null
     } else {
@@ -588,6 +669,29 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     disposed = wasDisposed
   }
 
+  const record = (settled = false): ConversationRecord => ({
+    id: conversationId,
+    title,
+    messages: entries.map((entry) => ({
+      id: entry.id,
+      role: entry.role,
+      // A streaming answer is saved as a marker only; its text is saved when it ends (D-136).
+      text: entry.status === 'streaming' && !settled ? '' : entry.text,
+      status: entry.status === 'streaming' && settled ? 'stopped' : entry.status,
+      model: entry.model,
+      truncated: entry.truncated,
+      error: entry.error,
+      attachments: entry.pages,
+      at: entry.at,
+    })),
+  })
+
+  /** Ends the conversation: stops its answer and hands over its final state. */
+  const leave = () => {
+    stopQuietly()
+    deps.onReplace?.(record())
+  }
+
   return {
     get conversationId() {
       return conversationId
@@ -601,6 +705,8 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       return {
         conversationId,
         isPrivate: deps.isPrivate,
+        saved: !deps.isPrivate && deps.saved?.() === true,
+        title,
         messages: entries.map((entry) => ({
           id: entry.id,
           role: entry.role,
@@ -721,13 +827,32 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     },
 
     reset() {
-      stopQuietly()
+      leave()
       conversationId = deps.newConversationId()
       entries = []
+      title = null
       attachment = null
       confirmation = null
       changed()
     },
+
+    restore(conversation) {
+      leave()
+      conversationId = conversation.id
+      entries = conversation.messages.map(entryOf)
+      nextId = Math.max(conversation.nextId, ...entries.map((entry) => entry.id + 1), 1)
+      title = conversation.title
+      attachment = null
+      confirmation = null
+      changed()
+    },
+
+    rename(name) {
+      title = cleanConversationTitle(name)
+      changed()
+    },
+
+    record,
 
     selectModel(selection) {
       selected = { providerId: selection.providerId, modelId: selection.modelId }
@@ -750,7 +875,8 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     },
 
     dispose() {
-      stopQuietly()
+      if (disposed) return
+      leave()
       disposed = true
     },
   }

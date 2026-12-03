@@ -1504,6 +1504,51 @@ browser UI (ChatPanel)          main (src/main/ai/chat)                 provider
   context parts (D-113) and enforce the provider-side bounds (D-112); the chat's own
   bounds (D-116) apply on top.
 
+### Saved conversations (P3-1)
+
+Regular windows' chats are kept in the profile (D-135 to D-139); private windows' stay in
+memory (D-115).
+
+```
+ChatSession (regular window)      ChatService                  ConversationStore      SQLite (015)
+  onChange (any state change) →   schedule(window)          →  ≤ 1 write/s per chat →  ai_conversations
+  New chat / open / close /   →   onReplace(record) ────────→  write now (stopped)  →  ai_messages
+    quit: stop the answer
+browser UI ConversationList
+  chat:list-conversations     →   conversations(uiId, q, after) → flush, list (50, keyset)
+  chat:open-conversation      →   open: move from another window (busy if it answers there),
+                                  load (skip bad rows) → session.restore
+  chat:rename / chat:delete   →   rename (cleaned) / remove → reset windows showing it
+Settings → AI, Clear browsing data → ai:count / ai:delete-all / clearConversations(since)
+```
+
+- `conversation-record.ts` is the session's plain record of a conversation (messages with
+  their page records and model); `ChatSession.record()` writes a streaming answer as a marker
+  without text, `restore()` loads one back (no D-122 "already sent" records, so remote
+  providers ask again), and `title`/`rename()` hold its title (first question, D-137).
+- `conversation-format.ts` encodes a message as role, text and versioned JSON `data`
+  (attachments are a list, the seam for P3-2/P3-3) and decodes it with a strict zod schema,
+  naming the problem of a row it refuses (D-136).
+- `conversation-store.ts` batches writes (1 s), diffs against fingerprints of what it last
+  wrote, keeps tombstones of deleted ids, caps the count at 500 (never evicting one open in a
+  window), and loads within CHAT_LIMITS. It never sees a private window: `ChatService` gives
+  their sessions no history (`isPrivate ? undefined : deps.history`).
+- `storage/ai-conversation-repository.ts` runs the SQL: upsert/delete per write in one
+  transaction, a bounded `LIKE` search over titles and message text (D-138), and deletes under
+  `scrubbing()` (D-139). `ipc/handlers/conversations.ts` maps the service's refusals
+  (`not-a-window`, `private`, `not-saving`) to `forbidden` and unknown ids to
+  `invalid-request`.
+- The setting `ai.saveConversations` gates it: off, sessions report `saved: false`, nothing is
+  scheduled, and the list answers `{saving: false}`. Turning it off writes each chat as it is
+  (`record(true)`: a streaming answer as stopped). A chat that gains a message while it is off
+  is held (`SavingState` in `chat-service.ts`) and never saved until New chat or opening
+  another one; each `WindowChat` records whether its window is private when it is created. `chat:conversations-changed` tells
+  regular windows to re-read an open list.
+- Renderer: `AiSidebar.tsx` toggles between the chat and `chat/ConversationList.tsx` (search,
+  paging, rename, delete with a confirmation; arrow keys move between items); Settings →
+  AI has `settings/ai/ConversationsCard.tsx`; the Clear browsing data dialog has the "AI
+  conversations" kind.
+
 ### Page awareness (P2-3)
 
 The sidebar can attach the active tab's page to a message, summarize it, and act on a

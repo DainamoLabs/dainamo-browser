@@ -6,7 +6,7 @@ import type { InternalBridge } from '../../src/shared/bridge/internal-bridge'
 import { FixtureServer, type FixtureReply } from './support/fixture-server'
 import { browserUi, createProfileDir, launchApp, type LaunchedApp } from './support/launch'
 import { clickMenuItem, tabPage } from './support/pages'
-import { browserUis, newBrowserUi, visitIn } from './support/windows'
+import { browserUis, newBrowserUi, readProfile, visitIn } from './support/windows'
 
 // P2-4: Ask AI on the new-tab page sends the question to the window's chat (D-125), with the
 // fake models of D-119 or a fixture server speaking OpenAI's wire format (D-114). No real
@@ -218,6 +218,15 @@ test('a private window asks its own chat, which says it is not saved', async () 
   // Closing it there closes it.
   await privateUi.getByTestId('ai-sidebar-close').click()
   await expect(privateUi.getByTestId('ai-sidebar')).toHaveCount(0)
+  // P3-1: nothing of it reaches the profile's saved conversations.
+  await launched?.close()
+  launched = undefined
+  expect(
+    readProfile(profile, (db) => [
+      db.prepare('SELECT COUNT(*) AS n FROM ai_conversations').get(),
+      db.prepare('SELECT COUNT(*) AS n FROM ai_messages').get(),
+    ]),
+  ).toEqual([{ n: 0 }, { n: 0 }])
 })
 
 test('the page sends nothing until it shows where the question goes (D-129)', async () => {

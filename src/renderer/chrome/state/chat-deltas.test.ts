@@ -6,6 +6,8 @@ const ID = '00000000-0000-4000-8000-000000000001'
 const snapshot = (text: string): ChatSnapshot => ({
   conversationId: ID,
   isPrivate: false,
+  saved: false,
+  title: null,
   messages: [
     {
       id: 1,

@@ -154,6 +154,9 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
           history: request.history,
           siteData: request.siteData,
           cache: request.cache,
+          ...(request.aiConversations !== undefined && {
+            aiConversations: request.aiConversations,
+          }),
         }),
       onChanged: (listener: (settings: Settings) => void) =>
         subscribe('settings:changed', listener),
@@ -252,6 +255,8 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
       setKey: (id: string, key: string) => invoke('ai:set-key', { id, key }),
       clearKey: (id: string) => invoke('ai:clear-key', { id }),
       askBeforePageText: (id: string) => invoke('ai:ask-before-page-text', { id }),
+      countConversations: () => invoke('ai:count-conversations'),
+      deleteAllConversations: () => invoke('ai:delete-all-conversations'),
       listModels: (id: string) => invoke('ai:list-models', { id }),
       setDefaultModel: (
         selection: { readonly providerId: string; readonly modelId: string } | null,

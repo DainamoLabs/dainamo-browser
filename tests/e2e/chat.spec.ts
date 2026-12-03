@@ -61,7 +61,7 @@ const lastAnswer = (ui: Page) => answers(ui).last()
 test('a message streams an answer; Shift+Enter, copy, regenerate and new chat work', async () => {
   const { ui } = await launch('local')
   await openChat(ui)
-  await expect(ui.getByTestId('chat-memory-note')).toBeVisible()
+  await expect(ui.getByTestId('chat-saved-note')).toBeVisible()
   await expect(ui.getByTestId('chat-destination')).toHaveText('Local · Fake Local')
   await expect(ui.getByTestId('ai-sidebar-wip')).toHaveCount(0)
 

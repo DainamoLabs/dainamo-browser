@@ -24,7 +24,10 @@ built around these principles:
 > system keychain and nothing contacted until you ask. The sidebar is a streaming chat with
 > those models: a model picker that shows whether a message stays on your machine or is
 > sent to a provider, safe rendering of model output (no HTML, no images, links open only
-> on a click) and conversations kept in memory only. The new-tab page's Ask AI sends a
+> on a click). Chats of regular windows are saved on this device (Phase 3, P3-1): a list
+> with search, rename and delete in the sidebar, titled by the first question without asking
+> a model, deletable from Settings → AI or Clear browsing data, with a setting to turn
+> saving off; private windows keep nothing. The new-tab page's Ask AI sends a
 > question to that chat, naming the model and where it goes before you press Enter. The
 > chat can read the page you are on when you ask: "Ask about this page" attaches its text
 > (you see exactly what will be sent), "Summarize page" sends it with a summary request,

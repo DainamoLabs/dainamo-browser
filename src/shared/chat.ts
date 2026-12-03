@@ -1,6 +1,7 @@
 /**
  * The AI sidebar's chat (P2-2, D-115 to D-119): limits and vocabulary shared by main, the IPC
- * contract and the browser UI. Conversations live in main, in memory only.
+ * contract and the browser UI. Conversations live in main; regular windows' are saved to the
+ * profile (P3-1, D-135), private windows' stay in memory only.
  */
 
 /** Bounds of one window's conversation (D-116). */
@@ -70,6 +71,11 @@ export const CHAT_FAILURES = [
   'interrupted',
   /** The answer's provider was removed in Settings while it streamed. */
   'provider-removed',
+  /**
+   * A saved answer that was still streaming when Dainamo stopped without closing the window
+   * (a crash): only a marker was saved, not its text (P3-1, D-136).
+   */
+  'not-finished',
   'unknown',
 ] as const
 export type ChatFailure = (typeof CHAT_FAILURES)[number]
@@ -143,4 +149,42 @@ export function destinationOf(model: {
   return model.location === 'local'
     ? `Local · ${model.providerName}`
     : `Sent to ${model.providerName}`
+}
+
+/** Saved conversations (P3-1, D-135 to D-139). */
+export const CONVERSATION_LIMITS = {
+  /** Conversations kept; past it the least recently used ones are deleted (D-136). */
+  maxSaved: 500,
+  /** A title as stored and shown, in code points. */
+  maxTitleLength: 100,
+  /** A title taken from the first question is cut shorter. */
+  autoTitleLength: 60,
+  /** Longest search text. */
+  maxSearchLength: 64,
+  /** Conversations per page of the list. */
+  pageSize: 50,
+  /** Attachments one stored message may carry (P3-2 attaches several tabs). */
+  maxAttachmentsPerMessage: 16,
+} as const
+
+/**
+ * A conversation's title from its first question (no model call writes titles, D-137):
+ * unsafe characters dropped, whitespace collapsed, cut at a word boundary to at most
+ * `CONVERSATION_LIMITS.autoTitleLength` code points with an ellipsis. Empty if nothing is left.
+ */
+export function conversationTitleFrom(question: string): string {
+  const cleaned = cleanChatLabel(question, Number.MAX_SAFE_INTEGER)
+  const points = Array.from(cleaned)
+  const max = CONVERSATION_LIMITS.autoTitleLength
+  if (points.length <= max) return cleaned
+  const cut = points.slice(0, max - 1).join('')
+  const space = cut.lastIndexOf(' ')
+  // At the last word boundary, unless that drops most of the text.
+  const kept = space >= max / 2 ? cut.slice(0, space) : cut
+  return `${kept.trimEnd()}…`
+}
+
+/** A title the user typed (rename) or read back from storage, as stored and shown. */
+export function cleanConversationTitle(title: string): string {
+  return cleanChatLabel(title, CONVERSATION_LIMITS.maxTitleLength)
 }
