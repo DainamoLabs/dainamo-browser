@@ -3,6 +3,7 @@ import { SEARCH_ENGINES } from '@shared/search-engines'
 import { MAX_SELECTION_INPUT_LENGTH } from './menu-text'
 import {
   actsOnDocument,
+  AI_SELECTION_INPUT_LENGTH,
   buildContextMenu,
   buildTabContextMenu,
   buildTabGroupContextMenu,
@@ -532,5 +533,74 @@ describe('buildTabGroupContextMenu', () => {
           entry.type === 'item' && entry.id === 'move-group-to-new-window' && entry.enabled,
       ),
     ).toBe(true)
+  })
+})
+
+describe('buildContextMenu: AI actions (P2-3, D-123)', () => {
+  const ai = { language: 'German', topFrame: true }
+  const submenu = (entries: readonly ContextMenuEntry[]) => {
+    const entry = entries.find((candidate) => candidate.type === 'submenu')
+    if (entry?.type !== 'submenu') throw new Error('no AI submenu')
+    return entry
+  }
+
+  it('offers Summarize on a web page, only where main allows AI', () => {
+    expect(ids(buildContextMenu(params(), context({ ai })))).toContain('ai-summarize')
+    expect(find(buildContextMenu(params(), context({ ai })), 'ai-summarize').action).toEqual({
+      kind: 'ai',
+      request: { kind: 'summarize' },
+    })
+    // Internal pages, error pages and the browser UI get no AI context.
+    expect(ids(buildContextMenu(params(), context()))).not.toContain('ai-summarize')
+    expect(ids(buildContextMenu(params(), context({ ai: null })))).not.toContain('ai-summarize')
+  })
+
+  it('offers the selection actions with the selection from the menu params', () => {
+    const menu = buildContextMenu(params({ selectionText: 'Bonjour le monde' }), context({ ai }))
+    const group = submenu(menu)
+    expect(group.label).toBe('Dainamo AI')
+    expect(ids(group.items)).toEqual([
+      'ai-explain',
+      'ai-translate',
+      'ai-rewrite',
+      '-',
+      'ai-ask-selection',
+    ])
+    expect(find(group.items, 'ai-translate').label).toBe('Translate to German')
+    expect(find(group.items, 'ai-explain').action).toEqual({
+      kind: 'ai',
+      request: { kind: 'selection', action: 'explain', text: 'Bonjour le monde' },
+    })
+    expect(ids(menu)).not.toContain('ai-summarize')
+  })
+
+  it('bounds the selection it carries and sanitizes the language label', () => {
+    const menu = buildContextMenu(
+      params({ selectionText: 'w'.repeat(100_000) }),
+      context({ ai: { language: 'Ger\u202eman\n&x', topFrame: true } }),
+    )
+    const group = submenu(menu)
+    const action = find(group.items, 'ai-rewrite').action
+    const text =
+      action.kind === 'ai' && action.request.kind === 'selection' ? action.request.text : ''
+    expect(text).toHaveLength(AI_SELECTION_INPUT_LENGTH)
+    expect(find(group.items, 'ai-translate').label).not.toMatch(/[\u202e\n]/)
+  })
+
+  it('offers selection actions in the top frame only', () => {
+    const menu = buildContextMenu(
+      params({ selectionText: 'framed text' }),
+      context({ ai: { language: 'German', topFrame: false } }),
+    )
+    expect(menu.some((entry) => entry.type === 'submenu')).toBe(false)
+    expect(ids(menu)).toContain('search')
+  })
+
+  it('never offers them in an editable field (the user’s own typing)', () => {
+    const menu = buildContextMenu(
+      params({ selectionText: 'my draft', isEditable: true }),
+      context({ ai }),
+    )
+    expect(menu.some((entry) => entry.type === 'submenu')).toBe(false)
   })
 })

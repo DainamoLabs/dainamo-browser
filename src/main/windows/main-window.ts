@@ -21,6 +21,7 @@ import {
   showTabContextMenu,
   showTabGroupContextMenu,
 } from '../context-menu/context-menu'
+import type { AiMenuRequest } from '../context-menu/context-menu-items'
 import { windowStateOf } from '../ipc/handlers/window'
 import type { IpcRouter } from '../ipc/router'
 import { createLogger, privateLogger, type Logger } from '../logging'
@@ -135,6 +136,16 @@ export interface MainWindowDeps {
    * asking its pages again, and Windows' end of session quits without asking.
    */
   readonly leaveOnQuit?: Pick<LeaveOnQuit, 'quitting' | 'systemEnding'>
+  /**
+   * The page context menu's AI items (P2-3): the language "Translate to …" names, and running
+   * one for tab webContents `contentsId` of the window whose browser UI is `uiContentsId`.
+   */
+  readonly pageAi?: {
+    readonly language: () => string
+    readonly run: (uiContentsId: number, contentsId: number, request: AiMenuRequest) => void
+  }
+  /** The window's tabs changed (any state the tab strip shows); `uiContentsId` is its UI. */
+  readonly onTabsPublished?: (uiContentsId: number) => void
 }
 
 /** The window title suffix of a private window (also shown in the Window menu). */
@@ -175,6 +186,8 @@ export function createMainWindow({
   onClosed,
   onUiGone,
   leaveOnQuit,
+  pageAi,
+  onTabsPublished,
 }: MainWindowDeps): BrowserWindow {
   const isPrivate = kind === 'private'
   /** Every logger of a private window hides page addresses and file names (D-051). */
@@ -263,6 +276,8 @@ export function createMainWindow({
       if (!win.isDestroyed()) {
         router.emit(win.webContents, { kind: 'chrome' }, 'tabs:state-changed', snapshot)
       }
+      // An attached page may have gone stale (P2-3): the chat checks.
+      onTabsPublished?.(uiContentsId)
       // Another tab became active: the dropdown belonged to the previous one.
       if (snapshot.activeTabId !== publishedActiveId) {
         publishedActiveId = snapshot.activeTabId
@@ -300,6 +315,14 @@ export function createMainWindow({
         print: (contentsId) => {
           tabs.printContents(contentsId)
         },
+        ...(pageAi !== undefined && {
+          ai: {
+            language: pageAi.language,
+            run: (contentsId: number, request: AiMenuRequest) => {
+              pageAi.run(uiContentsId, contentsId, request)
+            },
+          },
+        }),
         log: contextMenuLog,
       })
       contents.on('focus', dismissSuggestions)

@@ -34,10 +34,19 @@ import {
   MAX_FAILED_PROVIDERS,
   MAX_MODEL_NAME_LENGTH,
   MAX_PROVIDER_ID_LENGTH,
+  PAGE_CONFIRMATION_CONTENTS,
 } from '../chat'
 import { FIND_DIRECTIONS, FIND_STATUSES, MAX_FIND_QUERY_LENGTH } from '../find'
 import { HISTORY_CLEAR_RANGES, MAX_HISTORY_PAGE } from '../history'
 import { IMPORT_BROWSERS, IMPORT_FAILURES, IMPORT_SOURCES } from '../import'
+import {
+  ATTACHMENT_KINDS,
+  MAX_ATTACHMENT_TITLE_LENGTH,
+  MAX_ATTACHMENT_URL_LENGTH,
+  MAX_PAGE_TEXT_LENGTH,
+  MAX_SELECTION_TEXT_LENGTH,
+  PAGE_UNSUPPORTED_REASONS,
+} from '../page-context'
 import {
   MAX_AUTH_PASSWORD_LENGTH,
   MAX_AUTH_REALM_LENGTH,
@@ -758,6 +767,8 @@ export const providerViewSchema = z.object({
   keyHint: z.string().length(4).nullable(),
   network: z.enum(['this-device', 'local-network', 'internet']),
   location: z.enum(['local', 'remote']),
+  /** The user chose "Don't ask again" for sending page text to it (P2-3, D-122). */
+  pageTextWithoutAsking: z.boolean(),
 })
 export const providersStateSchema = z.object({
   providers: z.array(providerViewSchema).max(MAX_PROVIDERS),
@@ -801,11 +812,53 @@ export const chatMessageIdSchema = z.number().int().positive()
 
 const MAX_CHAT_MESSAGE_LENGTH = Math.max(CHAT_LIMITS.maxInputLength, CHAT_LIMITS.maxAnswerLength)
 
+const attachmentIdSchema = z.number().int().positive()
+
+/** What a message carried from a page (P2-3): shown on the message, never its text again. */
+export const chatMessageAttachmentSchema = z.object({
+  kind: z.enum(ATTACHMENT_KINDS),
+  /** Untrusted (the page's title), cleaned in main. Shown as text only. */
+  title: z.string().max(MAX_ATTACHMENT_TITLE_LENGTH),
+  /** The page's address without its fragment. Shown as text only. */
+  url: z.string().max(MAX_ATTACHMENT_URL_LENGTH),
+  chars: z.number().int().min(0).max(MAX_PAGE_TEXT_LENGTH),
+  truncated: z.boolean(),
+  /**
+   * A selection's text exactly as it was sent, so the conversation shows it (D-123); null
+   * for a page (its chip showed the text before sending). Untrusted; shown as text only.
+   */
+  quote: z.string().max(MAX_SELECTION_TEXT_LENGTH).nullable(),
+})
+
+/**
+ * Page text or a selection attached to the next message (P2-3, D-121): exactly what will be
+ * sent. `stale`: the tab no longer shows that page, so it cannot be sent.
+ */
+export const chatAttachmentSchema = chatMessageAttachmentSchema.omit({ quote: true }).extend({
+  id: attachmentIdSchema,
+  /** Untrusted page text, cleaned and bounded in main. Shown as text only. */
+  text: z.string().max(MAX_PAGE_TEXT_LENGTH),
+  stale: z.boolean(),
+})
+
+/**
+ * A send waiting for the user's confirmation (D-122): page text would go to the remote
+ * provider named here. `canRemember`: "Don't ask again" is offered (never in private windows).
+ */
+export const chatConfirmationSchema = z.object({
+  id: z.number().int().positive(),
+  providerName: z.string().max(MAX_PROVIDER_NAME_LENGTH),
+  content: z.enum(PAGE_CONFIRMATION_CONTENTS),
+  canRemember: z.boolean(),
+})
+
 /** One message of the window's conversation. Its text is untrusted (model output). */
 export const chatMessageSchema = z.object({
   id: chatMessageIdSchema,
   role: z.enum(CHAT_MESSAGE_ROLES),
   text: z.string().max(MAX_CHAT_MESSAGE_LENGTH),
+  /** What a user message carried from a page (P2-3); null otherwise. */
+  attachment: chatMessageAttachmentSchema.nullable(),
   status: z.enum(CHAT_MESSAGE_STATUSES),
   /** The model that wrote an answer (null for the user's messages). */
   model: chatModelSchema.nullable(),
@@ -838,6 +891,19 @@ export const chatSnapshotSchema = z.object({
   canRegenerate: z.boolean(),
   /** The conversation reached its limits: only a new chat continues. */
   full: z.boolean(),
+  /** What is attached to the next message (P2-3); null when nothing is. */
+  attachment: chatAttachmentSchema.nullable(),
+  /** A send waiting for the user to confirm page text going to a remote provider. */
+  confirmation: chatConfirmationSchema.nullable(),
+})
+
+/**
+ * How a page action ended (P2-3): attached, a send outcome, or `unsupported` with the reason
+ * the page cannot be read.
+ */
+export const pageActionResultSchema = z.object({
+  outcome: z.enum([...CHAT_SEND_OUTCOMES, 'attached', 'unsupported']),
+  reason: z.enum(PAGE_UNSUPPORTED_REASONS).nullable(),
 })
 
 /** Text appended to a streaming answer: `offset` is the answer's length before it. */
@@ -865,9 +931,19 @@ const newTabAiStatusSchema = z.object({
 /**
  * What `newtab:ask-ai` did (D-125, D-129): the chat's outcomes, or nothing sent because the
  * window's model is not the one the page showed (`model-changed`) or the window asked less
- * than a second ago (`too-soon`).
+ * than a second ago (`too-soon`). A question held by the sidebar's page text confirmation is
+ * `sent` here (the chat has it); the page never attaches a page, so `page-changed` cannot
+ * happen (P2-3, D-124).
  */
-export const NEW_TAB_ASK_OUTCOMES = [...CHAT_SEND_OUTCOMES, 'model-changed', 'too-soon'] as const
+export const NEW_TAB_ASK_OUTCOMES = [
+  'sent',
+  'busy',
+  'no-model',
+  'full',
+  'nothing',
+  'model-changed',
+  'too-soon',
+] as const
 export type NewTabAskOutcome = (typeof NEW_TAB_ASK_OUTCOMES)[number]
 const conversationRequest = z.strictObject({ conversationId: chatConversationIdSchema })
 
@@ -1252,6 +1328,12 @@ export const invokeContract = {
     response: noResponse,
     access: { internal: ['settings'] },
   },
+  /** "Ask again": page text to this provider needs confirmation again (P2-3, D-122). */
+  'ai:ask-before-page-text': {
+    request: z.strictObject({ id: providerIdSchema }),
+    response: noResponse,
+    access: { internal: ['settings'] },
+  },
   /**
    * "Test connection": lists the provider's models, on the user's click (also for a disabled
    * provider). The error message is user-safe (never a response body).
@@ -1383,8 +1465,56 @@ export const invokeContract = {
     request: z.strictObject({
       conversationId: chatConversationIdSchema,
       text: z.string().min(1).max(CHAT_LIMITS.maxInputLength),
+      /** The attachment shown with the message (P2-3): sent only if it is still current. */
+      attachmentId: attachmentIdSchema.optional(),
     }),
     response: chatSendResponse,
+    access: { chrome: true },
+  },
+  /**
+   * "Ask about this page" (P2-3, D-120, D-121): main reads the text of the sender window's
+   * active tab (on this user action only) and attaches it to the next message. The browser
+   * UI sends no page data: main reads the page itself.
+   */
+  'chat:attach-page': {
+    request: conversationRequest,
+    response: pageActionResultSchema,
+    access: { chrome: true },
+  },
+  /** Removes the attachment (the chip's ×). */
+  'chat:remove-attachment': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      attachmentId: attachmentIdSchema,
+    }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** "Summarize this page": attaches the active tab's page and sends a fixed request (D-122). */
+  'chat:summarize-page': {
+    request: conversationRequest,
+    response: pageActionResultSchema,
+    access: { chrome: true },
+  },
+  /**
+   * The user's answer to "Send this page's text to <provider>?" (D-122). `remember` is
+   * "Don't ask again for <provider>", ignored in private windows.
+   */
+  'chat:confirm-send': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      confirmationId: z.number().int().positive(),
+      remember: z.boolean(),
+    }),
+    response: chatSendResponse,
+    access: { chrome: true },
+  },
+  'chat:cancel-send': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      confirmationId: z.number().int().positive(),
+    }),
+    response: noResponse,
     access: { chrome: true },
   },
   /** Stops the streaming answer (Stop, Esc); what arrived is kept. */
@@ -2253,6 +2383,11 @@ export const eventContract = {
     }),
     access: { chrome: true },
   },
+  /** How a page action from the context menu ended, when the sidebar should say so (P2-3). */
+  'chat:notice': {
+    payload: pageActionResultSchema,
+    access: { chrome: true },
+  },
   /** The user clicked a dropdown row (relayed from the overlay). */
   'suggestions:pointer': {
     payload: suggestionPointerSchema,
@@ -2339,6 +2474,10 @@ export type ChatMessageState = z.output<typeof chatMessageSchema>
 export type ChatSnapshot = z.output<typeof chatSnapshotSchema>
 export type ChatDelta = z.output<typeof chatDeltaSchema>
 export type ChatModelListing = z.output<typeof chatModelListingSchema>
+export type ChatAttachment = z.output<typeof chatAttachmentSchema>
+export type ChatMessageAttachment = z.output<typeof chatMessageAttachmentSchema>
+export type ChatConfirmation = z.output<typeof chatConfirmationSchema>
+export type PageActionResult = z.output<typeof pageActionResultSchema>
 export type HistoryEntry = z.output<typeof historyEntrySchema>
 export type HistoryCursor = z.output<typeof historyCursorSchema>
 export type HistoryPage = z.output<typeof historyPageSchema>

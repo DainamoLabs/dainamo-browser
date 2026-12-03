@@ -96,7 +96,8 @@ function EmptyState({ snapshot }: { readonly snapshot: ChatSnapshot }) {
         </div>
       ) : (
         <p className="mt-2 text-[13px] leading-relaxed text-text-muted">
-          Ask anything. The page you are on is not shared with the model.
+          Ask anything. The page you are on is shared only when you attach it or ask for a summary,
+          and you see what is sent first.
         </p>
       )}
       <div className="mt-auto flex flex-col gap-2 pt-6 text-[12px] leading-relaxed text-text-subtle">

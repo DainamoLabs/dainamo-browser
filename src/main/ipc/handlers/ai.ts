@@ -1,8 +1,10 @@
+import { endpointOriginOf } from '@shared/ai-providers'
 import type { ProvidersState, ProviderView } from '@shared/ipc/contract'
 import type { Logger } from '../../logging'
 import type { ProviderConfig, ProviderStore } from '../../ai/provider-store'
 import type { ModelListing } from '../../ai/model-listing'
 import type { ModelRegistryService } from '../../ai/model-registry'
+import type { PageConsentStore } from '../../ai/page/page-consent'
 import { IpcRejection, type IpcRouter } from '../router'
 
 export interface AiHandlerDeps {
@@ -12,6 +14,8 @@ export interface AiHandlerDeps {
   >
   readonly registry: Pick<ModelRegistryService, 'adapterOf' | 'defaultModel'>
   readonly listing: ModelListing
+  /** "Don't ask again" for page text (P2-3, D-122): shown per provider, and reset here. */
+  readonly pageConsent: Pick<PageConsentStore, 'has' | 'forget'>
   readonly log: Pick<Logger, 'warn' | 'error'>
 }
 
@@ -19,7 +23,10 @@ export interface AiHandlerDeps {
  * A provider as a renderer may see it: named fields only, so nothing else of main's
  * configuration (and never a key) can slip into a response or an event.
  */
-export function providerView(config: ProviderConfig): ProviderView {
+export function providerView(
+  config: ProviderConfig,
+  pageConsent: Pick<PageConsentStore, 'has'>,
+): ProviderView {
   return {
     id: config.id,
     kind: config.kind,
@@ -33,6 +40,7 @@ export function providerView(config: ProviderConfig): ProviderView {
     keyHint: config.keyHint,
     network: config.network,
     location: config.location,
+    pageTextWithoutAsking: pageConsent.has(config.id, endpointOriginOf(config.baseUrl)),
   }
 }
 
@@ -40,10 +48,11 @@ export function providerView(config: ProviderConfig): ProviderView {
 export async function providersState(
   store: AiHandlerDeps['store'],
   registry: AiHandlerDeps['registry'],
+  pageConsent: AiHandlerDeps['pageConsent'],
 ): Promise<ProvidersState> {
   const storage = await store.keyStorage()
   return {
-    providers: store.list().map(providerView),
+    providers: store.list().map((config) => providerView(config, pageConsent)),
     defaultModel: registry.defaultModel(),
     keyStorage: {
       available: storage.available,
@@ -59,9 +68,9 @@ export async function providersState(
  * restricts each channel to its surface; no response carries a key.
  */
 export function registerAiHandlers(router: IpcRouter, deps: AiHandlerDeps): void {
-  const { store, registry, listing } = deps
+  const { store, registry, listing, pageConsent } = deps
 
-  router.handle('ai:get-providers', () => providersState(store, registry))
+  router.handle('ai:get-providers', () => providersState(store, registry, pageConsent))
 
   router.handle('ai:add-provider', async (request) => {
     const result = await store.add({
@@ -71,7 +80,7 @@ export function registerAiHandlers(router: IpcRouter, deps: AiHandlerDeps): void
       ...(request.baseUrl !== undefined && { baseUrl: request.baseUrl }),
     })
     return result.outcome === 'added'
-      ? { outcome: 'added', provider: providerView(result.provider) }
+      ? { outcome: 'added', provider: providerView(result.provider, pageConsent) }
       : result
   })
 
@@ -85,7 +94,7 @@ export function registerAiHandlers(router: IpcRouter, deps: AiHandlerDeps): void
     return result.outcome === 'updated'
       ? {
           outcome: 'updated',
-          provider: providerView(result.provider),
+          provider: providerView(result.provider, pageConsent),
           keyRemoved: result.keyRemoved,
         }
       : result
@@ -99,6 +108,10 @@ export function registerAiHandlers(router: IpcRouter, deps: AiHandlerDeps): void
 
   router.handle('ai:clear-key', async ({ id }) => {
     await store.clearKey(id)
+  })
+
+  router.handle('ai:ask-before-page-text', async ({ id }) => {
+    await pageConsent.forget(id)
   })
 
   router.handle('ai:list-models', ({ id }) => {

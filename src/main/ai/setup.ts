@@ -9,6 +9,7 @@ import type { AiProviderRepository } from '../storage/ai-provider-repository'
 import { createAdapter } from './adapters'
 import { createModelListing, type ModelListing } from './model-listing'
 import { createModelRegistry, type ModelRegistryService } from './model-registry'
+import type { PageConsentStore } from './page/page-consent'
 import { guardPlainHttp, type HostResolver } from './plain-http-guard'
 import type { ProviderFetch } from './provider-http'
 import { createProviderStore } from './provider-store'
@@ -34,6 +35,8 @@ export interface AiSetupDeps {
   readonly emitToSettings: (state: ProvidersState) => void
   /** Tells every browser UI that the models changed (its picker re-reads). */
   readonly emitToBrowserUis: () => void
+  /** "Don't ask again" for page text (P2-3): Settings shows and resets it per provider. */
+  readonly pageConsent: PageConsentStore
   readonly log: Logger
 }
 
@@ -98,13 +101,26 @@ export async function setupAi(deps: AiSetupDeps): Promise<AiFeature> {
     log,
   })
   const listing = createModelListing({ registry, log })
-  registerAiHandlers(deps.router, { store, registry, listing, log })
+  const { pageConsent } = deps
+  registerAiHandlers(deps.router, { store, registry, listing, pageConsent, log })
+  const emitSettings = () => {
+    providersState(store, registry, pageConsent).then(deps.emitToSettings, (error: unknown) => {
+      log.error('could not tell settings pages of a model provider change', { error })
+    })
+  }
+  const stopWatchingConsent = pageConsent.onChange(emitSettings)
+  // A choice holds for a provider at one address (D-122): drop it when that changes.
+  const pruneConsents = () => {
+    pageConsent.retain(
+      new Map(store.list().map((config) => [config.id, endpointOriginOf(config.baseUrl)])),
+    )
+  }
+  pruneConsents()
   // The browser UI hears of changes that can change its model list, not of renames.
   let lastModels = modelsSignature(registry)
   const unsubscribe = registry.onChange(() => {
-    providersState(store, registry).then(deps.emitToSettings, (error: unknown) => {
-      log.error('could not tell settings pages of a model provider change', { error })
-    })
+    pruneConsents()
+    emitSettings()
     const models = modelsSignature(registry)
     if (models === lastModels) return
     lastModels = models
@@ -120,6 +136,7 @@ export async function setupAi(deps: AiSetupDeps): Promise<AiFeature> {
     registry,
     listing,
     dispose() {
+      stopWatchingConsent()
       unsubscribe()
       registry.dispose()
     },

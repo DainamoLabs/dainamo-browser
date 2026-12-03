@@ -7,6 +7,7 @@ import {
 } from '@shared/tab-groups'
 import { isNewTabTarget, isOpenableUrl } from '@shared/security/openable-url'
 import { classifyInput } from '@shared/url/classify-input'
+import { MAX_LANGUAGE_NAME_LENGTH, MAX_SELECTION_TEXT_LENGTH } from '@shared/page-context'
 import {
   cleanText,
   MAX_SELECTION_INPUT_LENGTH,
@@ -66,7 +67,30 @@ export interface ContextMenuContext {
    * written to the profile's dictionary (and, on macOS, the user's system dictionary).
    */
   readonly canLearnWords: boolean
+  /**
+   * The AI items (P2-3, D-122, D-123): offered on web (http(s)) pages that show no error
+   * panel, with the language "Translate to …" names; null elsewhere (internal pages, the
+   * browser UI).
+   */
+  readonly ai?: {
+    readonly language: string
+    /**
+     * Whether the menu opened in the top frame: selection actions are offered only there,
+     * like page reads (D-120, D-123).
+     */
+    readonly topFrame: boolean
+  } | null
 }
+
+/** What an AI item asks of the sidebar (P2-3). */
+export type AiMenuRequest =
+  | { readonly kind: 'summarize' }
+  | {
+      readonly kind: 'selection'
+      readonly action: 'explain' | 'translate' | 'rewrite' | 'ask'
+      /** A bounded prefix of the selection from the menu's parameters (D-123). */
+      readonly text: string
+    }
 
 export type EditCommand =
   'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle' | 'selectAll'
@@ -85,6 +109,8 @@ export type ContextAction =
   | { readonly kind: 'inspect'; readonly x: number; readonly y: number }
   /** The system print dialog for the page (D-045). */
   | { readonly kind: 'print' }
+  /** An AI sidebar action on the page or its selection (P2-3). */
+  | { readonly kind: 'ai'; readonly request: AiMenuRequest }
 
 export type ContextMenuEntry =
   | {
@@ -94,6 +120,12 @@ export type ContextMenuEntry =
       readonly label: string
       readonly enabled: boolean
       readonly action: ContextAction
+    }
+  | {
+      readonly type: 'submenu'
+      readonly id: string
+      readonly label: string
+      readonly items: readonly ContextMenuEntry[]
     }
   | { readonly type: 'separator' }
 
@@ -113,6 +145,12 @@ export function actsOnDocument(action: ContextAction): boolean {
       return true
   }
 }
+
+/**
+ * The part of a selection an AI item takes (UTF-16 code units): one more than the bound
+ * (`MAX_SELECTION_TEXT_LENGTH`) so main can tell it was cut.
+ */
+export const AI_SELECTION_INPUT_LENGTH = MAX_SELECTION_TEXT_LENGTH + 1
 
 /** Characters of the selection shown in "Search … for “…”". */
 const SELECTION_LABEL_LENGTH = 32
@@ -315,6 +353,30 @@ export function buildContextMenu(
       )
     }
     groups.push(searches)
+    // AI actions on the selection, sent from main's copy of it (D-123). Not in form fields
+    // (their text is the user's own typing), and not in frames (only the top frame is read).
+    if (context.ai != null && context.ai.topFrame && !input.isEditable) {
+      const text = prefix(input.selectionText, AI_SELECTION_INPUT_LENGTH)
+      const ai = (action: 'explain' | 'translate' | 'rewrite' | 'ask'): ContextAction => ({
+        kind: 'ai',
+        request: { kind: 'selection', action, text },
+      })
+      const language = menuLabelText(context.ai.language, MAX_LANGUAGE_NAME_LENGTH)
+      groups.push([
+        {
+          type: 'submenu',
+          id: 'ai-selection',
+          label: 'Dainamo AI',
+          items: [
+            item('ai-explain', 'Explain', ai('explain')),
+            item('ai-translate', `Translate to ${language}`, ai('translate')),
+            item('ai-rewrite', 'Rewrite (Clearer)', ai('rewrite')),
+            { type: 'separator' },
+            item('ai-ask-selection', 'Ask AI About Selection…', ai('ask')),
+          ],
+        },
+      ])
+    }
   }
 
   // Nothing particular under the pointer: the page itself.
@@ -325,6 +387,14 @@ export function buildContextMenu(
       item('reload', 'Reload', { kind: 'navigate', command: 'reload' }),
     ])
     if (context.canPrint) groups.push([item('print', 'Print…', { kind: 'print' })])
+    if (context.ai != null) {
+      groups.push([
+        item('ai-summarize', 'Summarize Page with AI', {
+          kind: 'ai',
+          request: { kind: 'summarize' },
+        }),
+      ])
+    }
   }
 
   if (page && context.allowInspect) {

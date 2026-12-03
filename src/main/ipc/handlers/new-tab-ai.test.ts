@@ -28,6 +28,8 @@ let registry: FakeModelRegistry
 let places: Map<number, TabPlace>
 let clock: number
 let privateWindows: Set<number>
+/** The provider's endpoint origin, as page awareness sees it (P2-3). */
+let providerOrigin: string
 const showChat = vi.fn<(uiId: number, options: ShowChatOptions) => Promise<void>>(() =>
   Promise.resolve(),
 )
@@ -54,6 +56,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   clock = 10_000
   privateWindows = new Set()
+  providerOrigin = 'https://api.prov.example'
   provider = createFakeProvider({
     id: 'prov',
     displayName: 'Prov',
@@ -63,6 +66,12 @@ beforeEach(() => {
   })
   registry = createFakeModelRegistry([provider], DEFAULT)
   service = createChatService({
+    page: {
+      isCurrent: () => true,
+      originOf: () => providerOrigin,
+      consented: () => false,
+      remember: () => undefined,
+    },
     registry,
     listing: createFakeModelListing(registry),
     isWindow: (uiId) => uiId === SENDERS.chrome || uiId === OTHER_CHROME,
@@ -232,6 +241,40 @@ describe('Ask AI on the new-tab page', () => {
     showChat.mockRejectedValueOnce(new Error('the window is gone'))
     await expect(ask(SENDERS.newtab, 'once only')).resolves.toMatchObject(ok({ outcome: 'sent' }))
     expect(texts(SENDERS.chrome)[0]).toBe('once only')
+  })
+
+  it("puts a question held by the sidebar's page text confirmation in its card, not the input", async () => {
+    // The chat holds page text sent to the provider, which has since moved (D-122).
+    const session = service.session(SENDERS.chrome)
+    if (session === undefined) throw new Error('no session')
+    const attachmentId = session.attach({
+      kind: 'page',
+      tabId: 1,
+      contentsId: 10,
+      document: 1,
+      url: 'https://news.example/story',
+      title: 'A story',
+      text: 'The story.',
+      truncated: false,
+    })
+    expect(session.send('Summarize', { attachmentId })).toBe('needs-confirmation')
+    const pending = session.snapshot().confirmation
+    if (pending === null) throw new Error('no confirmation')
+    expect(session.confirm(pending.id, false)).toBe('sent')
+    await vi.waitFor(() => {
+      expect(session.snapshot().streaming).toBe(false)
+    })
+    providerOrigin = 'https://elsewhere.example'
+
+    await expect(ask(SENDERS.newtab, 'And then?')).resolves.toMatchObject(ok({ outcome: 'sent' }))
+    expect(showChat).toHaveBeenCalledExactlyOnceWith(SENDERS.chrome, { isPrivate: false })
+    expect(session.snapshot().confirmation).toMatchObject({ content: 'conversation' })
+    // Nothing went to the moved provider; confirming sends the question.
+    expect(provider.requests).toHaveLength(1)
+    const card = session.snapshot().confirmation
+    if (card === null) throw new Error('no confirmation')
+    expect(session.confirm(card.id, false)).toBe('sent')
+    expect(texts(SENDERS.chrome)).toContain('And then?')
   })
 
   it('fails when a question that was not sent could not be put in the sidebar', async () => {

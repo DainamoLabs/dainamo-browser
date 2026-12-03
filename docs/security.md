@@ -12,7 +12,7 @@ is a foundational constraint. These invariants apply to every change.
 | Suggestion overlay (`renderer/suggestions`) | trusted, sandboxed       | two `suggestions` channels: read its rows, report a click     |
 | Internal pages (`dainamo://<host>`)         | trusted, sandboxed       | the IPC channels allowed for that host                        |
 | Web content (all other origins)             | **untrusted**            | nothing. No preload API, no IPC                               |
-| AI model output / page text seen by agents  | **untrusted data**       | nothing directly. Only via permission-checked tools (Phase 4) |
+| AI model output / page text sent to models  | **untrusted data**       | nothing directly. Only via permission-checked tools (Phase 4) |
 
 ## Invariants
 
@@ -1050,9 +1050,9 @@ Model output is untrusted data, like page content (D-115 to D-119):
   per app, and first-event, idle and total timeouts end a runaway or hung stream (D-116).
   The parser stays linear on hostile input, and a streaming answer is re-parsed at most
   every 150 ms, so model output cannot freeze the browser UI (D-117).
-- **What is sent.** In P2-2 only what the user typed (and the conversation so far) goes to
-  the chosen model. The UI shows whether that is local or "Sent to <provider>" before
-  sending. No page content is sent; P2-3's context enters as `untrusted-text` parts.
+- **What is sent.** What the user typed (and the conversation so far) goes to the chosen
+  model. The UI shows whether that is local or "Sent to <provider>" before sending. Page
+  content is sent only as P2-3 describes below.
 - **Private windows** keep chats in memory like regular ones and never write them to disk.
 - **Ask AI on the new-tab page (P2-4, D-125, D-126, D-129).** `newtab:ask-ai {text,
 expected}` (strict; the text at most 16,000 characters, the chat input's limit;
@@ -1092,6 +1092,56 @@ expected}` (strict; the text at most 16,000 characters, the chat input's limit;
 - **Test substitute** (D-119): `DAINAMO_E2E_FAKE_MODELS` selects fake providers only when
   `app.isPackaged` is false; the packaged smoke test checks the `chat ready` log line
   reports `fakeModels: false`.
+
+### Page text and selections sent to models (P2-3)
+
+What a page contributes to a chat, when, and to whom (D-120 to D-124):
+
+- **Only on the user's action.** Main reads a page only when the user clicks "Ask about this
+  page" or "Summarize page" in the sidebar (browser UI IPC, `chat:attach-page` and
+  `chat:summarize-page`) or chooses a Dainamo AI item in the page's context menu (a native
+  menu main builds from a trusted `context-menu` event; a page's synthetic `contextmenu`
+  event shows nothing). Web content has no API to reach any of it, and the channels carry no
+  page data or URL: main reads the sender window's own active tab (or the tab the menu was
+  opened in, still on the same document).
+- **Isolated world 1120** (D-120): a fixed, read-only script with no page-supplied parts,
+  top frame only. It skips form controls and their values (password fields included),
+  elements marked editable (`contenteditable`, `-webkit-user-modify: read-write`), whole
+  documents in `designMode`, scripts and styles, and text hidden by `hidden`,
+  `aria-hidden`, `display: none`, `content-visibility: hidden`, `visibility: hidden`,
+  `opacity: 0`, `font-size: 0`, a large negative `text-indent`, a zero-area `clip` or
+  `clip-path`, a 1 px box hiding its overflow, or a positioned box above or left of the
+  document. **Not detected:** text coloured like its background, covered, scrolled out of
+  an overflow box or moved by a transform, and text typed into editors that draw into plain
+  elements without marking them editable; such text can be sent. The user sees the exact
+  text in the chip's preview before sending. Main gives the script 5 s, validates the
+  answer's shape, removes control, bidi and zero-width characters and keeps at most 60,000
+  characters. The chip says when text was cut.
+- **Selections** (D-123) come from the context-menu params main receives, top frame only,
+  at most 10,000 characters. A page can change its own selection before the menu opens, so
+  the selection is page content like any other: framed as untrusted, and shown in the sent
+  message exactly as it went.
+- **Which pages** (D-121): http(s) only. Internal pages, error and crash pages, the PDF
+  viewer and other schemes are refused. A site-exception hook (`siteAllowed`) exists; no
+  site is excluded yet.
+- **What exactly is sent** (D-124): the page's title, URL (without its fragment) and text,
+  as one `untrusted-text` part framed per D-113, before the user's text in the user message;
+  never in the system prompt. The chip shows all of it before sending (preview included). The
+  text stays in the in-memory conversation and goes with follow-ups to the same model.
+- **Never another page** (D-121): an attachment is tied to its tab's webContents, document
+  generation and URL. If the tab navigates, the chip shows it is stale and main refuses to
+  send it; a confirmation is re-checked the same way when answered.
+- **To whom** (D-122): local models (this device) receive it without asking. Before page
+  text or a selection first goes to a remote destination (a provider at an endpoint origin,
+  LAN included), the sidebar asks, naming the provider, with Cancel focused and key repeats
+  ignored. Re-pointing a provider (same id, new address or now off this device) is a new
+  destination: follow-ups and regenerating ask again, and a card shown for the old address
+  sends nothing. "Don't ask again for <provider>" is stored per provider and endpoint origin
+  (`ai_page_consents`), dropped when the provider moves or is removed, and can be revoked in
+  Settings → AI. Private windows always ask and never store or use the choice.
+- **Model output** about a page stays untrusted (P2-2's rendering rules: no HTML, no
+  images, no navigation or request without a click). There are no tools for page text to
+  call.
 
 ### Untrusted strings
 

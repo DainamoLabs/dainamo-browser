@@ -4,11 +4,13 @@ import type { ChatDelta, ChatModelListing, ChatSnapshot } from '@shared/ipc/cont
 import { privateLogger, type Logger } from '../../logging'
 import type { ModelListing } from '../model-listing'
 import type { ModelRegistry, ModelSelection } from '../model-registry-types'
+import type { PageSource } from '../page/page-text'
 import {
   createChatSession,
   type ChatLimits,
   type ChatSession,
   type ChatTimeouts,
+  type PageAccess,
   type StreamGate,
 } from './chat-session'
 import { createDeltaCoalescer, DELTA_INTERVAL_MS, type DeltaCoalescer } from './delta-coalescer'
@@ -28,6 +30,11 @@ export interface ChatServiceDeps {
   readonly timeouts?: Partial<ChatTimeouts>
   readonly maxConcurrentStreams?: number
   readonly deltaIntervalMs?: number
+  /** Page awareness (P2-3): whether attached pages are current, and "Don't ask again". */
+  readonly page?: {
+    /** Whether window `uiId`'s tab still shows the page `source` was read from. */
+    isCurrent(uiId: number, source: PageSource): boolean
+  } & Omit<PageAccess, 'isCurrent'>
 }
 
 export interface ChatService {
@@ -40,6 +47,8 @@ export interface ChatService {
   isChoosable(selection: ModelSelection): boolean
   /** Streams running now, all windows together. */
   readonly streaming: () => number
+  /** The window's tabs changed: an attached page may have gone stale. */
+  pagesChanged(uiId: number): void
   /** The window closed (or its UI is gone): its conversation ends. */
   windowClosed(uiId: number): void
   dispose(): void
@@ -94,6 +103,16 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       },
       newConversationId: randomUUID,
       log: isPrivate ? privateLogger(log) : log,
+      ...(deps.page !== undefined && {
+        page: {
+          isCurrent: (source) => deps.page?.isCurrent(uiId, source) ?? false,
+          originOf: (providerId) => deps.page?.originOf(providerId) ?? null,
+          consented: (providerId, origin) => deps.page?.consented(providerId, origin) ?? false,
+          remember: (providerId, origin) => {
+            deps.page?.remember(providerId, origin)
+          },
+        },
+      }),
       ...(deps.limits !== undefined && { limits: deps.limits }),
       ...(deps.timeouts !== undefined && { timeouts: deps.timeouts }),
     })
@@ -126,6 +145,9 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     listModels: () => catalog.list(),
     isChoosable: (selection) => catalog.isChoosable(selection),
     streaming: () => streams,
+    pagesChanged(uiId) {
+      chats.get(uiId)?.session.pagesChanged()
+    },
     windowClosed(uiId) {
       const chat = chats.get(uiId)
       if (chat === undefined) return

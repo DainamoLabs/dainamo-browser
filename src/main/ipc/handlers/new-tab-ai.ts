@@ -1,4 +1,5 @@
-import type { NewTabAiStatus } from '@shared/ipc/contract'
+import type { ChatSendOutcome } from '@shared/chat'
+import type { NewTabAiStatus, NewTabAskOutcome } from '@shared/ipc/contract'
 import type { ChatService } from '../../ai/chat/chat-service'
 import type { ChatSession } from '../../ai/chat/chat-session'
 import { privateLogger, type Logger } from '../../logging'
@@ -42,6 +43,18 @@ export const NEW_TAB_ASK_INTERVAL_MS = 1000
 const statusOf = (session: ChatSession): NewTabAiStatus => {
   const { model, hasProviders } = session.snapshot()
   return { model, hasProviders }
+}
+
+/**
+ * The page's view of a send. A question held by the sidebar's confirmation, because the chat
+ * holds page text (P2-3, D-122), is in the chat as a sent one is: it is not put in the input
+ * too, and the page clears its own. The page never attaches a page, so `page-changed` cannot
+ * happen; it would mean nothing was sent.
+ */
+function newTabOutcome(outcome: ChatSendOutcome): NewTabAskOutcome {
+  if (outcome === 'needs-confirmation') return 'sent'
+  if (outcome === 'page-changed') return 'nothing'
+  return outcome
 }
 
 /**
@@ -94,7 +107,7 @@ export function registerNewTabAiHandlers(router: IpcRouter, deps: NewTabAiHandle
     if (tooSoon(uiId)) return { outcome: 'too-soon' as const, status: statusOf(session) }
 
     const { isPrivate } = session.snapshot()
-    const outcome = session.send(text)
+    const outcome = newTabOutcome(session.send(text))
     try {
       // Not sent: the question waits in the sidebar's input rather than being lost.
       await deps.showChat(uiId, outcome === 'sent' ? { isPrivate } : { draft: text, isPrivate })

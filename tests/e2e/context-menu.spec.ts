@@ -287,7 +287,8 @@ test('selections: copy and search the configured engine in a background tab', as
   await visit('/links')
   await runInActiveTab(app, `getSelection().selectAllChildren(document.getElementById('text'))`)
   const menu = await rightClick('#text')
-  expect(ids(menu)).toEqual(['copy', '-', 'search', ...INSPECT])
+  // P2-3: the selection's AI actions sit in a submenu of their own (D-123).
+  expect(ids(menu)).toEqual(['copy', '-', 'search', '-', 'ai-selection', ...INSPECT])
   // The engine's name and the selection are page or user text: '&' is escaped for the menu.
   expect(menu.find((item) => item.id === 'search')?.label).toBe(
     'Search Fixture && Co for “cheap flights to lisbon”',
@@ -353,7 +354,16 @@ test('the page menu: back, forward, reload, and nothing runs on a page that chan
   await visit('/other')
   await visit('/links')
   const menu = await rightClick('div')
-  expect(ids(menu)).toEqual(['back', 'forward', 'reload', '-', 'print', ...INSPECT])
+  expect(ids(menu)).toEqual([
+    'back',
+    'forward',
+    'reload',
+    '-',
+    'print',
+    '-',
+    'ai-summarize',
+    ...INSPECT,
+  ])
   expect(menu.map((item) => item.enabled).slice(0, 3)).toEqual([true, false, true])
 
   // The menu was opened on /links; by the time Reload is chosen the tab shows /target.

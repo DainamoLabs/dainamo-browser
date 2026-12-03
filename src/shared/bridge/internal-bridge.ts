@@ -260,6 +260,8 @@ export interface InternalBridge {
     removeProvider(id: string): Promise<void>
     setKey(id: string, key: string): Promise<SetKeyResult>
     clearKey(id: string): Promise<void>
+    /** "Ask again" before page text goes to this provider (P2-3, D-122). */
+    askBeforePageText(id: string): Promise<void>
     /** "Test connection": the provider's models, or a user-safe error. */
     listModels(id: string): Promise<ListModelsResult>
     setDefaultModel(

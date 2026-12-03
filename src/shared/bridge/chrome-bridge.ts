@@ -14,6 +14,7 @@ import type {
   ChatDelta,
   ChatModelListing,
   ChatSnapshot,
+  PageActionResult,
   ContentInsets,
   DownloadSummary,
   OpenDisposition,
@@ -241,7 +242,24 @@ export interface ChromeBridge {
    */
   readonly chat: {
     getState(): Promise<ChatSnapshot>
-    send(conversationId: string, text: string): Promise<{ outcome: ChatSendOutcome }>
+    /** Sends a message; `attachmentId`: the attachment shown with it (P2-3). */
+    send(
+      conversationId: string,
+      text: string,
+      attachmentId?: number,
+    ): Promise<{ outcome: ChatSendOutcome }>
+    /** "Ask about this page": main reads the window's active tab and attaches it (P2-3). */
+    attachPage(conversationId: string): Promise<PageActionResult>
+    /** "Summarize this page": attaches the active tab's page and sends a fixed request. */
+    summarizePage(conversationId: string): Promise<PageActionResult>
+    removeAttachment(conversationId: string, attachmentId: number): Promise<void>
+    /** Answers "Send this page's text to <provider>?" (P2-3, D-122). */
+    confirmSend(
+      conversationId: string,
+      confirmationId: number,
+      remember: boolean,
+    ): Promise<{ outcome: ChatSendOutcome }>
+    cancelSend(conversationId: string, confirmationId: number): Promise<void>
     stop(conversationId: string): Promise<void>
     regenerate(conversationId: string): Promise<{ outcome: ChatSendOutcome }>
     newChat(): Promise<ChatSnapshot>
@@ -262,6 +280,8 @@ export interface ChromeBridge {
     onFocusInput(
       listener: (request: { readonly draft?: string; readonly open?: true }) => void,
     ): () => void
+    /** How a page action from the context menu ended (P2-3). */
+    onNotice(listener: (result: PageActionResult) => void): () => void
   }
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */

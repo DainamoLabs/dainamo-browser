@@ -15,6 +15,7 @@ import type { Tab } from '../tabs/tab'
 import type { TabManager } from '../tabs/tab-manager'
 import {
   actsOnDocument,
+  type AiMenuRequest,
   buildContextMenu,
   buildTabContextMenu,
   buildTabGroupContextMenu,
@@ -48,7 +49,36 @@ export interface PageContextMenuDeps {
   readonly print: (contentsId: number) => void
   /** A private window: words are never added to the dictionary (D-051). */
   readonly isPrivate: boolean
+  /**
+   * The AI sidebar's page actions (P2-3): the language "Translate to …" names, and running a
+   * chosen item for the page of tab webContents `contentsId`. Absent: no AI items.
+   */
+  readonly ai?: {
+    readonly language: () => string
+    readonly run: (contentsId: number, request: AiMenuRequest) => void
+  }
   readonly log: Logger
+}
+
+/** Menu entries as a native menu template; `run` performs a clicked item's action. */
+function contextTemplate(
+  entries: readonly ContextMenuEntry[],
+  run: (action: ContextAction) => void,
+): MenuItemConstructorOptions[] {
+  return entries.map((entry): MenuItemConstructorOptions => {
+    if (entry.type === 'separator') return { type: 'separator' }
+    if (entry.type === 'submenu') {
+      return { id: entry.id, label: entry.label, submenu: contextTemplate(entry.items, run) }
+    }
+    return {
+      id: entry.id,
+      label: entry.label,
+      enabled: entry.enabled,
+      click: () => {
+        run(entry.action)
+      },
+    }
+  })
 }
 
 function popup(
@@ -57,19 +87,7 @@ function popup(
   run: (action: ContextAction) => void,
 ): void {
   if (entries.length === 0) return
-  const template = entries.map((entry): MenuItemConstructorOptions =>
-    entry.type === 'separator'
-      ? { type: 'separator' }
-      : {
-          id: entry.id,
-          label: entry.label,
-          enabled: entry.enabled,
-          click: () => {
-            run(entry.action)
-          },
-        },
-  )
-  showMenu(template, window)
+  showMenu(contextTemplate(entries, run), window)
 }
 
 /** Pops `template` up over `window` (at the pointer). */
@@ -157,6 +175,18 @@ export function attachPageContextMenu(
       allowInspect: deps.allowInspect,
       canPrint: state.error === null && !state.isCrashed && isPrintablePage(state.url),
       canLearnWords: !deps.isPrivate,
+      // Web pages only (D-121): never Dainamo's own pages, an error panel or a crash.
+      ai:
+        deps.ai !== undefined &&
+        state.error === null &&
+        !state.isCrashed &&
+        /^https?:/i.test(tab.committedUrl)
+          ? {
+              language: deps.ai.language(),
+              // The frame the menu opened in: a top frame has no parent (null: gone).
+              topFrame: params.frame !== null && params.frame.parent === null,
+            }
+          : null,
     }
     const document = tab.document
     popup(buildContextMenu(params, context), deps.window, (action) => {
@@ -216,6 +246,9 @@ function runPageAction(
       return
     case 'print':
       deps.print(contents.id)
+      return
+    case 'ai':
+      deps.ai?.run(contents.id, action.request)
       return
     default:
       return

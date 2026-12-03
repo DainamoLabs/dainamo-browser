@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import { CHAT_LIMITS, type ChatSendOutcome } from '@shared/chat'
-import type { ChatModel, ChatSnapshot } from '@shared/ipc/contract'
+import type { ChatModel, ChatSnapshot, PageActionResult } from '@shared/ipc/contract'
 import { bridge } from '../bridge'
+import { pageActionNotice, sendNotice } from '../components/chat/chat-copy'
 import { applyDelta } from './chat-deltas'
 import { openSidebarHere } from './sidebar'
 
@@ -25,6 +26,12 @@ interface ChatStore {
   readonly draft: string
   /** Why a new-tab question is not in the input (it did not fit beside the draft). */
   readonly draftNotice: string | null
+  /** Why the last action did nothing, under the input (`id` changes with each notice). */
+  readonly notice: { readonly text: string; readonly id: number } | null
+  /** The draft a confirmation is holding back (P2-3): cleared once it is sent. */
+  readonly heldDraft: string | null
+  /** A page is being read for "Ask about this page" or "Summarize". */
+  readonly readingPage: boolean
 }
 
 /** Mirror of main's chat for this window (D-115): main owns it, the sidebar renders it. */
@@ -35,6 +42,9 @@ export const useChat = create<ChatStore>(() => ({
   linkPreview: null,
   draft: '',
   draftNotice: null,
+  notice: null,
+  heldDraft: null,
+  readingPage: false,
 }))
 
 /**
@@ -54,10 +64,19 @@ export function queueDraft(question: string): void {
     useChat.setState({ draft: joined, draftNotice: null })
   } else {
     useChat.setState({
+      notice: null,
       draftNotice:
         'Your question from the new tab did not fit after the text here. Send or shorten this message, then ask again.',
     })
   }
+}
+
+let noticeId = 0
+
+/** Shows `text` under the input (null clears it). */
+export function setNotice(text: string | null): void {
+  noticeId += 1
+  useChat.setState({ notice: text === null ? null : { text, id: noticeId } })
 }
 
 const log = (what: string, error: unknown) => {
@@ -100,6 +119,10 @@ export function syncChat(): () => void {
       if (draft !== undefined) queueDraft(draft)
       requestInputFocus()
     }),
+    // A context menu action ended without a message or a confirmation to show (P2-3).
+    bridge.chat.onNotice((result) => {
+      setNotice(pageActionNotice(result))
+    }),
     // Providers or the default changed (P2-1, D-110): the list shown is out of date. It is
     // not listed again until the user opens the picker (listing contacts the providers).
     bridge.ai.onModelsChanged(() => {
@@ -118,12 +141,18 @@ export function requestInputFocus(): void {
 
 const conversationId = () => useChat.getState().snapshot?.conversationId
 
-/** Sends a message; the outcome says why not if it was not sent. */
+/**
+ * Sends a message, with the attachment shown in the composer if there is one (main sends it
+ * only if it is still current); the outcome says why not if it was not sent.
+ */
 export async function sendMessage(text: string): Promise<ChatSendOutcome | 'failed'> {
-  const id = conversationId()
+  const snapshot = useChat.getState().snapshot
+  const id = snapshot?.conversationId
   if (id === undefined) return 'failed'
   try {
-    const { outcome } = await bridge.chat.send(id, text)
+    const { outcome } = await bridge.chat.send(id, text, snapshot?.attachment?.id)
+    // A confirmation holds the message back: the draft stays until it is sent.
+    useChat.setState({ heldDraft: outcome === 'needs-confirmation' ? text : null })
     return outcome
   } catch (error) {
     log('could not send a message', error)
@@ -131,6 +160,76 @@ export async function sendMessage(text: string): Promise<ChatSendOutcome | 'fail
     void refresh()
     return 'failed'
   }
+}
+
+/** Runs a page action (attach, summarize), showing what happened. */
+async function pageAction(
+  run: (conversationId: string) => Promise<PageActionResult>,
+): Promise<void> {
+  const id = conversationId()
+  if (id === undefined || useChat.getState().readingPage) return
+  useChat.setState({ readingPage: true })
+  setNotice(null)
+  try {
+    setNotice(pageActionNotice(await run(id)))
+  } catch (error) {
+    log('could not read the page', error)
+    setNotice(pageActionNotice('failed'))
+    void refresh()
+  } finally {
+    useChat.setState({ readingPage: false })
+  }
+}
+
+/** "Ask about this page": main reads the active tab's page and attaches it (P2-3). */
+export function attachPage(): Promise<void> {
+  return pageAction(async (id) => {
+    const result = await bridge.chat.attachPage(id)
+    if (result.outcome === 'attached') requestInputFocus()
+    return result
+  })
+}
+
+/** "Summarize this page": attaches the active tab's page and sends a fixed request. */
+export function summarizePage(): Promise<void> {
+  return pageAction((id) => bridge.chat.summarizePage(id))
+}
+
+export function removeAttachment(attachmentId: number): void {
+  const id = conversationId()
+  if (id === undefined) return
+  bridge.chat.removeAttachment(id, attachmentId).catch((error: unknown) => {
+    log('could not remove the attachment', error)
+    void refresh()
+  })
+}
+
+/** The user's answer to "Send this page's text to …?" (D-122). */
+export async function confirmSend(confirmationId: number, remember: boolean): Promise<void> {
+  const id = conversationId()
+  if (id === undefined) return
+  try {
+    const { outcome } = await bridge.chat.confirmSend(id, confirmationId, remember)
+    const { heldDraft, draft } = useChat.getState()
+    if (outcome === 'sent' && heldDraft !== null && draft === heldDraft) setDraft('')
+    if (outcome !== 'needs-confirmation') useChat.setState({ heldDraft: null })
+    setNotice(sendNotice(outcome))
+  } catch (error) {
+    log('could not send after the confirmation', error)
+    setNotice(sendNotice('failed'))
+    void refresh()
+  }
+}
+
+export function cancelSend(confirmationId: number): void {
+  const id = conversationId()
+  if (id === undefined) return
+  useChat.setState({ heldDraft: null })
+  requestInputFocus()
+  bridge.chat.cancelSend(id, confirmationId).catch((error: unknown) => {
+    log('could not cancel the send', error)
+    void refresh()
+  })
 }
 
 export function stopAnswer(): void {

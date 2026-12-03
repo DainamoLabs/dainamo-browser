@@ -51,10 +51,13 @@ defined in `src/core/ai/types.ts`.
 | Milestone | Decisions   | Migration |
 | --------- | ----------- | --------- |
 | P2-1      | D-110–D-114 | 013       |
-| P2-2      | D-115–D-119 | 014       |
-| P2-3      | D-120–D-124 | 015       |
-| P2-4      | D-125–D-129 | 016       |
-| P2-5      | D-130–D-134 | 017       |
+| P2-2      | D-115–D-119 | (none)    |
+| P2-3      | D-120–D-124 | 014       |
+| P2-4      | D-125–D-129 | 015       |
+| P2-5      | D-130–D-134 | 016       |
+
+Migrations are contiguous: P2-2 needed none, so P2-3 took 014 and the later milestones'
+numbers moved down by one (D-122).
 
 ## Milestones
 
@@ -161,7 +164,62 @@ its id. Only macOS was tested locally; Windows and Linux rely on CI.
 "Ask about this page", page summaries, and actions on selected text (explain, translate,
 rewrite…), sending page content only on a user action and only as untrusted data.
 
-**Status: planned.**
+**Status: done (2026-12-02).** Verified results:
+
+- "Ask about this page" and "Summarize page" in the sidebar, and a page context menu with
+  "Summarize Page with AI" and, on a selection, Explain, Translate to <UI language>,
+  Rewrite (Clearer) and Ask AI About Selection (D-123). Main reads the page in isolated
+  world 1120 with a fixed script, top frame only, only on these actions, without form
+  values, elements marked editable or text hidden by the common CSS patterns (known gaps
+  listed in D-120), capped at 60,000 characters (selections 10,000)
+  with a visible "cut" note (D-120). Internal, error, PDF and non-http(s) pages are refused
+  with a reason; a site-exception hook exists (D-121).
+- A chip shows the title, URL, size, truncation and a preview of exactly what will be sent,
+  with a remove button. It goes stale when its tab navigates and main refuses to send it;
+  a different page is never sent in its place (D-121). Page text goes only as framed
+  `untrusted-text` parts before the user's text, never in the system prompt (D-124).
+- Remote providers ask first, naming the provider, with "Don't ask again for <provider>"
+  stored per provider and endpoint origin (migration 014, see Numbering) and "Ask again" in
+  Settings → AI; local models never ask; private windows always ask and never store or use
+  the choice. A provider re-pointed to another address (or from this device to the LAN or
+  the internet) asks again, and a card shown for the old address sends nothing (D-122).
+- After an independent security review: the reader also skips text hidden by opacity, font
+  size, text-indent, clipping, 1 px overflow boxes and off-page positioning, user-modifiable
+  elements and `designMode` documents; selection actions are offered in the top frame only
+  and the sent message shows the selected text; the confirmation focuses Cancel and
+  ignores key repeats; titles are bounded in UTF-16 units; stored choices are dropped when
+  a provider moves or is removed.
+- Unit tests: `npm run check` passes with 2840 tests (2712 at P2-2): the reader run in a
+  `vm` on fake DOMs (forms and passwords, hidden and visually hidden content, editable
+  elements and `designMode`, main/article choice, tables,
+  shadow roots, the length and node caps, 50,000-deep nesting), answer validation and
+  bounds, staleness, the reader's timeout and refusals, page actions (menu, selection
+  bounds, site hook), consent rules and store (pruning included), the session's attachment
+  and confirmation logic (re-pointed providers: local to remote, origin A to B, and while a
+  card is shown), the context menu items (top frame only), the copy, the repository and migration 014, and the IPC
+  channels (valid, malformed, other surfaces, another window's conversation). e2e:
+  `page-ai.spec.ts` (7 tests) asserts on the bodies the fixture model servers received:
+  Summarize sends the page framed and streams the answer, with no form value, typed text,
+  hidden or navigation text; a hostile page with "ignore previous instructions" and fake
+  delimiters stays inside the framing; an attached page goes stale on navigation and is
+  not sent, and re-attaching sends only the new page; the remote confirmation names the
+  provider, Esc cancels, "Don't ask again" is stored and honoured and "Ask again" resets
+  it; a private window always asks and stores nothing; Explain from the context menu sends
+  only the selection; a web page has no bridge and its synthetic `contextmenu` shows no
+  menu. `context-menu.spec.ts`, `security.spec.ts` and `storage.spec.ts` were updated. Two
+  timing flakes seen on CI retries were fixed in the tests only: `security.spec.ts` now
+  waits for the internal page's first render, and `tab-groups.spec.ts` tolerates the source
+  window closing before the drag's release. The full e2e suite (261 tests) passed, with one skipped. `dist:dir` and `test:packaged`
+  pass. Mutation checks: skipping the remote confirmation, reading input values, and
+  treating a stale attachment as current each fail unit and e2e tests; restoring the
+  pre-review "already sent to this provider" rule (provider id only, local sends counted)
+  fails the three re-pointing tests.
+
+Limitations: frames, PDFs and canvas-rendered text are not read; the heuristics are simple
+(no Readability-style scoring), so some pages bring boilerplate or miss content in a
+`main` that holds less than 200 characters. A long page can exceed a small local model's
+context (the model's error is shown). The translation target is the system UI language
+only. Only macOS was tested locally; Windows and Linux rely on CI.
 
 ### P2-4 — Working new-tab features
 

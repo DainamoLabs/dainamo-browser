@@ -1,6 +1,6 @@
 import type { ChatMessage, ChatRequest, ContentPart, ModelId } from '@core/ai/types'
 
-/** Page text or other untrusted material attached to a message (P2-3's hook, D-115). */
+/** Page text or a selection attached to a message (P2-3, D-124), sent framed as untrusted. */
 export type UntrustedTextPart = Extract<ContentPart, { readonly kind: 'untrusted-text' }>
 
 /** One message of a conversation as the request sees it. */

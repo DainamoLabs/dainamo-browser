@@ -77,10 +77,25 @@ export type ChatFailure = (typeof CHAT_FAILURES)[number]
 /**
  * What `send` and `regenerate` did: `sent`, or why not. `busy`: an answer is streaming
  * (here, or the app's limit of streams elsewhere). `no-model`: nothing is set up. `full`:
- * the conversation reached its limits. `nothing`: no answer to regenerate.
+ * the conversation reached its limits. `nothing`: no answer to regenerate. From P2-3:
+ * `page-changed`: the attached page's tab no longer shows it (or the attachment was
+ * replaced), so nothing was sent (D-121); `needs-confirmation`: page text would go to a
+ * remote provider, and the sidebar asks first (D-122).
  */
-export const CHAT_SEND_OUTCOMES = ['sent', 'busy', 'no-model', 'full', 'nothing'] as const
+export const CHAT_SEND_OUTCOMES = [
+  'sent',
+  'busy',
+  'no-model',
+  'full',
+  'nothing',
+  'page-changed',
+  'needs-confirmation',
+] as const
 export type ChatSendOutcome = (typeof CHAT_SEND_OUTCOMES)[number]
+
+/** What a confirmation is about: an attached page, a selection, or a conversation holding either. */
+export const PAGE_CONFIRMATION_CONTENTS = ['page', 'selection', 'conversation'] as const
+export type PageConfirmationContent = (typeof PAGE_CONFIRMATION_CONTENTS)[number]
 
 /** Control, format (bidi, zero-width) and line-separator characters: never in a label. */
 const UNSAFE_LABEL_CHARACTERS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu

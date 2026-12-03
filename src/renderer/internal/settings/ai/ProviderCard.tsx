@@ -156,6 +156,10 @@ export function ProviderCard({
             {destinationText(provider)}
           </p>
 
+          {provider.location === 'remote' && (
+            <PageTextSection provider={provider} onError={setError} />
+          )}
+
           <ConnectionSection
             provider={provider}
             test={test}
@@ -575,6 +579,59 @@ function RemoveSection({
         }}
       >
         Cancel
+      </Button>
+    </div>
+  )
+}
+
+/**
+ * Page text (P2-3, D-122): whether the sidebar asks before sending page text to this remote
+ * provider, and "Ask again" after the user chose "Don't ask again" there.
+ */
+function PageTextSection({
+  provider,
+  onError,
+}: {
+  readonly provider: ProviderView
+  readonly onError: (message: string | null) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  if (!provider.pageTextWithoutAsking) {
+    return (
+      <p data-testid="ai-provider-page-text" className="text-[12px] text-text-subtle">
+        The AI sidebar asks before sending page text to {provider.name}.
+      </p>
+    )
+  }
+  return (
+    <div className="flex items-center gap-3">
+      <p
+        data-testid="ai-provider-page-text"
+        data-without-asking="true"
+        className="flex-1 text-[12px] text-text-muted"
+      >
+        Page text is sent to {provider.name} without asking (you chose “Don’t ask again”).
+      </p>
+      <Button
+        data-testid="ai-provider-page-text-reset"
+        className="h-7 px-2.5 text-[12px]"
+        disabled={busy}
+        onClick={() => {
+          if (bridge === undefined) return
+          setBusy(true)
+          onError(null)
+          bridge.ai
+            .askBeforePageText(provider.id)
+            .catch((reason: unknown) => {
+              console.error('[settings] could not reset the page text choice', reason)
+              onError('The choice could not be reset.')
+            })
+            .finally(() => {
+              setBusy(false)
+            })
+        }}
+      >
+        Ask again
       </Button>
     </div>
   )

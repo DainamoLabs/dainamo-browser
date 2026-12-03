@@ -202,7 +202,21 @@ const bridge: ChromeBridge = Object.freeze({
   }),
   chat: Object.freeze({
     getState: () => invoke('chat:get-state'),
-    send: (conversationId: string, text: string) => invoke('chat:send', { conversationId, text }),
+    send: (conversationId: string, text: string, attachmentId?: number) =>
+      invoke(
+        'chat:send',
+        attachmentId === undefined
+          ? { conversationId, text }
+          : { conversationId, text, attachmentId },
+      ),
+    attachPage: (conversationId: string) => invoke('chat:attach-page', { conversationId }),
+    summarizePage: (conversationId: string) => invoke('chat:summarize-page', { conversationId }),
+    removeAttachment: (conversationId: string, attachmentId: number) =>
+      invoke('chat:remove-attachment', { conversationId, attachmentId }),
+    confirmSend: (conversationId: string, confirmationId: number, remember: boolean) =>
+      invoke('chat:confirm-send', { conversationId, confirmationId, remember }),
+    cancelSend: (conversationId: string, confirmationId: number) =>
+      invoke('chat:cancel-send', { conversationId, confirmationId }),
     stop: (conversationId: string) => invoke('chat:stop', { conversationId }),
     regenerate: (conversationId: string) => invoke('chat:regenerate', { conversationId }),
     newChat: () => invoke('chat:new'),
@@ -225,6 +239,8 @@ const bridge: ChromeBridge = Object.freeze({
           ...(open === true && { open }),
         })
       }),
+    onNotice: (listener: Parameters<ChromeBridge['chat']['onNotice']>[0]) =>
+      subscribe('chat:notice', listener),
   }),
   layout: Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>

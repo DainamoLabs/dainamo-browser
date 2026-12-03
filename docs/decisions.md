@@ -4063,3 +4063,130 @@ before Enter" was the page's promise only.
 it: the check and the send happen in one synchronous step in main, so no change can slip in
 between. Focus and the rate limit bound what a compromised new-tab renderer could do without
 the user's keypress.
+
+### D-120 — Reading a page's text: isolated world 1120, on a user action only (2026-12-02)
+
+**Decision:** main reads a tab's text for the AI sidebar with a fixed script
+(`src/main/ai/page/page-text-script.ts`) run by `executeJavaScriptInIsolatedWorld` in world
+**1120**, used for nothing else (1081 D-082, 1095 D-098, 1104 D-105). It runs only when the
+user clicks "Ask about this page" or "Summarize page" in the sidebar, or chooses "Summarize
+Page with AI" in the page's context menu; never on load, never from a page. Top frame only:
+frames' text is not read. The script picks the main content (`main`/`[role=main]`, else a
+single `article`, if it holds at least 200 characters; else the body) and walks it
+iteratively (open shadow roots and slots included). It leaves out: scripts, styles, media,
+frames; form controls and their values; elements marked editable (`contenteditable`,
+`-webkit-user-modify: read-write…`), and a document in `designMode` entirely (refused as
+`editable`); elements with `hidden`, `aria-hidden="true"`, `display: none`,
+`content-visibility: hidden`, `opacity: 0`, a `clip` rect or `clip-path` (`inset(50%)`,
+`inset(100%)`, `circle(0)`) leaving no area, a box at most 1 px wide or high that hides
+its overflow, or a positioned box wholly above or left of the document; text under
+`visibility: hidden`, `font-size: 0` or `text-indent` of -999px or less; and `nav`,
+`aside`, `footer` and their ARIA roles (plus `search` and `banner`). Boxes are measured only
+for positioned or overflow-hiding elements. Known gaps: text coloured like its background,
+covered by other elements, scrolled out of an overflow box or moved by a transform, and text
+the user typed into an editor that draws into ordinary elements without marking them
+editable, is read. It stops at 60,001 characters or 200,000 nodes. Main gives it 5 s, validates the answer's shape, cuts it again,
+removes control, bidi and zero-width characters, and keeps at most **60,000 characters**
+(about 15,000 tokens), marked truncated beyond that.
+
+**Why:** an isolated world keeps page script from changing the built-ins and DOM wrappers the
+reader uses; a fixed string keeps page data out of the code. The visibility checks cover
+the common "visually hidden" patterns (screen-reader-only text, hidden prompt-injection text)
+using the computed style the walk already reads; a full rendering check (colour contrast,
+occlusion) would cost far more per node. 60,000 characters covers long
+articles, fits the context of current cloud models and stays well under the chat's
+200,000-character conversation bound (D-116); a local model with a short context may reject
+it, and the sidebar shows that error. Form values are the user's own data, and
+password fields especially must never leave the page by accident. Frames are other sites'
+documents the user may not consider part of "this page".
+
+### D-121 — Which pages may be read, and when an attachment goes stale (2026-12-02)
+
+**Decision:** only http(s) pages are read. `dainamo://` pages ("Dainamo's own pages"), a tab
+showing an error or a crash, the PDF viewer (a selection in a PDF still works through the
+context menu), and every other scheme (`file:` tabs are never created, `about:`, `data:`,
+`chrome:`) are refused with a reason the sidebar shows. A page whose origin is opaque (CSP
+sandbox) is allowed: its text is data from that URL like any other. An attachment records the
+tab, its webContents, the main frame's document generation and the URL. It is current only
+while the same tab has the same webContents and document and a URL equal to it ignoring the
+fragment. The read itself is discarded if the page changed while it ran. A stale attachment
+shows "The tab has moved on from this page" with "Attach again", and main refuses to send it
+(`page-changed`); it is never replaced by the page the tab shows now. A message without the
+attachment's id never carries it. `PageActionsDeps.siteAllowed` is the hook for site
+exceptions (`excluded`); nothing sets it yet.
+
+**Why:** the brief requires never sending a different page from the one the chip shows;
+comparing the document generation catches reloads and navigations back to the same URL, and
+the URL catches `pushState`. Internal pages hold the user's settings, history and passwords
+UI; error pages have no content of the site.
+
+### D-122 — Asking before page text goes to a remote provider (2026-12-02)
+
+**Decision:** sending page text or a selection to a **remote** provider (anything not on
+this device, including LAN servers, as P2-1's network labels say) needs the user's
+confirmation, naming the provider ("Send this page's text to Anthropic?"). So does sending a
+conversation that already carries page text that provider has not received yet (after
+switching models). The card offers "Don't ask again for <provider>"; that choice is stored per
+provider, bound to the provider's endpoint origin, in `ai_page_consents` (migration 014; it
+goes with the provider's row), and only once the send it was given for goes ahead, for the
+origin the card named. A stored choice is dropped (in memory and in the profile) when its
+provider is removed or re-pointed to another origin. Local models never ask. Private windows
+always ask, never offer or store the choice, and ignore a stored one. Within one
+conversation, page content already sent to a remote **destination** (provider id, endpoint
+origin and location together) does not ask again for that destination; sends to a local
+model are not recorded, so a provider re-pointed from this device to the LAN or the
+internet, or from one remote origin to another, asks before follow-ups or regenerating
+re-send the page. Settings → AI shows a stored choice on the provider's card with "Ask
+again" (`ai:ask-before-page-text`). A pending confirmation is bound to the destination it
+named and re-checked when answered: if the page went stale, nothing is sent; if the model
+or the provider's address changed meanwhile, nothing is sent and a new card names the new
+destination (a local model needs none).
+
+**Why:** page text can be private (an inbox, a bank statement), and sending it off the machine
+should be a deliberate act the first time; asking every time would train users to click
+through. A changed endpoint is effectively a different recipient. Private windows promise to
+leave no lasting trace, a stored consent included. P2-2 left migration 014 unused, so P2-3
+takes 014 (migrations are contiguous) instead of the planned 015.
+
+### D-123 — Selected-text actions in the page context menu (2026-12-02)
+
+**Decision:** on a selection in a web page's top frame (not in an editable field, whose text
+is the user's own typing, and not in a frame, as only the top frame is read, D-120), the
+context menu has a "Dainamo AI" submenu: Explain, Translate to <language>, Rewrite (Clearer)
+and Ask AI About Selection…; with nothing under the pointer, "Summarize Page with AI". The
+selection comes from the context-menu params main receives (`selectionText`), not from a
+page API; main keeps a prefix of 10,001 characters, cleans it and sends at most **10,000**,
+marked truncated. Each action sends a fixed instruction as the user's text and the selection
+as an `untrusted-text` part (with the page's title and URL); the sent message shows the
+selected text exactly as it went (`quote`). "Ask AI about selection" only attaches it and
+focuses the input, with the chip's preview. The action runs only if the tab still
+shows the document the menu was opened on (D-039's rule), opens the sidebar and streams
+there; reasons for not sending appear in the sidebar. From a private window, opening the
+sidebar changes the app-wide setting, as its toolbar button does (the exception D-128
+names). The language is the UI locale Chromium
+chose (`app.getLocale()`) named in English through `Intl.DisplayNames`, "English" if unknown.
+
+**Why:** the params carry the page's selection when the menu opened. That is usually what the
+user selected, but a page can change its own selection (for example in its `contextmenu`
+handler), so it is treated as page content: untrusted, framed, and shown in the message so
+the user sees what went. A submenu keeps the page menu short. The app's text is English, so the target language is
+the system's language, named so the model understands it.
+
+### D-124 — Page content in the conversation (2026-12-02)
+
+**Decision:** an attachment belongs to one message: sending clears the chip, and the user
+message keeps its title, URL, size and truncation for display (and a selection's text). Each
+message records the remote destinations (D-122) its page content went to. The text stays in the
+conversation (in memory only, like the rest, D-115) and goes with later requests as an
+`untrusted-text` part before that message's text, so follow-up questions work; it counts
+toward the 200,000-character conversation bound. The part's text starts "A web page the
+user is viewing." (or "Text the user selected on a web page.") with the title and URL inside
+the framed block, never in the system prompt. The chip and the sent message render all page
+data as plain text (`unicode-bidi: plaintext`). A question from the new-tab page's Ask AI
+(D-125) to a chat holding page text is a later message like any other: if it needs the
+confirmation, it waits in the sidebar's card (not also in the input), and the new-tab page
+reports it as asked in the sidebar (`sent`), since its outcomes are P2-4's.
+
+**Why:** the model needs the page to answer follow-ups; re-reading it would risk sending a
+different page. Keeping title and URL inside the untrusted block means a hostile title cannot
+pose as an instruction either.

@@ -1,5 +1,6 @@
-import type { ChatFailure, ChatSendOutcome } from '@shared/chat'
-import type { ChatModel } from '@shared/ipc/contract'
+import type { ChatFailure, ChatSendOutcome, PageConfirmationContent } from '@shared/chat'
+import type { ChatModel, PageActionResult } from '@shared/ipc/contract'
+import type { PageUnsupportedReason } from '@shared/page-context'
 
 export interface FailureCopy {
   readonly title: string
@@ -85,6 +86,10 @@ export function sendNotice(outcome: ChatSendOutcome | 'failed'): string | null {
       return 'This chat is full. Start a new chat to go on.'
     case 'nothing':
       return null
+    case 'page-changed':
+      return 'The page changed after you attached it, so nothing was sent. Attach it again.'
+    case 'needs-confirmation':
+      return null
     case 'failed':
       return 'Could not send the message. Try again.'
   }
@@ -92,3 +97,51 @@ export function sendNotice(outcome: ChatSendOutcome | 'failed'): string | null {
 
 // Where messages go (D-118); the new-tab page's Ask AI shows the same words (D-126).
 export { destinationOf } from '@shared/chat'
+
+/** Why a page could not be attached (P2-3, D-121). */
+export function unsupportedPageNotice(reason: PageUnsupportedReason | null): string {
+  switch (reason) {
+    case 'internal':
+      return "Dainamo's own pages can't be shared with a model."
+    case 'pdf':
+      return "PDFs can't be read yet. Select text in the PDF and use the context menu instead."
+    case 'error':
+      return "This tab shows an error, so there's no page to read."
+    case 'unsupported':
+      return 'Only web pages (http and https) can be shared with a model.'
+    case 'empty':
+      return 'This page has no text to read.'
+    case 'editable':
+      return "This page is an editor, so its text isn't read. Select text and use the context menu instead."
+    case 'excluded':
+      return "This site's pages aren't shared with models."
+    case 'unavailable':
+    case null:
+      return "The page couldn't be read. Wait for it to load, then try again."
+  }
+}
+
+/** What the sidebar says after a page action (null: nothing to say). */
+export function pageActionNotice(result: PageActionResult | 'failed'): string | null {
+  if (result === 'failed') return 'Could not read the page. Try again.'
+  if (result.outcome === 'unsupported') return unsupportedPageNotice(result.reason)
+  if (result.outcome === 'attached') return null
+  return sendNotice(result.outcome)
+}
+
+/** The confirmation's question (D-122): names the provider and what would be sent. */
+export function confirmationQuestion(content: PageConfirmationContent, provider: string): string {
+  switch (content) {
+    case 'page':
+      return `Send this page's text to ${provider}?`
+    case 'selection':
+      return `Send the selected text to ${provider}?`
+    case 'conversation':
+      return `This chat includes page text. Send it to ${provider}?`
+  }
+}
+
+/** A character count as the chip shows it. */
+export function charactersText(chars: number): string {
+  return `${chars.toLocaleString('en-US')} character${chars === 1 ? '' : 's'}`
+}

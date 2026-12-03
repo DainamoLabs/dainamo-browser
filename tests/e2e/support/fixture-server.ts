@@ -41,8 +41,16 @@ export type FixtureRoute = FixtureReply | ((request: IncomingMessage) => Fixture
 
 export interface RecordedRequest {
   readonly path: string
+  readonly method: string
   readonly headers: IncomingHttpHeaders
+  /**
+   * The request body as text (up to 8 MB), complete once the request has ended: read it after
+   * the response it led to has arrived.
+   */
+  readonly body: string
 }
+
+const MAX_RECORDED_BODY = 8 * 1024 * 1024
 
 /**
  * A local HTTP server standing in for untrusted websites, so e2e tests never depend on the
@@ -100,7 +108,12 @@ function handler(
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
     const path = new URL(request.url ?? '/', 'http://fixture').pathname
-    requests.push({ path, headers: request.headers })
+    const recorded = { path, method: request.method ?? 'GET', headers: request.headers, body: '' }
+    requests.push(recorded)
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => {
+      if (recorded.body.length < MAX_RECORDED_BODY) recorded.body += chunk
+    })
     const entry = routes[path]
     const route = typeof entry === 'function' ? entry(request) : entry
     if (route === undefined) {

@@ -1,11 +1,22 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowUp, Cloud, HardDrive, Square } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react'
+import { ArrowUp, Cloud, FilePlus2, HardDrive, ListCollapse, Square } from 'lucide-react'
 import { CHAT_LIMITS } from '@shared/chat'
 import type { ChatSnapshot } from '@shared/ipc/contract'
 import { cx } from '../../../ui/cx'
-import { newChat, sendMessage, setDraft, stopAnswer, useChat } from '../../state/chat'
+import {
+  attachPage,
+  newChat,
+  sendMessage,
+  setDraft,
+  setNotice,
+  stopAnswer,
+  summarizePage,
+  useChat,
+} from '../../state/chat'
 import { destinationOf, sendNotice } from './chat-copy'
 import { ModelPicker } from './ModelPicker'
+import { PageAttachmentChip } from './PageAttachmentChip'
+import { PageConfirmation } from './PageConfirmation'
 
 /** Tallest the input grows before it scrolls. */
 const MAX_INPUT_HEIGHT = 160
@@ -21,9 +32,10 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
   const draft = useChat((state) => state.draft)
   const draftNotice = useChat((state) => state.draftNotice)
   const focusRequest = useChat((state) => state.focusRequest)
-  const [notice, setNotice] = useState<string | null>(null)
+  const notice = useChat((state) => state.notice)
+  const readingPage = useChat((state) => state.readingPage)
   const input = useRef<HTMLTextAreaElement>(null)
-  const { model, streaming, full, hasProviders } = snapshot
+  const { model, streaming, full, hasProviders, attachment, confirmation } = snapshot
   const disabled = model === null || full
   const noModel = model === null
 
@@ -73,6 +85,13 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
 
   return (
     <div className="shrink-0 border-t border-border px-3 pt-2.5 pb-2">
+      {confirmation !== null ? (
+        <PageConfirmation key={confirmation.id} confirmation={confirmation} />
+      ) : attachment !== null ? (
+        <PageAttachmentChip key={attachment.id} attachment={attachment} />
+      ) : (
+        <PageActions disabled={readingPage || full} />
+      )}
       {full && (
         <div className="mb-2 flex items-center justify-between gap-2 text-[12px] text-text-muted">
           <span>This chat reached its length limit.</span>
@@ -103,7 +122,13 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
           // Stays focusable without a model (the shortcut lands here, a draft can wait for
           // the setup); only sending is off.
           readOnly={full}
-          placeholder={placeholder}
+          placeholder={
+            attachment !== null && model !== null && !full
+              ? attachment.kind === 'page'
+                ? 'Ask about this page…'
+                : 'Ask about the selection…'
+              : placeholder
+          }
           className="max-h-40 min-h-6 flex-1 resize-none bg-transparent py-0.5 text-[13px] leading-relaxed text-text outline-none placeholder:text-text-subtle"
           onChange={(event) => {
             setDraft(event.target.value)
@@ -136,9 +161,14 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
           </button>
         )}
       </div>
-      {(notice ?? draftNotice) !== null && (
-        <p data-testid="chat-notice" role="status" className="mt-1.5 text-[12px] text-text-muted">
-          {notice ?? draftNotice}
+      {(notice?.text ?? draftNotice) !== null && (
+        <p
+          key={notice?.id ?? 'draft'}
+          data-testid="chat-notice"
+          role="status"
+          className="mt-1.5 text-[12px] text-text-muted"
+        >
+          {notice?.text ?? draftNotice}
         </p>
       )}
       {remaining < 1000 && (
@@ -170,6 +200,45 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
           </span>
         </div>
       )}
+    </div>
+  )
+}
+
+/**
+ * Page actions (P2-3): attach the active tab's page to the next message, or have it
+ * summarized. Main reads the page only on these clicks (D-120).
+ */
+function PageActions({ disabled }: { readonly disabled: boolean }) {
+  const button =
+    'inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-text-muted transition-colors duration-100 hover:bg-surface-3 hover:text-text disabled:pointer-events-none disabled:opacity-50'
+  return (
+    <div className="mb-1.5 flex items-center gap-1" role="group" aria-label="This page">
+      <button
+        type="button"
+        data-testid="chat-attach-page"
+        className={button}
+        disabled={disabled}
+        title="Attach this page's text to your next message"
+        onClick={() => {
+          void attachPage()
+        }}
+      >
+        <FilePlus2 size={12} strokeWidth={1.75} aria-hidden="true" />
+        Ask about this page
+      </button>
+      <button
+        type="button"
+        data-testid="chat-summarize-page"
+        className={button}
+        disabled={disabled}
+        title="Send this page's text with a request to summarize it"
+        onClick={() => {
+          void summarizePage()
+        }}
+      >
+        <ListCollapse size={12} strokeWidth={1.75} aria-hidden="true" />
+        Summarize page
+      </button>
     </div>
   )
 }

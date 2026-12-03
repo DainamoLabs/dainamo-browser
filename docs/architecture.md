@@ -1461,7 +1461,7 @@ browser UI (ChatPanel)          main (src/main/ai/chat)                 provider
 - `ChatSession` (`chat-session.ts`) is the state machine: messages, the streaming answer,
   bounds and timeouts (D-116), and one `finish` path for every ending (complete, stopped,
   error, timeout, truncated). `chat-request.ts` turns the conversation into a `ChatRequest`
-  (system prompt, alternating roles, `untrusted-text` context parts first, P2-3's hook).
+  (system prompt, alternating roles, `untrusted-text` context parts first: P2-3's page text, D-124).
 - `setup.ts` wires the service to IPC (`ipc/handlers/chat.ts`), opening links and Settings →
   AI in the window's tab manager and copying through Electron's clipboard (the browser UI
   has no clipboard permission).
@@ -1503,6 +1503,51 @@ browser UI (ChatPanel)          main (src/main/ai/chat)                 provider
   providers and an uncached fake listing instead (D-119). The adapters frame untrusted
   context parts (D-113) and enforce the provider-side bounds (D-112); the chat's own
   bounds (D-116) apply on top.
+
+### Page awareness (P2-3)
+
+The sidebar can attach the active tab's page to a message, summarize it, and act on a
+selection from the page's context menu (D-120 to D-124). Main does the reading; the browser
+UI only sends intents and renders the snapshot's `attachment` and `confirmation`.
+
+```
+sidebar button                    main                                         tab
+  chat:attach-page {conv}     →  PageActions.attach(uiId)
+  chat:summarize-page {conv}  →    readableTab(window's active tab)  ──run──→ isolated world
+                                   readPageText: support check, 5 s,          1120 (fixed
+                                   validate, clean, ≤ 60,000 chars       ←──  script, top
+                                   ChatSession.attach → snapshot.attachment   frame only)
+page context menu item       →  PageActions.fromMenu(uiId, contentsId, request)
+  (main's menu, same document)    selection: params.selectionText ≤ 10,000
+  chat:send {…, attachmentId} →  ChatSession.dispatch: current? (tab, webContents,
+                                   document, URL) · consent? (remote, D-122)
+  chat:confirm-send / cancel  →    → "needs-confirmation" card, or the request with an
+                                     untrusted-text part per attachment (D-113 framing)
+```
+
+- `src/main/ai/page/`: `page-text-script.ts` (the reader, world 1120),
+  `page-text.ts` (support check, answer validation, bounds, staleness), `page-reader.ts`
+  (runs it with a timeout and re-checks the page), `tab-page.ts` (a `Tab` as a
+  `ReadableTab`), `page-actions.ts` (attach, summarize, the menu actions, the
+  `siteAllowed` hook), `page-consent.ts` (the confirmation rule and the per-provider store
+  over `ai_page_consents`, migration 014), `ui-language.ts` (the "Translate to" language).
+- `ChatSession` keeps at most one attachment (the chip) and one pending confirmation. A
+  send names the attachment it shows (`attachmentId`); the session refuses one that is not
+  current (`page-changed`). Sent attachments stay on their user message as context parts
+  and in the message's display summary (a selection's text too); the session records which
+  remote destinations (provider id, endpoint origin from `PageAccess.originOf`, location)
+  already received each, so switching to another remote provider, or re-pointing one, asks
+  again. A pending confirmation is bound to its destination and re-checked when answered.
+- `setupAi` prunes stored "Don't ask again" choices (`PageConsentStore.retain`) whenever
+  the registry changes, so a moved or removed provider asks again.
+- `ChatService.pagesChanged(uiId)` runs whenever the window publishes its tabs
+  (`MainWindowDeps.onTabsPublished`), so a chip shows it went stale at once.
+- The page context menu gets an `ai` context only on http(s) pages without an error or a
+  crash (`context-menu.ts`); its actions go through `MainWindowDeps.pageAi` to
+  `PageActions.fromMenu`, which opens the sidebar (`aiSidebar.open`), focuses it when the
+  user must act, and reports other outcomes with `chat:notice`.
+- Settings → AI shows a remote provider's stored choice with "Ask again"
+  (`ai:ask-before-page-text`; `ProviderView.pageTextWithoutAsking`).
 
 ## Browser automation (seams only in Phase 1)
 

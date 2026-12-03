@@ -250,6 +250,7 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
       removeProvider: (id: string) => invoke('ai:remove-provider', { id }),
       setKey: (id: string, key: string) => invoke('ai:set-key', { id, key }),
       clearKey: (id: string) => invoke('ai:clear-key', { id }),
+      askBeforePageText: (id: string) => invoke('ai:ask-before-page-text', { id }),
       listModels: (id: string) => invoke('ai:list-models', { id }),
       setDefaultModel: (
         selection: { readonly providerId: string; readonly modelId: string } | null,

@@ -130,6 +130,15 @@ const SEEDS: Readonly<Record<number, (db: DatabaseSync) => void>> = {
     ).run()
     db.prepare("INSERT INTO logins_never_saved VALUES ('https://n.example', 9)").run()
   },
+  13: (db) => {
+    // A cloud provider with an encrypted key (bytes stand in for safeStorage's).
+    db.prepare(
+      "INSERT INTO ai_providers (id, kind, name, base_url, is_default, default_model, position, created_at, updated_at) VALUES ('anthropic-0a1b2c', 'anthropic', 'Anthropic', 'https://api.anthropic.com/v1', 1, 'claude-x', 0, 5, 6)",
+    ).run()
+    db.prepare(
+      "INSERT INTO ai_provider_keys VALUES ('anthropic-0a1b2c', X'763131', 'https://api.anthropic.com', NULL, 7)",
+    ).run()
+  },
 }
 
 /**

@@ -24,9 +24,13 @@ import type { Surface } from '@shared/ipc/surface'
 import { APP_ID } from '@shared/project'
 import { resolveSearchEngine } from '@shared/settings/schema'
 import { parsePlatform } from '@shared/platform'
+import { endpointOriginOf } from '@shared/ai-providers'
 import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
 import { setupChat } from './ai/chat/setup'
+import { createPageConsentStore } from './ai/page/page-consent'
+import { currentPageOf, readableTab } from './ai/page/tab-page'
+import { uiLanguageName } from './ai/page/ui-language'
 import { testModelRegistry } from './ai/test-models'
 import { createFakeModelListing } from './ai/testing/fake-registry'
 import { FILTER_PARSER_PATH } from './adblock/parser-path'
@@ -115,6 +119,7 @@ import {
   chooseSavePath,
 } from './windows/file-dialogs'
 import { createMainWindow, type MainWindowDeps } from './windows/main-window'
+import type { AiMenuRequest } from './context-menu/context-menu-items'
 import { createTabDragController, type DragWindow } from './windows/tab-drag'
 import { createTabDiscarder } from './tabs/tab-discarder'
 import { installLeaveOnQuit } from './windows/leave-on-quit'
@@ -712,8 +717,15 @@ function start(): void {
           }
         }
       }
+      // "Don't ask again" for page text to remote providers (P2-3, D-122).
+      const pageConsent = await createPageConsentStore({
+        repository: storage.aiPageConsents,
+        now: Date.now,
+        log: aiLog,
+      })
       const aiFeature = await setupAi({
         router,
+        pageConsent,
         repository: storage.aiProviders,
         session: () => {
           const target = session.fromPartition(AI_PROVIDERS_PARTITION)
@@ -754,6 +766,13 @@ function start(): void {
       const fakeModels = testModelRegistry(process.env, app.isPackaged)
       // The packaged smoke test reads this line: a packaged app never uses the fake models.
       chatLog.info('chat ready', { fakeModels: fakeModels !== undefined })
+      // A tab of window `uiId` by its webContents (only if that window owns it).
+      const tabInWindow = (uiId: number, contentsId: number | undefined) => {
+        if (contentsId === undefined) return undefined
+        const manager = tabManagers.get(uiId)
+        if (manager === undefined || tabManagerForContents(contentsId) !== manager) return undefined
+        return tabForContents(contentsId)
+      }
       const chat = setupChat({
         router,
         registry: fakeModels ?? aiFeature.registry,
@@ -777,6 +796,32 @@ function start(): void {
         focusUi: (uiId) => {
           const ui = webContents.fromId(uiId)
           if (ui !== undefined && !ui.isDestroyed()) ui.focus()
+        },
+        // Page awareness (P2-3, D-120 to D-123): main reads a tab's page only on the user's
+        // action in the sidebar or the page context menu.
+        page: {
+          tab: (uiId, which) => {
+            const manager = tabManagers.get(uiId)
+            const activeId = manager?.activeTabId ?? null
+            const contentsId =
+              which === 'active'
+                ? activeId === null
+                  ? undefined
+                  : manager?.contentsIdOf(activeId)
+                : which.contentsId
+            const tab = tabInWindow(uiId, contentsId)
+            return tab === undefined ? undefined : readableTab(tab)
+          },
+          current: (uiId, tabId) => {
+            const tab = tabInWindow(uiId, tabManagers.get(uiId)?.contentsIdOf(tabId))
+            return tab?.id === tabId ? currentPageOf(tab) : undefined
+          },
+          consent: pageConsent,
+          providerOrigin: (providerId) => {
+            const config = aiFeature.registry.configOf(providerId)
+            return config === undefined ? null : endpointOriginOf(config.baseUrl)
+          },
+          language: () => uiLanguageName(app.getLocale()),
         },
         log: chatLog,
       })
@@ -1114,6 +1159,17 @@ function start(): void {
             tabDrags.windowClosed(uiId)
           },
           leaveOnQuit,
+          pageAi: {
+            language: () => uiLanguageName(app.getLocale()),
+            run: (uiId: number, contentsId: number, request: AiMenuRequest) => {
+              chat.pageActions.fromMenu(uiId, contentsId, request).catch((error: unknown) => {
+                chatLog.error('a page action from the context menu failed', { error })
+              })
+            },
+          },
+          onTabsPublished: (uiId: number) => {
+            chat.service.pagesChanged(uiId)
+          },
         } satisfies Partial<MainWindowDeps>
         if (kind === 'private') {
           const key = nextPrivateWindowKey++

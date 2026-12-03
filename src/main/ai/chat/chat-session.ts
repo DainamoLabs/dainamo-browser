@@ -8,9 +8,18 @@ import {
   type ChatMessageStatus,
   type ChatSendOutcome,
 } from '@shared/chat'
-import type { ChatDelta, ChatModel, ChatSnapshot } from '@shared/ipc/contract'
+import type {
+  ChatDelta,
+  ChatMessageAttachment,
+  ChatModel,
+  ChatSnapshot,
+} from '@shared/ipc/contract'
+import { attachmentUrl } from '@shared/page-context'
+import type { PageConfirmationContent } from '@shared/chat'
 import type { Logger } from '../../logging'
 import type { ModelRegistry, ModelSelection } from '../model-registry-types'
+import { needsPageConfirmation } from '../page/page-consent'
+import type { PageAttachmentInput, PageSource } from '../page/page-text'
 import { buildChatRequest, type ChatTurn, type UntrustedTextPart } from './chat-request'
 
 export interface ChatLimits {
@@ -24,6 +33,43 @@ export interface ChatTimeouts {
   readonly firstEventMs: number
   readonly idleMs: number
   readonly totalMs: number
+}
+
+/**
+ * What the session needs to send page content (P2-3, D-121, D-122). Without it, nothing
+ * attached is ever current and no provider has the user's "Don't ask again".
+ */
+export interface PageAccess {
+  /** Whether the attachment's tab still shows the page it was read from. */
+  isCurrent(source: PageSource): boolean
+  /** The provider's endpoint origin now (null when unknown, e.g. a test provider). */
+  originOf(providerId: string): string | null
+  /** Whether the user chose "Don't ask again" for the provider at this origin. */
+  consented(providerId: string, origin: string | null): boolean
+  /**
+   * Stores "Don't ask again" for the provider at the origin the user confirmed (the session
+   * never calls it when private).
+   */
+  remember(providerId: string, origin: string): void
+}
+
+const NO_PAGE_ACCESS: PageAccess = {
+  isCurrent: () => false,
+  originOf: () => null,
+  consented: () => false,
+  remember: () => undefined,
+}
+
+/**
+ * Where a request goes, for page content (D-122): the provider, its endpoint origin and
+ * whether it is on this device. Re-pointing a provider (same id) is another destination.
+ */
+interface Destination {
+  readonly providerId: string
+  readonly origin: string | null
+  readonly location: 'local' | 'remote'
+  /** `providerId`, `origin` and `location` as one comparable string. */
+  readonly key: string
 }
 
 /** The app-wide cap on streaming answers (D-116): a slot, or null when all are taken. */
@@ -45,11 +91,16 @@ export interface ChatSessionDeps {
   readonly log: Logger
   readonly limits?: Partial<ChatLimits>
   readonly timeouts?: Partial<ChatTimeouts>
+  /** Page awareness (P2-3); see `PageAccess`. */
+  readonly page?: PageAccess
 }
 
-/** P2-3's hook: untrusted material sent along with a message (never from IPC in P2-2). */
 export interface SendOptions {
-  readonly context?: readonly UntrustedTextPart[]
+  /**
+   * The attachment the user saw with the message (P2-3, D-121): sent only if it is still the
+   * session's attachment and its tab still shows that page; otherwise `page-changed`.
+   */
+  readonly attachmentId?: number
 }
 
 export interface ChatSession {
@@ -59,6 +110,23 @@ export interface ChatSession {
   /** Stops the streaming answer, keeping what arrived. */
   stop(): void
   regenerate(): ChatSendOutcome
+  /**
+   * Attaches page text or a selection to the next message, replacing any attachment (and
+   * any pending confirmation). Returns the attachment's id.
+   */
+  attach(input: PageAttachmentInput): number
+  /** Removes the attachment if `id` is it; false otherwise. */
+  removeAttachment(id: number): boolean
+  /**
+   * The user's answer to the pending confirmation (D-122): sends what waited, after checking
+   * again that the page and the provider are still the ones confirmed. `remember` stores
+   * "Don't ask again" for the provider (never in a private window).
+   */
+  confirm(id: number, remember: boolean): ChatSendOutcome
+  /** The user declined: nothing is sent; the attachment stays. False if `id` is not pending. */
+  cancelConfirmation(id: number): boolean
+  /** A tab changed: the attachment may have gone stale, which the snapshot shows. */
+  pagesChanged(): void
   /** A new, empty conversation (with a new id); any answer stops. */
   reset(): void
   /** The model for the next messages (the caller checked it is listed). */
@@ -77,6 +145,60 @@ interface Entry {
   truncated: boolean
   error: { readonly code: ChatFailure; readonly detail: string } | null
   readonly context: readonly UntrustedTextPart[]
+  /** What the message carried from a page, as the conversation shows it. */
+  readonly attachment: ChatMessageAttachment | null
+  /**
+   * The remote destinations (`Destination.key`) its page content has been sent to (asked for,
+   * or allowed without asking). Local sends are not recorded: they never vouch for a remote.
+   */
+  readonly sentTo: Set<string>
+}
+
+interface Attachment extends PageAttachmentInput {
+  readonly id: number
+}
+
+/** What waits for the user's confirmation: a message, or answering the last one again. */
+type PendingAction =
+  | { readonly kind: 'send'; readonly text: string; readonly attachmentId: number | null }
+  | { readonly kind: 'regenerate' }
+
+interface Confirmation {
+  readonly id: number
+  /** The destination the card named: answering it sends only there (D-122). */
+  readonly destination: Destination
+  readonly providerName: string
+  readonly content: PageConfirmationContent
+  readonly action: PendingAction
+}
+
+/**
+ * An attachment as the model receives it: one `untrusted-text` part whose text carries the
+ * page's title and address with its text (all of it from the page, so all of it untrusted;
+ * D-113 frames it).
+ */
+export function attachmentContext(attachment: PageAttachmentInput): UntrustedTextPart {
+  const url = attachmentUrl(attachment.url)
+  const heading =
+    attachment.kind === 'page'
+      ? 'A web page the user is viewing.'
+      : 'Text the user selected on a web page.'
+  return {
+    kind: 'untrusted-text',
+    text: `${heading}\nTitle: ${attachment.title}\nAddress: ${url}\n\n${attachment.text}`,
+    source: url,
+  }
+}
+
+function attachmentInfo(attachment: PageAttachmentInput): ChatMessageAttachment {
+  return {
+    kind: attachment.kind,
+    title: attachment.title,
+    url: attachmentUrl(attachment.url),
+    chars: attachment.text.length,
+    truncated: attachment.truncated,
+    quote: attachment.kind === 'selection' ? attachment.text : null,
+  }
 }
 
 interface Run {
@@ -163,12 +285,27 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
   let selected: ModelSelection | null = null
   let run: Run | null = null
   let disposed = false
+  const page = deps.page ?? NO_PAGE_ACCESS
+  /** Page text or a selection for the next message (P2-3), until sent or removed. */
+  let attachment: Attachment | null = null
+  /** A send waiting for the user to confirm page text going to a remote provider. */
+  let confirmation: Confirmation | null = null
+  let nextAttachmentId = 1
+  let nextConfirmationId = 1
+  /** Whether the last snapshot showed the attachment stale (to tell the UI when it goes). */
+  let shownStale = false
 
   const changed = () => {
     if (!disposed) deps.onChange()
   }
 
-  const totalLength = () => entries.reduce((sum, entry) => sum + entry.text.length, 0)
+  /** The conversation's size: its messages and the page content they carry (re-sent each time). */
+  const totalLength = () =>
+    entries.reduce(
+      (sum, entry) =>
+        sum + entry.text.length + entry.context.reduce((size, part) => size + part.text.length, 0),
+      0,
+    )
 
   const isFull = () =>
     entries.length + 2 > limits.maxMessages || totalLength() >= limits.maxConversationLength
@@ -304,6 +441,8 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       truncated: false,
       error: null,
       context: [],
+      attachment: null,
+      sentTo: new Set(),
     }
     entries.push(entry)
     const current: Run = {
@@ -320,16 +459,112 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     void stream(current, chosen.provider, chosen.selection.modelId)
   }
 
-  /** Checks shared by send and regenerate: the model and a stream slot. */
-  const prepare = ():
-    | { readonly outcome: ChatSendOutcome }
-    | { readonly chosen: NonNullable<ReturnType<typeof target>>; readonly release: () => void } => {
-    if (run !== null) return { outcome: 'busy' }
+  const destinationOf = (chosen: {
+    readonly provider: ModelProvider
+    readonly model: ChatModel
+  }): Destination => {
+    const providerId = chosen.provider.id
+    const origin = page.originOf(providerId)
+    const { location } = chosen.model
+    return { providerId, origin, location, key: JSON.stringify([providerId, origin, location]) }
+  }
+
+  /** Whether the attachment's tab still shows its page (false without one). */
+  const isCurrent = (current: Attachment) => page.isCurrent(current)
+
+  /**
+   * Sends a message or answers the last one again (D-121, D-122). The attachment must be the
+   * one the user saw and still current. If the request would carry page content to a remote
+   * provider that has not received it in this conversation, and the user has not chosen
+   * "Don't ask again" for it (or the window is private), it waits for a confirmation instead;
+   * `confirmedFor` is the destination (`Destination.key`) the user just confirmed.
+   */
+  const dispatch = (action: PendingAction, confirmedFor: string | null): ChatSendOutcome => {
+    if (run !== null) return 'busy'
+    let attached: Attachment | null = null
+    if (action.kind === 'send') {
+      if (action.attachmentId !== null) {
+        if (attachment?.id !== action.attachmentId) return 'page-changed'
+        attached = attachment
+        if (!isCurrent(attached)) {
+          confirmation = null
+          changed()
+          return 'page-changed'
+        }
+      }
+      const context = attached === null ? 0 : attachmentContext(attached).text.length
+      if (
+        isFull() ||
+        totalLength() + action.text.length + context >= limits.maxConversationLength
+      ) {
+        return 'full'
+      }
+    } else if (entries.at(-1)?.role !== 'assistant') {
+      return 'nothing'
+    }
     const chosen = target()
-    if (chosen === null) return { outcome: 'no-model' }
+    if (chosen === null) return 'no-model'
+    const destination = destinationOf(chosen)
+    // Page content the request carries that this destination has not received yet.
+    const unsent = entries.some(
+      (entry) => entry.context.length > 0 && !entry.sentTo.has(destination.key),
+    )
+    if (
+      (attached !== null || unsent) &&
+      confirmedFor !== destination.key &&
+      needsPageConfirmation({
+        location: destination.location,
+        isPrivate: deps.isPrivate,
+        consented: page.consented(destination.providerId, destination.origin),
+      })
+    ) {
+      confirmation = {
+        id: nextConfirmationId++,
+        destination,
+        providerName: chosen.model.providerName,
+        content: attached?.kind ?? 'conversation',
+        action,
+      }
+      changed()
+      return 'needs-confirmation'
+    }
     const release = deps.gate.acquire()
-    if (release === null) return { outcome: 'busy' }
-    return { chosen, release }
+    if (release === null) return 'busy'
+    confirmation = null
+    if (action.kind === 'send') {
+      entries.push({
+        id: nextId++,
+        role: 'user',
+        text: action.text,
+        status: 'complete',
+        model: null,
+        truncated: false,
+        error: null,
+        context: attached === null ? [] : [attachmentContext(attached)],
+        attachment: attached === null ? null : attachmentInfo(attached),
+        sentTo: new Set(),
+      })
+      // Attaching is per message.
+      if (attached !== null) attachment = null
+    } else {
+      entries.pop()
+    }
+    if (destination.location === 'remote') {
+      for (const entry of entries) {
+        if (entry.context.length > 0) entry.sentTo.add(destination.key)
+      }
+    }
+    start(chosen, release)
+    return 'sent'
+  }
+
+  /** Drops a pending confirmation that no longer names where a send would go. */
+  const recheckConfirmation = () => {
+    if (confirmation === null) return
+    const chosen = target()
+    if (chosen === null || destinationOf(chosen).key !== confirmation.destination.key) {
+      confirmation = null
+    }
   }
 
   const stopQuietly = () => {
@@ -349,6 +584,8 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     snapshot(): ChatSnapshot {
       const chosen = target()
       const last = entries.at(-1)
+      const stale = attachment !== null && !isCurrent(attachment)
+      shownStale = stale
       return {
         conversationId,
         isPrivate: deps.isPrivate,
@@ -360,12 +597,35 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
           model: entry.model,
           truncated: entry.truncated,
           error: entry.error,
+          attachment: entry.attachment,
         })),
         streaming: run !== null,
         model: chosen?.model ?? null,
         hasProviders: deps.registry.providers().length > 0,
         canRegenerate: run === null && last?.role === 'assistant',
         full: isFull(),
+        attachment:
+          attachment === null
+            ? null
+            : {
+                kind: attachment.kind,
+                title: attachment.title,
+                url: attachmentUrl(attachment.url),
+                chars: attachment.text.length,
+                truncated: attachment.truncated,
+                id: attachment.id,
+                text: attachment.text,
+                stale,
+              },
+        confirmation:
+          confirmation === null
+            ? null
+            : {
+                id: confirmation.id,
+                providerName: confirmation.providerName,
+                content: confirmation.content,
+                canRemember: !deps.isPrivate,
+              },
       }
     },
 
@@ -374,23 +634,10 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       if (normalized.trim() === '' || normalized.length > limits.maxInputLength) {
         throw new RangeError('a chat message must be non-empty and within the input limit')
       }
-      if (isFull() || totalLength() + normalized.length >= limits.maxConversationLength) {
-        return 'full'
-      }
-      const prepared = prepare()
-      if ('outcome' in prepared) return prepared.outcome
-      entries.push({
-        id: nextId++,
-        role: 'user',
-        text: normalized,
-        status: 'complete',
-        model: null,
-        truncated: false,
-        error: null,
-        context: options.context ?? [],
-      })
-      start(prepared.chosen, prepared.release)
-      return 'sent'
+      return dispatch(
+        { kind: 'send', text: normalized, attachmentId: options.attachmentId ?? null },
+        null,
+      )
     },
 
     stop() {
@@ -398,24 +645,81 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     },
 
     regenerate() {
-      if (run !== null) return 'busy'
-      if (entries.at(-1)?.role !== 'assistant') return 'nothing'
-      const prepared = prepare()
-      if ('outcome' in prepared) return prepared.outcome
-      entries.pop()
-      start(prepared.chosen, prepared.release)
-      return 'sent'
+      return dispatch({ kind: 'regenerate' }, null)
+    },
+
+    attach(input) {
+      const id = nextAttachmentId++
+      attachment = { ...input, id }
+      confirmation = null
+      changed()
+      return id
+    },
+
+    removeAttachment(id) {
+      if (attachment?.id !== id) return false
+      attachment = null
+      // A confirmation of a message with this attachment has nothing left to send.
+      if (confirmation?.action.kind === 'send' && confirmation.action.attachmentId === id) {
+        confirmation = null
+      }
+      changed()
+      return true
+    },
+
+    confirm(id, remember) {
+      const pending = confirmation
+      if (pending?.id !== id) return 'nothing'
+      confirmation = null
+      // The destination must still be the one the card named (the provider may have been
+      // changed or re-pointed meanwhile): if not, nothing is sent, and a new card asks for
+      // the new one (or the send goes ahead if it needs no confirmation, e.g. a local model).
+      const chosen = target()
+      const { destination } = pending
+      if (chosen !== null && destinationOf(chosen).key !== destination.key) {
+        const outcome = dispatch(pending.action, null)
+        if (outcome !== 'sent') changed()
+        return outcome
+      }
+      const outcome = dispatch(pending.action, destination.key)
+      // The choice is stored with the send it was made for; a private window never stores it.
+      if (
+        outcome === 'sent' &&
+        remember &&
+        !deps.isPrivate &&
+        destination.location === 'remote' &&
+        destination.origin !== null
+      ) {
+        page.remember(destination.providerId, destination.origin)
+      }
+      if (outcome !== 'sent') changed()
+      return outcome
+    },
+
+    cancelConfirmation(id) {
+      if (confirmation?.id !== id) return false
+      confirmation = null
+      changed()
+      return true
+    },
+
+    pagesChanged() {
+      if (attachment === null) return
+      if (!isCurrent(attachment) !== shownStale) changed()
     },
 
     reset() {
       stopQuietly()
       conversationId = deps.newConversationId()
       entries = []
+      attachment = null
+      confirmation = null
       changed()
     },
 
     selectModel(selection) {
       selected = { providerId: selection.providerId, modelId: selection.modelId }
+      recheckConfirmation()
       changed()
     },
 
@@ -423,6 +727,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       if (selected !== null && deps.registry.provider(selected.providerId) === null) {
         selected = null
       }
+      recheckConfirmation()
       // An answer from a provider that was just removed stops, and says why (its key may
       // have been deleted, or its endpoint changed).
       if (run !== null && deps.registry.provider(run.providerId) === null) {

@@ -72,21 +72,28 @@ test.describe('browser UI renderer', () => {
     )
     expect(globals.groupKeys).toEqual(['move', 'onEdit', 'showContextMenu', 'update'])
     // P2-2: the chat is typed intents on the window's own conversation; links open by a URL
-    // main checks again (http(s) only, D-117).
+    // main checks again (http(s) only, D-117). P2-3: page actions carry no page content: main
+    // reads the window's own active tab (D-120).
     expect(globals.chatKeys).toEqual([
+      'attachPage',
+      'cancelSend',
+      'confirmSend',
       'copyText',
       'getState',
       'listModels',
       'newChat',
       'onDelta',
       'onFocusInput',
+      'onNotice',
       'onStateChanged',
       'openLink',
       'openSettings',
       'regenerate',
+      'removeAttachment',
       'selectModel',
       'send',
       'stop',
+      'summarizePage',
     ])
     expect({
       require: globals.require,
@@ -220,14 +227,23 @@ test.describe('dainamo:// protocol', () => {
         })
         try {
           await win.loadURL(url).catch(() => undefined)
-          const body = (await win.webContents.executeJavaScript(
-            'document.body ? document.body.innerText.slice(0, 200) : ""',
-          )) as string
-          const hasApp = (await win.webContents.executeJavaScript(
-            // Rendered by React, so the page's scripts loaded through the request gate.
-            '(document.querySelector("#root")?.childElementCount ?? 0) > 0',
-          )) as boolean
-          return { hasApp, notFound: body.includes('Not found') }
+          // React renders after the load event: wait (up to 5 s) for the app's first render
+          // or the "Not found" page, whichever the response was, before looking.
+          const state = (await win.webContents.executeJavaScript(
+            `new Promise((resolve) => {
+              const started = Date.now()
+              const look = () => {
+                const body = document.body ? document.body.innerText.slice(0, 200) : ''
+                // Rendered by React, so the page's scripts loaded through the request gate.
+                const hasApp = (document.querySelector('#root')?.childElementCount ?? 0) > 0
+                const notFound = body.includes('Not found')
+                if (hasApp || notFound || Date.now() - started > 5000) resolve({ hasApp, notFound })
+                else setTimeout(look, 25)
+              }
+              look()
+            })`,
+          )) as { hasApp: boolean; notFound: boolean }
+          return state
         } finally {
           win.destroy()
         }

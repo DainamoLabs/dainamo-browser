@@ -2,6 +2,7 @@ import { safeChatLinkUrl } from '@shared/chat'
 import { isOpenableUrl } from '@shared/security/openable-url'
 import type { ChatService } from '../../ai/chat/chat-service'
 import type { ChatSession } from '../../ai/chat/chat-session'
+import type { PageActions } from '../../ai/page/page-actions'
 import { IpcRejection, type IpcRouter } from '../router'
 
 export interface ChatHandlerDeps {
@@ -11,6 +12,8 @@ export interface ChatHandlerDeps {
   /** Opens Settings → AI from the window. */
   readonly openSettings: (uiId: number) => void
   readonly copyText: (text: string) => Promise<void> | void
+  /** Page awareness (P2-3): reads the sender window's active tab on these intents only. */
+  readonly pageActions: Pick<PageActions, 'attach' | 'summarize'>
 }
 
 /**
@@ -35,9 +38,34 @@ export function registerChatHandlers(router: IpcRouter, deps: ChatHandlerDeps): 
   }
 
   router.handle('chat:get-state', (_request, { senderId }) => sessionOf(senderId).snapshot())
-  router.handle('chat:send', ({ conversationId, text }, { senderId }) => {
+  router.handle('chat:send', ({ conversationId, text, attachmentId }, { senderId }) => {
     if (text.trim() === '') throw new IpcRejection('invalid-request', 'the message is empty')
-    return { outcome: owned(senderId, conversationId).send(text) }
+    return {
+      outcome: owned(senderId, conversationId).send(
+        text,
+        attachmentId === undefined ? {} : { attachmentId },
+      ),
+    }
+  })
+  // Page awareness (P2-3, D-120 to D-122): main reads the page of the sender window's active
+  // tab itself; the browser UI sends no page data, only the intent.
+  router.handle('chat:attach-page', ({ conversationId }, { senderId }) =>
+    deps.pageActions.attach(senderId, owned(senderId, conversationId)),
+  )
+  router.handle('chat:summarize-page', ({ conversationId }, { senderId }) =>
+    deps.pageActions.summarize(senderId, owned(senderId, conversationId)),
+  )
+  router.handle('chat:remove-attachment', ({ conversationId, attachmentId }, { senderId }) => {
+    owned(senderId, conversationId).removeAttachment(attachmentId)
+  })
+  router.handle(
+    'chat:confirm-send',
+    ({ conversationId, confirmationId, remember }, { senderId }) => ({
+      outcome: owned(senderId, conversationId).confirm(confirmationId, remember),
+    }),
+  )
+  router.handle('chat:cancel-send', ({ conversationId, confirmationId }, { senderId }) => {
+    owned(senderId, conversationId).cancelConfirmation(confirmationId)
   })
   router.handle('chat:stop', ({ conversationId }, { senderId }) => {
     owned(senderId, conversationId).stop()

@@ -6,6 +6,10 @@ import type { EventTarget, IpcRouter } from '../../ipc/router'
 import type { Logger } from '../../logging'
 import type { ModelListing } from '../model-listing'
 import type { ModelRegistry } from '../model-registry-types'
+import { createPageActions, type PageActions } from '../page/page-actions'
+import type { PageConsentStore } from '../page/page-consent'
+import type { ReadableTab } from '../page/page-reader'
+import { isSamePage, type PageSource } from '../page/page-text'
 import { createChatService, type ChatService } from './chat-service'
 
 /** What the chat needs of a window's tabs. */
@@ -29,11 +33,34 @@ export interface ChatSetupDeps {
   readonly openSidebar: () => Promise<void>
   /** Gives a window's browser UI the keyboard focus. */
   readonly focusUi: (uiId: number) => void
+  /** Page awareness (P2-3, D-120 to D-123). */
+  readonly page: ChatPageDeps
   readonly log: Logger
+}
+
+export interface ChatPageDeps {
+  /** A readable tab of window `uiId`: its active one, or the one with webContents `contentsId`. */
+  readonly tab: (
+    uiId: number,
+    which: 'active' | { readonly contentsId: number },
+  ) => ReadableTab | undefined
+  /** What tab `tabId` of window `uiId` shows now (undefined if it is not in that window). */
+  readonly current: (
+    uiId: number,
+    tabId: number,
+  ) => Pick<PageSource, 'contentsId' | 'document' | 'url'> | undefined
+  /** "Don't ask again" choices (D-122). */
+  readonly consent: Pick<PageConsentStore, 'has' | 'allow'>
+  /** A provider's endpoint origin, which a choice is bound to (null if unknown). */
+  readonly providerOrigin: (providerId: string) => string | null
+  /** The language "Translate to …" names. */
+  readonly language: () => string
 }
 
 export interface ChatFeature {
   readonly service: ChatService
+  /** The page context menu's AI items (P2-3). */
+  readonly pageActions: Pick<PageActions, 'fromMenu'>
   dispose(): void
 }
 
@@ -54,7 +81,23 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
       log.warn('could not send a chat event', { channel, error })
     }
   }
+  const { page } = deps
   const service = createChatService({
+    page: {
+      isCurrent: (uiId, source) => isSamePage(source, page.current(uiId, source.tabId)),
+      originOf: (providerId) => page.providerOrigin(providerId),
+      consented: (providerId, origin) => page.consent.has(providerId, origin),
+      remember: (providerId, origin) => {
+        // Only for the address the user confirmed, if the provider still has it.
+        if (page.providerOrigin(providerId) !== origin) {
+          log.warn('not remembering a page text choice: the provider moved meanwhile')
+          return
+        }
+        page.consent.allow(providerId, origin).catch((error: unknown) => {
+          log.error('could not remember a page text choice', { error })
+        })
+      },
+    },
     registry: deps.registry,
     listing: deps.listing,
     isWindow: (uiId) => windows.has(uiId),
@@ -67,8 +110,29 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
     },
     log,
   })
+  const pageActions = createPageActions({
+    session: (uiId) => service.session(uiId),
+    activeTab: (uiId) => page.tab(uiId, 'active'),
+    tabOf: (uiId, contentsId) => page.tab(uiId, { contentsId }),
+    openSidebar: () => {
+      // Like the sidebar's toolbar button, this changes the app-wide setting (D-128).
+      deps.openSidebar().catch((error: unknown) => {
+        log.error('could not open the AI sidebar', { error })
+      })
+    },
+    focus: (uiId, input) => {
+      deps.focusUi(uiId)
+      if (input) emit(uiId, 'chat:focus-input', {})
+    },
+    notify: (uiId, result) => {
+      emit(uiId, 'chat:notice', result)
+    },
+    language: page.language,
+    log,
+  })
   registerChatHandlers(router, {
     service,
+    pageActions,
     openLink: (uiId, url) => {
       const tabs = windows.get(uiId)
       if (tabs === undefined) return false
@@ -98,6 +162,7 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
   })
   return {
     service,
+    pageActions,
     dispose() {
       service.dispose()
     },

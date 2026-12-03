@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Copy, RotateCcw } from 'lucide-react'
+import { AlertCircle, Check, Copy, FileText, RotateCcw, TextQuote } from 'lucide-react'
 import type { ChatMessageState } from '@shared/ipc/contract'
 import { Button } from '../../../ui/components/Button'
 import { IconButton } from '../../../ui/components/IconButton'
@@ -12,7 +12,7 @@ import {
   regenerateAnswer,
   setLinkPreview,
 } from '../../state/chat'
-import { failureCopy } from './chat-copy'
+import { charactersText, failureCopy } from './chat-copy'
 
 /**
  * One message. The user's text is shown as typed (plain text); an answer is model output,
@@ -30,6 +30,7 @@ export function ChatMessage({
   if (message.role === 'user') {
     return (
       <div data-testid="chat-message" data-role="user" className="group flex flex-col items-end">
+        {message.attachment !== null && <SentAttachment attachment={message.attachment} />}
         <div className="max-w-[92%] rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
           {message.text}
         </div>
@@ -165,5 +166,59 @@ function CopyButton({ text, label }: { readonly text: string; readonly label: st
         <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
       )}
     </IconButton>
+  )
+}
+
+/** What a sent message carried from a page (P2-3): its title, address and size. */
+function SentAttachment({
+  attachment,
+}: {
+  readonly attachment: NonNullable<ChatMessageState['attachment']>
+}) {
+  const page = attachment.kind === 'page'
+  const Icon = page ? FileText : TextQuote
+  return (
+    <>
+      <SentAttachmentLine attachment={attachment} page={page} Icon={Icon} />
+      {attachment.quote !== null && (
+        <blockquote
+          data-testid="chat-message-quote"
+          tabIndex={0}
+          aria-label="The selected text that was sent"
+          className="mb-1 max-h-32 max-w-[92%] overflow-y-auto rounded-md border-l-2 border-border-strong bg-surface-1 px-2 py-1 text-[12px] leading-relaxed whitespace-pre-wrap text-text-muted [overflow-wrap:anywhere] [unicode-bidi:plaintext]"
+        >
+          {attachment.quote}
+        </blockquote>
+      )}
+    </>
+  )
+}
+
+function SentAttachmentLine({
+  attachment,
+  page,
+  Icon,
+}: {
+  readonly attachment: NonNullable<ChatMessageState['attachment']>
+  readonly page: boolean
+  readonly Icon: typeof FileText
+}) {
+  return (
+    <div
+      data-testid="chat-message-attachment"
+      data-kind={attachment.kind}
+      title={attachment.url}
+      className="mb-1 flex max-w-[92%] items-center gap-1.5 rounded-md border border-border bg-surface-1 px-2 py-1 text-[11px] text-text-muted"
+    >
+      <Icon size={12} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
+      <span className="min-w-0 truncate [unicode-bidi:plaintext]">
+        {page ? 'Page: ' : 'Selection from: '}
+        {attachment.title}
+      </span>
+      <span className="shrink-0 text-text-subtle">
+        · {charactersText(attachment.chars)}
+        {attachment.truncated ? ' (cut)' : ''}
+      </span>
+    </div>
   )
 }

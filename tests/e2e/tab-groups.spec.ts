@@ -135,7 +135,11 @@ const openTabs = async (paths: readonly string[] = ['/a', '/b', '/c', '/d']) => 
   await expect.poll(() => strip()).toEqual([...paths])
 }
 
-/** Presses the mouse on `from`, drags it in steps through `points`, then releases it. */
+/**
+ * Presses the mouse on `from`, drags it in steps through `points`, then releases it. A drag
+ * that moves a window's last tabs elsewhere closes that window, which can happen before the
+ * release reaches it: the rest of the gesture is then moot, and the callers check the result.
+ */
 const dragMouse = async (
   page: Page,
   from: { x: number; y: number },
@@ -143,8 +147,12 @@ const dragMouse = async (
 ) => {
   await page.mouse.move(from.x, from.y)
   await page.mouse.down()
-  for (const point of points) await page.mouse.move(point.x, point.y, { steps: 6 })
-  await page.mouse.up()
+  try {
+    for (const point of points) await page.mouse.move(point.x, point.y, { steps: 6 })
+    await page.mouse.up()
+  } catch (error) {
+    if (!page.isClosed()) throw error
+  }
 }
 
 const centreOf = async (page: Page, testId: string, index: number) => {

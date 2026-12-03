@@ -5,9 +5,11 @@ import { fakeFetch, respond, type FakeFetch } from '../../ai/adapters/test-suppo
 import { createModelListing } from '../../ai/model-listing'
 import { createModelRegistry } from '../../ai/model-registry'
 import { createProviderStore, type ProviderStore } from '../../ai/provider-store'
+import { createPageConsentStore, type PageConsentStore } from '../../ai/page/page-consent'
 import { createTestCipher } from '../../passwords/login-cipher'
+import { createAiPageConsentRepository } from '../../storage/ai-page-consent-repository'
 import { createAiProviderRepository } from '../../storage/ai-provider-repository'
-import { openTestDatabase } from '../../storage/testing'
+import { openTestDatabase, testLogger } from '../../storage/testing'
 import { registerAiHandlers } from './ai'
 import { createTestRouter, forbidden, invalid, SENDERS, type TestRouter } from './test-router'
 
@@ -15,14 +17,16 @@ const KEY = 'sk-ipc-test-abcdefghij0987'
 let router: TestRouter
 let store: ProviderStore
 let fetch: FakeFetch
+let pageConsent: PageConsentStore
 
 const silent = { info: () => undefined, warn: () => undefined, error: () => undefined }
 
 beforeEach(async () => {
   router = createTestRouter()
   let next = 0
+  const db = openTestDatabase()
   store = await createProviderStore({
-    repository: createAiProviderRepository(openTestDatabase()),
+    repository: createAiProviderRepository(db),
     cipher: createTestCipher(),
     fixedBaseUrl: (kind: ProviderKind) => PROVIDER_PRESETS[kind].defaultBaseUrl,
     newId: (kind) => `${kind}-${(next++).toString(16).padStart(12, '0')}`,
@@ -53,7 +57,12 @@ beforeEach(async () => {
     log: silent,
   })
   const listing = createModelListing({ registry, log: silent })
-  registerAiHandlers(router.router, { store, registry, listing, log: silent })
+  pageConsent = await createPageConsentStore({
+    repository: createAiPageConsentRepository(db),
+    now: () => 1,
+    log: testLogger(),
+  })
+  registerAiHandlers(router.router, { store, registry, listing, pageConsent, log: silent })
 })
 
 const ok = (value: unknown) => ({ ok: true, value })
@@ -208,6 +217,7 @@ describe('AI IPC (P2-1)', () => {
       ['ai:list-models', { id }],
       ['ai:set-default-model', { selection: { providerId: id, modelId: 'gpt' } }],
       ['ai:set-default-model', { selection: null }],
+      ['ai:ask-before-page-text', { id }],
     ]
     const others = [
       SENDERS.chrome,
@@ -230,6 +240,26 @@ describe('AI IPC (P2-1)', () => {
     // Nothing changed and nothing was contacted.
     expect(store.list()).toMatchObject([{ id, name: 'OpenAI', enabled: true, hasKey: false }])
     expect(fetch.requests).toHaveLength(0)
+  })
+
+  it('shows and resets "Don’t ask again" for page text, bound to the provider’s origin (D-122)', async () => {
+    const id = await addProvider('anthropic')
+    const shown = async () => {
+      const result = (await settings('ai:get-providers')) as {
+        value: { providers: { id: string; pageTextWithoutAsking: boolean }[] }
+      }
+      return result.value.providers.find((provider) => provider.id === id)?.pageTextWithoutAsking
+    }
+    expect(await shown()).toBe(false)
+    expect(await pageConsent.allow(id, 'https://elsewhere.example')).toBe(true)
+    // Given for another origin: it does not count for this provider.
+    expect(await shown()).toBe(false)
+    expect(await pageConsent.allow(id, 'https://api.anthropic.com')).toBe(true)
+    expect(await shown()).toBe(true)
+    expect(await settings('ai:ask-before-page-text', { id })).toEqual(ok(undefined))
+    expect(await shown()).toBe(false)
+    expect(pageConsent.has(id, 'https://api.anthropic.com')).toBe(false)
+    expect(await settings('ai:ask-before-page-text', { id: 'not an id' })).toMatchObject(invalid)
   })
 
   it('reuses the picker’s listing for a minute, refreshes on request, and shares concurrent calls', async () => {

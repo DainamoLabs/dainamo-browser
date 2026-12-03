@@ -25,8 +25,12 @@ built around these principles:
 > those models: a model picker that shows whether a message stays on your machine or is
 > sent to a provider, safe rendering of model output (no HTML, no images, links open only
 > on a click) and conversations kept in memory only. The new-tab page's Ask AI sends a
-> question to that chat, naming the model and where it goes before you press Enter. Page
-> awareness arrives next (see the
+> question to that chat, naming the model and where it goes before you press Enter. The
+> chat can read the page you are on when you ask: "Ask about this page" attaches its text
+> (you see exactly what will be sent), "Summarize page" sends it with a summary request,
+> and the context menu explains, translates or rewrites selected text. Form fields and
+> common kinds of hidden text are skipped, and page text goes to a cloud provider only
+> after you confirm it (see the
 > [roadmap](docs/roadmap.md) and [Phase 2 plan](docs/phase-2-plan.md)). Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned.

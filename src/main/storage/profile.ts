@@ -18,6 +18,10 @@ import { FAVICON_STORE_LIMITS, createFaviconStore, type FaviconStore } from './f
 import { createHistoryRepository } from './history-repository'
 import { createLoginRepository, type LoginRepository } from './login-repository'
 import { createAiProviderRepository, type AiProviderRepository } from './ai-provider-repository'
+import {
+  createAiPageConsentRepository,
+  type AiPageConsentRepository,
+} from './ai-page-consent-repository'
 import { MIGRATIONS } from './migrations'
 import { createMutedSiteRepository } from './muted-site-repository'
 import { createSessionRepository, type SessionRepository } from './session-repository'
@@ -43,6 +47,8 @@ export interface ProfileStorage {
   readonly logins: LoginRepository
   /** Model providers and their encrypted API keys (P2-1, D-112). */
   readonly aiProviders: AiProviderRepository
+  /** Providers allowed to receive page text without asking (P2-3, D-122). */
+  readonly aiPageConsents: AiPageConsentRepository
   /** Final paths of downloads a crash or forced quit cut off (their partial files remain). */
   readonly interruptedDownloads: readonly string[]
   close(): void
@@ -121,6 +127,7 @@ export function openProfileStorage(userDataDir: string, log: Logger): Promise<Pr
         adblockExceptions,
         logins: createLoginRepository(db),
         aiProviders: createAiProviderRepository(db),
+        aiPageConsents: createAiPageConsentRepository(db),
         interruptedDownloads: recovered.interrupted,
         close: () => {
           if (db.isOpen) db.close()
