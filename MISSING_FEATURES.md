@@ -216,7 +216,7 @@ or smaller.
     first.
   - Never run on Windows or Linux, and not tried on real sites (fixtures only). The OS
     keychain itself is never used by automated tests (e2e uses the D-109 substitute).
-- **AI features: leftovers (Phase 2).** Shipped in P2-1 to P2-5 (D-110 to D-134): model
+- **AI features: leftovers (Phases 2 and 3).** Shipped in P2-1 to P2-5 (D-110 to D-134): model
   connections, streaming chat in the sidebar, page awareness and selected-text actions,
   Ask AI from the new tab, and LLM Hub. Deliberately missing or not done:
   - **Never used with a real model or a real LLM Hub**: every test uses fixture servers
@@ -230,6 +230,9 @@ or smaller.
     window's tabs (not other regular windows'), at most 8 pages per message sharing 100,000
     characters evenly (no relevance-based cutting); the tab list has at most 100 tabs and
     lists no tab groups. Messages were stored as format version 2 (D-144), now 3 (D-149).
+  - **Tab organization (P3-4, D-150 to D-154)**: only from the tab strip's menu, with the
+    default model; ungrouped, unpinned http(s) and Dainamo tabs only (at most 100); no undo
+    (tab groups have none; the panel says what Apply does); no "Name this group".
   - **Research across pages (P3-3, D-145 to D-149)**: open pages only (2 to 8, attached
     first); nothing is searched or fetched (Phase 4). The local budget is a fixed 24,000
     characters, not the model's real context; the per-page path's notes are only as good as
@@ -250,6 +253,13 @@ or smaller.
   - Providers can't be reordered; Anthropic requests send no temperature (API version
     2026-10-21).
   - Windows and Linux only tested by CI.
+
+- **Internal page script blocked once on Linux (race).** In P3-3's CI run the packaged Linux
+  smoke test logged "blocked internal resource request" for the new-tab page's own script,
+  with the requesting frame's URL not yet readable (`internal-request-gate.ts` fails closed
+  when `details.frame.url` is not a `dainamo://` URL). A re-run passed. The gate is right to
+  fail closed, but a user could see a blank internal page until a reload; the fix needs a
+  safe way to identify an internal frame that has not committed its URL yet (needs review).
 
 ## Bigger gaps
 

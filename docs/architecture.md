@@ -1711,7 +1711,10 @@ composer (Research toggle)              main (ChatSession of the window)
   `citations.ts` (resolution and quote checks).
 - `ChatSession` keeps a run's research state on its entry (sources with their bindings and
   the text sent, progress) and stops a run whose destination changes (`modelsChanged`). A
-  research run holds one stream-gate slot. `failureOfThrown` moved to `chat-failures.ts`.
+  research run holds one stream-gate slot, but its per-page steps may have up to 2 requests
+  in flight, so `CHAT_LIMITS.maxConcurrentStreams` (4) bounds concurrent chats and runs, not
+  open provider connections (at most 2 per run). `failureOfThrown` moved to
+  `chat-failures.ts`.
 - Stored messages are format version 3 (`conversation-format.ts`), adding the answer's
   `research` record and still reading versions 1 and 2 (D-149). Bindings are not stored.
 - `setup.ts` gives the handlers `switchTab` (the window's `TabManager.has`/`activate`);

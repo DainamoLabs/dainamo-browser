@@ -7,6 +7,15 @@ sources, and the AI can suggest how to organize tabs. Scope comes from
 D-110–D-134) without weakening any invariant in [security.md](security.md). As before, a
 milestone's status says "done" only for work that is implemented and tested.
 
+**Phase 3 status: done (2026-12-03).** P3-1 to P3-4 are merged, each after an independent
+security review and a green CI run on macOS, Windows and Linux. P3-3's final run passed only
+after its Linux packaged smoke test was re-run: the first attempt logged the new-tab page's
+own script being blocked by the internal request gate while the frame's URL was not yet
+readable, a race in code that predates Phase 3 (listed in
+[MISSING_FEATURES.md](../MISSING_FEATURES.md)). Open across the phase: nothing was tried with
+a real model or on real sites (fixture servers and pages only), and Windows and Linux were
+tested only by CI. Leftovers are listed in MISSING_FEATURES.md ("AI features: leftovers").
+
 ## Ground rules
 
 Phase 2's ground rules still apply: nothing leaves the machine unless the user configured a
