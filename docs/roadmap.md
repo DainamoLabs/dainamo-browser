@@ -6,7 +6,7 @@
 | ----- | -------------------------- | -------------------------------------------------------------- |
 | 1     | Browser foundation         | **done**, see [phase-1-plan.md](phase-1-plan.md) (also D1–D17) |
 | 2     | AI integration             | **done** (P2-1–P2-5), see [phase-2-plan.md](phase-2-plan.md)   |
-| 3     | Contextual intelligence    | not started                                                    |
+| 3     | Contextual intelligence    | **in progress**, see [phase-3-plan.md](phase-3-plan.md)        |
 | 4     | Agentic browsing           | not started                                                    |
 | 5     | Memory and personalization | not started                                                    |
 | 6     | Public release             | not started                                                    |

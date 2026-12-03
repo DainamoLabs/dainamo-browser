@@ -1,0 +1,164 @@
+# Phase 3 implementation plan — Contextual intelligence
+
+Goal: the AI works with more than one page and one sitting. Conversations are kept, the
+user can choose which tabs the AI sees, questions can be answered across several pages with
+sources, and the AI can suggest how to organize tabs. Scope comes from
+[roadmap.md](roadmap.md), "Phase 3". It builds on Phase 2 ([phase-2-plan.md](phase-2-plan.md),
+D-110–D-134) without weakening any invariant in [security.md](security.md). As before, a
+milestone's status says "done" only for work that is implemented and tested.
+
+## Ground rules
+
+Phase 2's ground rules still apply: nothing leaves the machine unless the user configured a
+provider and asked for something; providers run in main; keys only through `safeStorage`;
+page text and model output are untrusted; `src/core` stays Electron-free. In addition:
+
+- **No model call without a user action.** No automatic titles, summaries, suggestions or
+  background indexing through a model. One user action may make several model requests
+  (P3-3), but the UI then says how many and to whom before they start, shows progress, and
+  can cancel them.
+- **What the AI sees is always visible and chosen by the user.** Page text, tab titles and
+  addresses enter a request only after the user attached or confirmed them, and the UI shows
+  exactly what goes (P2-3's chip rules, D-121). Every attachment stays bound to the page it
+  showed: a stale one is never silently replaced by what the tab shows now.
+- **Sending to a remote provider asks first** (D-122): page text and, new in Phase 3, lists of
+  tab titles and addresses. The confirmation names the provider and what goes.
+- **Private windows never write AI data to the profile** (conversations, consents, anything),
+  and never see regular windows' tabs or conversations, nor the other way round.
+- **Stored AI data is local browsing data.** It lives in the profile's SQLite database, the
+  user can delete it (per item and through Clear browsing data), and it never leaves the
+  machine except as part of a request the user makes. Text loaded back from storage is as
+  untrusted as when it arrived: the same rendering rules and framing apply.
+- **Model output never acts by itself.** Structured output (P3-4's group suggestions, P3-3's
+  citations) is parsed with bounded zod schemas, checked against what was offered, and only
+  shown as a proposal or a link; the user applies it. Phase 4 (agents) is out of scope.
+
+## Milestones and order
+
+| Milestone | What                            | Decisions   | Migration         | Starts after |
+| --------- | ------------------------------- | ----------- | ----------------- | ------------ |
+| P3-1      | Saved conversations             | D-135–D-139 | 015               | kickoff      |
+| P3-4      | AI tab organization             | D-150–D-154 | next free, if any | kickoff      |
+| P3-2      | Choosing which tabs the AI sees | D-140–D-144 | next free, if any | P3-1 merged  |
+| P3-3      | Research across pages           | D-145–D-149 | next free, if any | P3-2 merged  |
+
+P3-1 and P3-4 run in parallel: they touch different code (the chat and its storage, against
+the tab strip and tab groups). P3-2 and P3-3 change the same chat session and composer as
+P3-1, so they follow it in order. Migrations stay contiguous: a milestone takes the next
+free number when it is merged and renumbers if another milestone took it first. Decision
+numbers are reserved per milestone; unused ones stay unused.
+
+## Milestones
+
+### P3-1 — Saved conversations
+
+Chats survive closing the window and restarting Dainamo. Replaces D-115's "in memory only"
+for regular windows.
+
+- **Storage:** conversations and their messages in SQLite (migration 015), written by main as
+  the chat changes (bounded, batched; never on every streamed delta). What is stored: the
+  messages, the model and provider each answer came from (by id plus a display name kept for
+  when the provider is removed), timestamps, and page attachments (title, URL, character
+  count, truncation, and the text that was sent, so follow-up questions still have it).
+  Bounds: per-message and per-conversation size, and a cap on the number of conversations
+  (oldest unpinned dropped, or a clear message; decide and record it).
+- **Titles without a model:** the first question, shortened. The user can rename. No model
+  call writes titles.
+- **Sidebar:** a conversation list (newest first, with search over titles and text), open,
+  rename, delete, and New chat. The chat shows when a past conversation is reopened. A
+  conversation open in one window and opened in another must not end up with two diverging
+  copies (decide: move it, or open read-only; record it).
+- **Consents after a reopen:** D-122's "already sent to this destination" records are not
+  stored; continuing a reopened conversation that carries page text asks again before it
+  goes to a remote provider (a stored "Don't ask again" for that provider still applies).
+- **Deleting:** per conversation, all conversations (Settings → AI), and a new "AI
+  conversations" kind in Clear browsing data (with its time range). Removing a provider keeps
+  the conversations that used it, labelled with the stored name.
+- **Setting:** "Save AI conversations" (default on). Turning it off stops saving and offers to
+  delete what is stored; the sidebar then says chats are not kept, as now.
+- **Private windows:** unchanged from D-115: memory only, never listed, never stored, and they
+  never see the regular list.
+- **Seam for P3-2 and P3-3:** the stored message format allows several attachments per
+  message (tabs, a tab list, research sources), even if P3-1 only writes one page.
+
+**Status: planned.**
+
+### P3-2 — Choosing which tabs the AI sees
+
+The user can attach several tabs to a question, not only the current page.
+
+- **Tab picker** in the sidebar ("Add tabs"): the window's tabs with title and icon, chosen
+  with checkboxes; keyboard accessible. Only tabs of the same window kind (a private window
+  sees its own tabs, a regular window the regular windows' tabs; decide whether other
+  regular windows are included). Reading uses P2-3's isolated-world reader (D-120) per tab,
+  on the user's action only; unloaded (discarded) tabs say so and offer to load them first,
+  never load silently.
+- **Each attached tab is its own chip** with D-121's staleness rules, D-120's refusals, and
+  its own preview. A total size budget across tabs (decide and justify) with per-tab
+  truncation shown before sending.
+- **Tab list as context:** optionally attach "My open tabs" (titles and addresses only, no
+  page text) so the user can ask which tab had something. Addresses are shown before
+  sending and bounded.
+- **Remote confirmation** (D-122) names the provider and lists what goes (the pages, or the
+  tab list); a stored "Don't ask again" covers page text and, separately, tab lists (decide
+  whether one choice or two; record it).
+- **Saved conversations** store multi-tab attachments through P3-1's format.
+- `PageActionsDeps.siteAllowed` stays the hook for site exceptions; nothing sets it yet.
+
+**Status: planned.**
+
+### P3-3 — Research across pages
+
+One question answered across several pages, with each claim linked to its source.
+
+- **Sources:** the tabs attached through P3-2 (open pages only). Opening search results or
+  fetching new pages by itself is Phase 4 and stays out.
+- **Answer with citations:** the answer cites sources with numbered markers. Markers are
+  checked in main against the sources that were sent: an unknown number is dropped or shown
+  as invalid, never turned into a link to somewhere else. A citation opens (switches to) its
+  tab; if the model quotes a passage, main checks that the quote occurs in that source's
+  text and marks quotes it cannot find.
+- **Pages that do not fit** in one request: a per-page step (extract what is relevant to the
+  question) and a final step that combines them. Before starting, the UI says how many
+  requests go to which model (local or remote); it shows progress ("Reading page 2 of 5"),
+  can cancel, and reports pages that failed without failing the rest.
+- **Remote confirmation** as in P3-2, once for the whole research request.
+- Results are a normal conversation turn (saved by P3-1), with the sources listed.
+
+**Status: planned.**
+
+### P3-4 — AI tab organization
+
+The AI suggests tab groups for the window's tabs; nothing changes until the user applies
+them.
+
+- **Entry points:** "Organize tabs with AI" in the tab strip's context menu (and in the
+  sidebar or command menu if it fits; decide). Uses the default model.
+- **What is sent:** the titles and addresses of the window's ungrouped tabs (bounded count
+  and lengths), never page text. Tabs are offered to the model by short numbers, not real
+  tab ids. Remote providers: a confirmation that names the provider and says how many tab
+  titles and addresses go, with "Don't ask again for <provider>" stored per provider (as in
+  D-122, private windows always ask and never store).
+- **Output:** a bounded JSON proposal (group names, colours from the existing palette, tab
+  numbers), validated with zod; unknown or repeated numbers are dropped; names are cleaned
+  (length, bidi and control characters). Models that cannot produce valid JSON get a clear
+  error, not a partial apply.
+- **Preview:** a panel listing the proposed groups; the user can rename, uncheck groups or
+  tabs, and apply. Applying uses the existing tab-group operations (D5 era), as one step
+  that can be undone where tab groups already support it. Tabs closed or moved meanwhile
+  are skipped, never mixed up.
+- **Optional, if small:** "Name this group" for an existing group (same rules, one group's
+  tab titles).
+
+**Status: planned.**
+
+## Testing (every milestone)
+
+No real model, provider or internet in tests: P2-1's fixture servers and P2-2's fake models
+(D-119), fixture pages for page text. Unit tests for storage and bounds, parsing of model
+output, IPC (valid, invalid, wrong surface), and private-window rules; e2e for the user
+flows, asserting what the fixture model server received. Each milestone mutation-checks its
+key guards (for example: a private window writing a conversation, a stale attachment being
+sent, an unknown citation becoming a link, a proposal applied without the user's click).
+All four touch IPC and model requests, so each gets the full process: an independent
+security review and one green CI run on macOS, Windows and Linux before merging.

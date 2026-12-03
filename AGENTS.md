@@ -12,12 +12,11 @@ Philosophy: **Your web. Your models. Your rules.**
   chatbot.
 - It should feel like a polished consumer product, not an admin dashboard.
 
-Current phase: **between Phase 2 and Phase 3.** Phase 1 (browser foundation), the
-daily-driver milestones D1–D17 and Phase 2 (AI integration, P2-1–P2-5) are done; Phase 3
-(contextual intelligence) has no plan yet. See [docs/roadmap.md](docs/roadmap.md) and
-[docs/phase-2-plan.md](docs/phase-2-plan.md). Do not build Phase 3+ features (agents,
-persistent conversations, semantic memory) unless asked. Leave clean interfaces for them
-instead.
+Current phase: **Phase 3 — contextual intelligence.** Phase 1 (browser foundation), the
+daily-driver milestones D1–D17 and Phase 2 (AI integration, P2-1–P2-5) are done. See
+[docs/roadmap.md](docs/roadmap.md) and [docs/phase-3-plan.md](docs/phase-3-plan.md). Do not
+build Phase 4+ features (agents, autonomous browsing, semantic memory) unless asked. Leave
+clean interfaces for them instead.
 
 Dainamo talks to model servers over their HTTP APIs. It never starts or stops model server
 processes itself; process management belongs to a dedicated manager such as LLM Hub (P2-5).
@@ -31,6 +30,7 @@ processes itself; process management belongs to a dedicated manager such as LLM 
 | [docs/decisions.md](docs/decisions.md)       | before reversing a design choice. Add a new entry when you make one.                                         |
 | [docs/phase-1-plan.md](docs/phase-1-plan.md) | to see milestone scope and status (Phase 1 and daily-driver milestones D1–D17)                               |
 | [docs/phase-2-plan.md](docs/phase-2-plan.md) | to see Phase 2 (AI integration) milestones, their shared seams and status                                    |
+| [docs/phase-3-plan.md](docs/phase-3-plan.md) | to see Phase 3 (contextual intelligence) milestones, their ground rules, order and status                    |
 | [docs/development.md](docs/development.md)   | to set up a machine, run tests, build installers or debug a failing setup                                    |
 | [MISSING_FEATURES.md](MISSING_FEATURES.md)   | to see what still stands between Dainamo and a daily-driver browser, before planning new work                |
 
