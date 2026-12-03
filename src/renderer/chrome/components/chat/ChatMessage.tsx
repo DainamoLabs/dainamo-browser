@@ -1,5 +1,5 @@
-import { AlertCircle, Check, Copy, FileText, RotateCcw, TextQuote } from 'lucide-react'
-import type { ChatMessageState } from '@shared/ipc/contract'
+import { AlertCircle, Check, Copy, FileText, List, RotateCcw, TextQuote } from 'lucide-react'
+import type { ChatMessageAttachment, ChatMessageState } from '@shared/ipc/contract'
 import { Button } from '../../../ui/components/Button'
 import { IconButton } from '../../../ui/components/IconButton'
 import { cx } from '../../../ui/cx'
@@ -12,7 +12,7 @@ import {
   regenerateAnswer,
   setLinkPreview,
 } from '../../state/chat'
-import { charactersText, failureCopy } from './chat-copy'
+import { charactersText, failureCopy, tabsText } from './chat-copy'
 
 /**
  * One message. The user's text is shown as typed (plain text); an answer is model output,
@@ -30,7 +30,14 @@ export function ChatMessage({
   if (message.role === 'user') {
     return (
       <div data-testid="chat-message" data-role="user" className="group flex flex-col items-end">
-        {message.attachment !== null && <SentAttachment attachment={message.attachment} />}
+        {message.attachments.map((attachment, index) =>
+          attachment.kind === 'tab-list' ? (
+            // A message's attachments never change or move.
+            <SentTabList key={index} attachment={attachment} />
+          ) : (
+            <SentAttachment key={index} attachment={attachment} />
+          ),
+        )}
         <div className="max-w-[92%] rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
           {message.text}
         </div>
@@ -169,12 +176,38 @@ function CopyButton({ text, label }: { readonly text: string; readonly label: st
   )
 }
 
-/** What a sent message carried from a page (P2-3): its title, address and size. */
-function SentAttachment({
+type SentPage = Extract<ChatMessageAttachment, { kind: 'page' | 'selection' }>
+
+/** The "My open tabs" a sent message carried (P3-2): how many tabs, and on request each line. */
+function SentTabList({
   attachment,
 }: {
-  readonly attachment: NonNullable<ChatMessageState['attachment']>
+  readonly attachment: Extract<ChatMessageAttachment, { kind: 'tab-list' }>
 }) {
+  return (
+    <details
+      data-testid="chat-message-tab-list"
+      className="mb-1 max-w-[92%] rounded-md border border-border bg-surface-1 px-2 py-1 text-[11px] text-text-muted"
+    >
+      <summary className="flex cursor-default items-center gap-1.5">
+        <List size={12} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
+        Open tabs: titles and addresses of {tabsText(attachment.tabs.length)}
+      </summary>
+      <ol className="mt-1 max-h-40 list-none overflow-y-auto leading-relaxed">
+        {attachment.tabs.map((tab, index) => (
+          // Lines can repeat; the list never changes.
+          <li key={index} className="[overflow-wrap:anywhere] [unicode-bidi:plaintext]">
+            {index + 1}. {tab.title === '' ? '(no title)' : tab.title}
+            {tab.address !== '' && ` — ${tab.address}`}
+          </li>
+        ))}
+      </ol>
+    </details>
+  )
+}
+
+/** What a sent message carried from a page (P2-3): its title, address and size. */
+function SentAttachment({ attachment }: { readonly attachment: SentPage }) {
   const page = attachment.kind === 'page'
   const Icon = page ? FileText : TextQuote
   return (
@@ -199,7 +232,7 @@ function SentAttachmentLine({
   page,
   Icon,
 }: {
-  readonly attachment: NonNullable<ChatMessageState['attachment']>
+  readonly attachment: SentPage
   readonly page: boolean
   readonly Icon: typeof FileText
 }) {

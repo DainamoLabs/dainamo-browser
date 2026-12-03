@@ -55,6 +55,10 @@ profile for the Electron binary, see [Continuous integration](#continuous-integr
 | `npm run test:packaged` | checks the packaged app in `dist/` and smoke-tests it (needs `dist:dir`)   |
 | `npm run brand:icons`   | re-renders `resources/icons` from `resources/brand/dainamo-app-icon.svg`   |
 
+`npm run lint` runs ESLint with a 4 GB heap (`--max-old-space-size=4096`): type-aware
+linting holds the TypeScript programs of every environment at once, and at P3-2 it passed
+Node's default of about 2 GB on CI's macOS runners (out of memory).
+
 The `dist*` scripts run `scripts/dist.ts`, which passes any extra arguments after `--` to
 electron-builder (`--universal`, `--x64`, `--arm64`, `--dir`, …; `--publish` is refused)
 and then runs `scripts/verify-package.ts`.

@@ -39,7 +39,7 @@ page text and model output are untrusted; `src/core` stays Electron-free. In add
 | --------- | ------------------------------- | ----------- | ----------------- | ------------ |
 | P3-1      | Saved conversations             | D-135–D-139 | 015               | kickoff      |
 | P3-4      | AI tab organization             | D-150–D-154 | 016               | kickoff      |
-| P3-2      | Choosing which tabs the AI sees | D-140–D-144 | next free, if any | P3-1 merged  |
+| P3-2      | Choosing which tabs the AI sees | D-140–D-144 | none              | P3-1 merged  |
 | P3-3      | Research across pages           | D-145–D-149 | next free, if any | P3-2 merged  |
 
 P3-1 and P3-4 run in parallel: they touch different code (the chat and its storage, against
@@ -141,7 +141,52 @@ The user can attach several tabs to a question, not only the current page.
 - **Saved conversations** store multi-tab attachments through P3-1's format.
 - `PageActionsDeps.siteAllowed` stays the hook for site exceptions; nothing sets it yet.
 
-**Status: planned.**
+**Status: done (2026-12-03).** Decisions D-140 to D-144; no migration (the tab-list choice is
+P3-4's `ai_tab_list_consents`, 016; the stored format is versioned JSON). Verified results
+(macOS arm64 locally, plus the `CI` workflow run of this commit on `p3-2-tab-context`: all six
+jobs green on macOS, Windows and Linux):
+
+- `npm run check`: 245 unit test files, 3,164 tests pass. New: `shareBudget` and the budget
+  bounds; `src/shared/tab-list.ts` (address stripping, title safety, bounds, line format),
+  now also behind P3-4's `organizerTitle`/`organizerAddress`, whose tests pass unchanged;
+  the session (several tabs each framed, a stale or unknown id refusing the whole send, the
+  shared budget equal to what the chips show and computed over what a send carries, chip
+  replacement and the 8-page limit, the tab list framed and never in the system prompt,
+  consent per kind with local, remote, private, stored and earlier-content cases, a card
+  naming an earlier tab list when one page follows, records saved as sent); stored format v2
+  round trip, v1 still read, bad tab lists refused; `PageActions` (own window only, other
+  windows' ids `missing`, unloaded tabs loaded only with `load` for one tab, site exceptions
+  re-checked after a load, limit, `busy`, a replaced conversation); `nextLoadEnd`; the copy;
+  and the IPC handlers (valid calls, invalid payloads including `load` with two ids, wrong
+  surfaces, another window's tab id, and none of the tab channels reading or loading for
+  another window's conversation).
+- e2e `chat-tabs.spec.ts` (5 tests, fixture pages and model servers): two picked tabs reach
+  the model as two framed blocks and a third tab's text never does; a background tab that
+  navigates makes its chip stale and the send is refused; "My open tabs" sends titles and
+  host-and-path addresses only (no query string or fragment) and the multi-tab conversation
+  reopens after a relaunch; a discarded tab is not loaded (no webContents) until "Load and
+  attach"; a remote provider gets one card listing the pages and the tab list, "Don't ask
+  again" stores each kind (`ai_page_consents`, `ai_tab_list_consents`) and is honoured in
+  a new chat, a private window's picker lists only its tabs, and its card offers no
+  checkbox and stores nothing; a tab list sent to a local model and one page then sent to a
+  remote one get a card that lists the page and "Tab lists from earlier in this chat".
+  `page-ai.spec.ts` (notice text) and `security.spec.ts` (bridge keys) updated. Full suite:
+  287 passed, 1 skipped.
+- Mutation checks (each restored): skipping the staleness check fails four unit tests;
+  resolving a tab id outside the sender window fails the page-actions and IPC tests; adding
+  the query string to tab-list addresses fails four unit tests and the e2e tab-list test;
+  dropping earlier content from a one-page card fails the session test and the e2e card test.
+- An independent security review found no critical or high issues; its medium (the card
+  omitting earlier content), lows (re-checking site exceptions after a load, the other-window
+  test for the tab channels, `load` for one tab only) and nits are fixed.
+
+Type-aware linting outgrew Node's default heap (about 2 GB) on CI's macOS runner with this
+change (main was just under it locally), so `npm run lint` now runs ESLint with a 4 GB heap.
+
+Limitations: only the sidebar's own window's tabs are offered; the budget is shared evenly
+(no relevance-based cutting); a conversation holds 200,000 characters (D-116), so about two
+full 8-tab messages fill it; messages are written as format v2, which an older Dainamo skips
+and deletes (D-144). Windows and Linux are tested by CI only, never by hand.
 
 ### P3-3 — Research across pages
 

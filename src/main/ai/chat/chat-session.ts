@@ -4,30 +4,44 @@ import {
   CHAT_TIMEOUTS,
   cleanChatLabel,
   cleanConversationTitle,
+  CONSENT_KINDS,
   conversationTitleFrom,
   MAX_ERROR_DETAIL_LENGTH,
   type ChatFailure,
   type ChatMessageStatus,
   type ChatSendOutcome,
+  type ConsentKind,
+  type PageConfirmationContent,
 } from '@shared/chat'
 import type {
+  ChatAttachment,
+  ChatConfirmation,
   ChatDelta,
   ChatMessageAttachment,
   ChatModel,
   ChatSnapshot,
 } from '@shared/ipc/contract'
-import { attachmentUrl } from '@shared/page-context'
-import type { PageConfirmationContent } from '@shared/chat'
+import {
+  attachmentHost,
+  attachmentUrl,
+  cutAt,
+  MAX_MESSAGE_PAGE_TEXT,
+  MAX_PAGES_PER_MESSAGE,
+  shareBudget,
+} from '@shared/page-context'
+import { TAB_LIST_SOURCE, tabListText, type TabListEntry } from '@shared/tab-list'
 import type { Logger } from '../../logging'
 import type { ModelRegistry, ModelSelection } from '../model-registry-types'
 import { needsPageConfirmation } from '../page/page-consent'
 import type { PageAttachmentInput, PageSource } from '../page/page-text'
 import { buildChatRequest, type ChatTurn, type UntrustedTextPart } from './chat-request'
 import type {
+  AttachmentRecord,
   ConversationRecord,
   MessageRecord,
   PageRecord,
   RestoredConversation,
+  TabListRecord,
 } from './conversation-record'
 
 export interface ChatLimits {
@@ -52,13 +66,16 @@ export interface PageAccess {
   isCurrent(source: PageSource): boolean
   /** The provider's endpoint origin now (null when unknown, e.g. a test provider). */
   originOf(providerId: string): string | null
-  /** Whether the user chose "Don't ask again" for the provider at this origin. */
-  consented(providerId: string, origin: string | null): boolean
   /**
-   * Stores "Don't ask again" for the provider at the origin the user confirmed (the session
-   * never calls it when private).
+   * Whether the user chose "Don't ask again" for the provider at this origin, for page text
+   * (D-122) or for tab lists (P3-2, D-143): two separate choices.
    */
-  remember(providerId: string, origin: string): void
+  consented(providerId: string, origin: string | null, kind: ConsentKind): boolean
+  /**
+   * Stores "Don't ask again" of `kind` for the provider at the origin the user confirmed (the
+   * session never calls it when private).
+   */
+  remember(providerId: string, origin: string, kind: ConsentKind): void
 }
 
 const NO_PAGE_ACCESS: PageAccess = {
@@ -123,6 +140,11 @@ export interface SendOptions {
    * session's attachment and its tab still shows that page; otherwise `page-changed`.
    */
   readonly attachmentId?: number
+  /**
+   * The attachments the user saw with the message (P3-2): each must still be attached and
+   * current, or nothing is sent (`page-changed`). Joined with `attachmentId`.
+   */
+  readonly attachmentIds?: readonly number[]
 }
 
 export interface ChatSession {
@@ -133,11 +155,19 @@ export interface ChatSession {
   stop(): void
   regenerate(): ChatSendOutcome
   /**
-   * Attaches page text or a selection to the next message, replacing any attachment (and
-   * any pending confirmation). Returns the attachment's id.
+   * Attaches page text or a selection to the next message (P2-3; several pages, P3-2): a page
+   * replaces the chip of the same tab, a selection replaces the selection. Any pending
+   * confirmation is dropped. Returns the attachment's id. Throws past
+   * `MAX_PAGES_PER_MESSAGE` pages (callers check `canAttachPage`).
    */
   attach(input: PageAttachmentInput): number
-  /** Removes the attachment if `id` is it; false otherwise. */
+  /** Whether a page of tab `tabId` can be attached (a free place, or its own chip to replace). */
+  canAttachPage(tabId: number): boolean
+  /** Attaches "My open tabs" (P3-2, D-142), replacing an earlier one. Returns its id. */
+  attachTabList(list: { readonly tabs: readonly TabListEntry[]; readonly leftOut: number }): number
+  /** The tabs whose page a current chip holds (the picker marks them). */
+  attachedTabs(): ReadonlySet<number>
+  /** Removes the attachment if `id` is one; false otherwise. */
   removeAttachment(id: number): boolean
   /**
    * The user's answer to the pending confirmation (D-122): sends what waited, after checking
@@ -180,11 +210,11 @@ interface Entry {
   truncated: boolean
   error: { readonly code: ChatFailure; readonly detail: string } | null
   /** What the message carried, with its text (saved with it, P3-1). */
-  readonly pages: readonly PageRecord[]
+  readonly pages: readonly AttachmentRecord[]
   /** `pages` as the model receives them. */
   readonly context: readonly UntrustedTextPart[]
-  /** What the message carried from a page, as the conversation shows it. */
-  readonly attachment: ChatMessageAttachment | null
+  /** What the message carried, as the conversation shows it. */
+  readonly attachments: readonly ChatMessageAttachment[]
   /** When it was added (ms since epoch). */
   readonly at: number
   /**
@@ -194,32 +224,55 @@ interface Entry {
   readonly sentTo: Set<string>
 }
 
-interface Attachment extends PageAttachmentInput {
+interface PageAttachment extends PageAttachmentInput {
   readonly id: number
 }
 
+interface TabListAttachment {
+  readonly id: number
+  readonly kind: 'tab-list'
+  readonly tabs: readonly TabListEntry[]
+  readonly leftOut: number
+}
+
+type Attachment = PageAttachment | TabListAttachment
+
+const isPage = (attachment: Attachment): attachment is PageAttachment =>
+  attachment.kind !== 'tab-list'
+
 /** What waits for the user's confirmation: a message, or answering the last one again. */
 type PendingAction =
-  | { readonly kind: 'send'; readonly text: string; readonly attachmentId: number | null }
+  | { readonly kind: 'send'; readonly text: string; readonly attachmentIds: readonly number[] }
   | { readonly kind: 'regenerate' }
 
 interface Confirmation {
   readonly id: number
   /** The destination the card named: answering it sends only there (D-122). */
   readonly destination: Destination
-  readonly providerName: string
-  readonly content: PageConfirmationContent
+  /** What the card shows: the provider, what goes, the choices "Don't ask again" stores. */
+  readonly card: Omit<ChatConfirmation, 'id' | 'canRemember'>
   readonly action: PendingAction
 }
 
 /**
  * An attachment as the model receives it: one `untrusted-text` part whose text carries the
  * page's title and address with its text (all of it from the page, so all of it untrusted;
- * D-113 frames it).
+ * D-113 frames it). A tab list (P3-2, D-142) is its numbered titles and stripped addresses.
  */
 export function attachmentContext(
-  attachment: Pick<PageRecord, 'kind' | 'title' | 'url' | 'text'>,
+  attachment: Pick<PageRecord, 'kind' | 'title' | 'url' | 'text'> | TabListRecord,
 ): UntrustedTextPart {
+  if (attachment.kind === 'tab-list') {
+    const more =
+      attachment.leftOut > 0 ? `\n(${String(attachment.leftOut)} more tabs are not listed.)` : ''
+    return {
+      kind: 'untrusted-text',
+      text:
+        "The user's open browser tabs: titles and addresses only, no page text.\n\n" +
+        `${tabListText(attachment.tabs)}${more}`,
+      source: TAB_LIST_SOURCE,
+    }
+  }
   const url = attachmentUrl(attachment.url)
   const heading =
     attachment.kind === 'page'
@@ -232,7 +285,10 @@ export function attachmentContext(
   }
 }
 
-function attachmentInfo(attachment: PageRecord): ChatMessageAttachment {
+function attachmentInfo(attachment: AttachmentRecord): ChatMessageAttachment {
+  if (attachment.kind === 'tab-list') {
+    return { kind: 'tab-list', tabs: [...attachment.tabs], leftOut: attachment.leftOut }
+  }
   return {
     kind: attachment.kind,
     title: attachment.title,
@@ -243,20 +299,64 @@ function attachmentInfo(attachment: PageRecord): ChatMessageAttachment {
   }
 }
 
-/** What an attachment is saved as: no tab, webContents or document, only what was sent. */
-function pageRecordOf(attachment: PageAttachmentInput): PageRecord {
+/**
+ * What an attachment is sent and saved as: no tab, webContents or document, only what was
+ * sent. A page's text is cut to `cap`, its share of the message's budget (D-141).
+ */
+function recordOf(attachment: Attachment, cap: number): AttachmentRecord {
+  if (attachment.kind === 'tab-list') {
+    return { kind: 'tab-list', tabs: [...attachment.tabs], leftOut: attachment.leftOut }
+  }
+  const cut = attachment.text.length > cap
   return {
     kind: attachment.kind,
     title: attachment.title,
     url: attachmentUrl(attachment.url),
-    text: attachment.text,
-    truncated: attachment.truncated,
+    text: cut ? cutAt(attachment.text, cap).trimEnd() : attachment.text,
+    truncated: attachment.truncated || cut,
   }
+}
+
+/**
+ * Each page's and selection's allowed text length, by attachment id: together the
+ * attachments of one message share its budget (D-141). A send is computed over exactly the
+ * attachments it carries; the chips over all of them, which is what the composer sends, so a
+ * chip's preview is what goes, and a quick action's page (Summarize, a menu action) is never
+ * cut to make room for chips it does not carry.
+ */
+function capsOf(list: readonly Attachment[]): ReadonlyMap<number, number> {
+  const pages = list.filter(isPage)
+  const caps = shareBudget(
+    pages.map((page) => page.text.length),
+    MAX_MESSAGE_PAGE_TEXT,
+  )
+  return new Map(pages.map((page, index) => [page.id, caps[index] ?? 0]))
+}
+
+/** The stored choices (D-143) these records need: page text, tab lists, or both. */
+function kindsOf(records: readonly AttachmentRecord[]): ConsentKind[] {
+  const kinds = new Set(
+    records.map((record) => (record.kind === 'tab-list' ? 'tab-list' : 'page-text')),
+  )
+  // A fixed order, so the card and what is remembered do not depend on attach order.
+  return CONSENT_KINDS.filter((kind) => kinds.has(kind))
+}
+
+/** What a confirmation is about: the new message's records, or earlier content only. */
+function confirmationContent(
+  records: readonly AttachmentRecord[],
+  earlier: boolean,
+): PageConfirmationContent {
+  const [only] = records
+  if (only === undefined) return 'conversation'
+  // Earlier content going too is listed with the new message's (D-143): the card names all of
+  // what goes, never only the new attachment.
+  if (records.length > 1 || earlier) return 'several'
+  return only.kind
 }
 
 /** A saved message as the session keeps it (`sentTo` empty: consents are not saved, D-138). */
 function entryOf(message: MessageRecord): Entry {
-  const first = message.attachments[0]
   return {
     id: message.id,
     role: message.role,
@@ -267,8 +367,7 @@ function entryOf(message: MessageRecord): Entry {
     error: message.error,
     pages: message.attachments,
     context: message.attachments.map(attachmentContext),
-    // The conversation shows a message's first attachment (P3-1 writes one at most).
-    attachment: first === undefined ? null : attachmentInfo(first),
+    attachments: message.attachments.map(attachmentInfo),
     at: message.at,
     sentTo: new Set(),
   }
@@ -363,14 +462,17 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
   let run: Run | null = null
   let disposed = false
   const page = deps.page ?? NO_PAGE_ACCESS
-  /** Page text or a selection for the next message (P2-3), until sent or removed. */
-  let attachment: Attachment | null = null
+  /**
+   * What the next message carries, in the order attached (P2-3; P3-2: several pages, one
+   * selection, one tab list), until sent or removed.
+   */
+  let attachments: Attachment[] = []
   /** A send waiting for the user to confirm page text going to a remote provider. */
   let confirmation: Confirmation | null = null
   let nextAttachmentId = 1
   let nextConfirmationId = 1
-  /** Whether the last snapshot showed the attachment stale (to tell the UI when it goes). */
-  let shownStale = false
+  /** The stale attachments the last snapshot showed (to tell the UI when one goes stale). */
+  let shownStale = ''
 
   const changed = () => {
     if (!disposed) deps.onChange()
@@ -519,7 +621,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       error: null,
       pages: [],
       context: [],
-      attachment: null,
+      attachments: [],
       at: now(),
       sentTo: new Set(),
     }
@@ -557,30 +659,46 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     }
   }
 
-  /** Whether the attachment's tab still shows its page (false without one). */
-  const isCurrent = (current: Attachment) => page.isCurrent(current)
+  /** Whether a page attachment's tab still shows its page (a tab list is never stale). */
+  const isCurrent = (current: Attachment) => !isPage(current) || page.isCurrent(current)
+
+  /** The ids of the attachments that are stale now, as one comparable string. */
+  const staleKey = () =>
+    attachments
+      .filter((current) => !isCurrent(current))
+      .map((current) => String(current.id))
+      .join(',')
 
   /**
-   * Sends a message or answers the last one again (D-121, D-122). The attachment must be the
-   * one the user saw and still current. If the request would carry page content to a remote
-   * provider that has not received it in this conversation, and the user has not chosen
-   * "Don't ask again" for it (or the window is private), it waits for a confirmation instead;
-   * `confirmedFor` is the destination (`Destination.key`) the user just confirmed.
+   * Sends a message or answers the last one again (D-121, D-122; several attachments, P3-2).
+   * The attachments must be the ones the user saw and all still current. If the request
+   * would carry page content or a tab list to a remote provider that has not received it in
+   * this conversation, and the user has not chosen "Don't ask again" for that kind of content
+   * (or the window is private), it waits for a confirmation instead; `confirmedFor` is the
+   * destination (`Destination.key`) the user just confirmed.
    */
   const dispatch = (action: PendingAction, confirmedFor: string | null): ChatSendOutcome => {
     if (run !== null) return 'busy'
-    let attached: Attachment | null = null
+    let records: AttachmentRecord[] = []
+    let sentIds: ReadonlySet<number> = new Set()
     if (action.kind === 'send') {
-      if (action.attachmentId !== null) {
-        if (attachment?.id !== action.attachmentId) return 'page-changed'
-        attached = attachment
-        if (!isCurrent(attached)) {
-          confirmation = null
-          changed()
-          return 'page-changed'
-        }
+      const ids = new Set(action.attachmentIds)
+      const attached = attachments.filter((current) => ids.has(current.id))
+      // Every attachment the user saw must still be here, and every page still current.
+      if (attached.length !== ids.size) return 'page-changed'
+      if (!attached.every(isCurrent)) {
+        confirmation = null
+        changed()
+        return 'page-changed'
       }
-      const context = attached === null ? 0 : attachmentContext(attached).text.length
+      // Cut to each page's share of the budget over exactly what this send carries (D-141).
+      const caps = capsOf(attached)
+      records = attached.map((current) => recordOf(current, caps.get(current.id) ?? 0))
+      sentIds = ids
+      const context = records.reduce(
+        (size, record) => size + attachmentContext(record).text.length,
+        0,
+      )
       if (
         isFull() ||
         totalLength() + action.text.length + context >= limits.maxConversationLength
@@ -593,24 +711,36 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     const chosen = target()
     if (chosen === null) return 'no-model'
     const destination = destinationOf(chosen)
-    // Page content the request carries that this destination has not received yet.
-    const unsent = entries.some(
-      (entry) => entry.context.length > 0 && !entry.sentTo.has(destination.key),
-    )
-    if (
-      (attached !== null || unsent) &&
-      confirmedFor !== destination.key &&
+    // Content earlier messages carry that this destination has not received yet.
+    const unsent = entries
+      .filter((entry) => entry.pages.length > 0 && !entry.sentTo.has(destination.key))
+      .flatMap((entry) => entry.pages)
+    // Page text and tab lists are separate stored choices (D-143): each kind going asks
+    // unless the user chose "Don't ask again" for that kind.
+    const asks = kindsOf([...records, ...unsent]).filter((kind) =>
       needsPageConfirmation({
         location: destination.location,
         isPrivate: deps.isPrivate,
-        consented: page.consented(destination.providerId, destination.origin),
-      })
-    ) {
+        consented: page.consented(destination.providerId, destination.origin, kind),
+      }),
+    )
+    if (asks.length > 0 && confirmedFor !== destination.key) {
+      const tabList = records.find((record) => record.kind === 'tab-list')
       confirmation = {
         id: nextConfirmationId++,
         destination,
-        providerName: chosen.model.providerName,
-        content: attached?.kind ?? 'conversation',
+        card: {
+          providerName: chosen.model.providerName,
+          content: confirmationContent(records, unsent.length > 0),
+          pages: records.flatMap((record) =>
+            record.kind === 'tab-list'
+              ? []
+              : [{ kind: record.kind, title: record.title, host: attachmentHost(record.url) }],
+          ),
+          tabs: tabList === undefined ? null : tabList.tabs.length,
+          earlier: kindsOf(unsent),
+          asks,
+        },
         action,
       }
       changed()
@@ -620,7 +750,6 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     if (release === null) return 'busy'
     confirmation = null
     if (action.kind === 'send') {
-      const pages = attached === null ? [] : [pageRecordOf(attached)]
       entries.push({
         id: nextId++,
         role: 'user',
@@ -629,16 +758,16 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
         model: null,
         truncated: false,
         error: null,
-        pages,
-        context: pages.map(attachmentContext),
-        attachment: pages[0] === undefined ? null : attachmentInfo(pages[0]),
+        pages: records,
+        context: records.map(attachmentContext),
+        attachments: records.map(attachmentInfo),
         at: now(),
         sentTo: new Set(),
       })
       // The first question names the conversation (D-137); never a model call.
       title ??= conversationTitleFrom(action.text)
       // Attaching is per message.
-      if (attached !== null) attachment = null
+      attachments = attachments.filter((current) => !sentIds.has(current.id))
     } else {
       entries.pop()
     }
@@ -700,8 +829,13 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     snapshot(): ChatSnapshot {
       const chosen = target()
       const last = entries.at(-1)
-      const stale = attachment !== null && !isCurrent(attachment)
-      shownStale = stale
+      shownStale = staleKey()
+      // What the composer sends: all of its chips. While a card waits, the send it holds.
+      const pending =
+        confirmation?.action.kind === 'send' ? new Set(confirmation.action.attachmentIds) : null
+      const caps = capsOf(
+        pending === null ? attachments : attachments.filter((current) => pending.has(current.id)),
+      )
       return {
         conversationId,
         isPrivate: deps.isPrivate,
@@ -715,35 +849,42 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
           model: entry.model,
           truncated: entry.truncated,
           error: entry.error,
-          attachment: entry.attachment,
+          attachments: [...entry.attachments],
         })),
         streaming: run !== null,
         model: chosen?.model ?? null,
         hasProviders: deps.registry.providers().length > 0,
         canRegenerate: run === null && last?.role === 'assistant',
         full: isFull(),
-        attachment:
-          attachment === null
-            ? null
-            : {
-                kind: attachment.kind,
-                title: attachment.title,
-                url: attachmentUrl(attachment.url),
-                chars: attachment.text.length,
-                truncated: attachment.truncated,
-                id: attachment.id,
-                text: attachment.text,
-                stale,
-              },
+        attachments: attachments.map((current): ChatAttachment => {
+          if (!isPage(current)) {
+            return {
+              kind: 'tab-list',
+              id: current.id,
+              tabs: [...current.tabs],
+              leftOut: current.leftOut,
+            }
+          }
+          // Exactly what a send carries: the text cut to its share (D-141).
+          const sent = recordOf(current, caps.get(current.id) ?? 0)
+          if (sent.kind === 'tab-list') throw new Error('a page attachment became a tab list')
+          return {
+            kind: current.kind,
+            title: current.title,
+            url: sent.url,
+            chars: sent.text.length,
+            truncated: sent.truncated,
+            id: current.id,
+            text: sent.text,
+            stale: !isCurrent(current),
+            shared: sent.text.length < current.text.length,
+            tabId: current.tabId,
+          }
+        }),
         confirmation:
           confirmation === null
             ? null
-            : {
-                id: confirmation.id,
-                providerName: confirmation.providerName,
-                content: confirmation.content,
-                canRemember: !deps.isPrivate,
-              },
+            : { id: confirmation.id, ...confirmation.card, canRemember: !deps.isPrivate },
       }
     },
 
@@ -752,10 +893,11 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       if (normalized.trim() === '' || normalized.length > limits.maxInputLength) {
         throw new RangeError('a chat message must be non-empty and within the input limit')
       }
-      return dispatch(
-        { kind: 'send', text: normalized, attachmentId: options.attachmentId ?? null },
-        null,
-      )
+      const ids = [
+        ...(options.attachmentId === undefined ? [] : [options.attachmentId]),
+        ...(options.attachmentIds ?? []),
+      ]
+      return dispatch({ kind: 'send', text: normalized, attachmentIds: ids }, null)
     },
 
     stop() {
@@ -767,18 +909,59 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     },
 
     attach(input) {
+      // A page replaces its own tab's chip; a selection replaces the selection.
+      const replaces = (current: Attachment) =>
+        isPage(current) &&
+        current.kind === input.kind &&
+        (input.kind === 'selection' || current.tabId === input.tabId)
+      const kept = attachments.filter((current) => !replaces(current))
+      if (
+        input.kind === 'page' &&
+        kept.filter((current) => current.kind === 'page').length >= MAX_PAGES_PER_MESSAGE
+      ) {
+        throw new RangeError('a message carries at most MAX_PAGES_PER_MESSAGE pages')
+      }
       const id = nextAttachmentId++
-      attachment = { ...input, id }
+      attachments = [...kept, { ...input, id }]
       confirmation = null
       changed()
       return id
     },
 
+    canAttachPage(tabId) {
+      const pages = attachments.filter((current) => current.kind === 'page')
+      return (
+        pages.length < MAX_PAGES_PER_MESSAGE ||
+        pages.some((current) => isPage(current) && current.tabId === tabId)
+      )
+    },
+
+    attachTabList(list) {
+      const id = nextAttachmentId++
+      attachments = [
+        ...attachments.filter((current) => current.kind !== 'tab-list'),
+        { kind: 'tab-list', id, tabs: list.tabs, leftOut: list.leftOut },
+      ]
+      confirmation = null
+      changed()
+      return id
+    },
+
+    attachedTabs() {
+      return new Set(
+        attachments
+          .filter(isPage)
+          .filter((current) => current.kind === 'page' && isCurrent(current))
+          .map((current) => current.tabId),
+      )
+    },
+
     removeAttachment(id) {
-      if (attachment?.id !== id) return false
-      attachment = null
-      // A confirmation of a message with this attachment has nothing left to send.
-      if (confirmation?.action.kind === 'send' && confirmation.action.attachmentId === id) {
+      if (!attachments.some((current) => current.id === id)) return false
+      attachments = attachments.filter((current) => current.id !== id)
+      // A confirmation of a message with attachments no longer names what would go: this one
+      // is gone, or the others' shares of the budget changed (D-141).
+      if (confirmation?.action.kind === 'send' && confirmation.action.attachmentIds.length > 0) {
         confirmation = null
       }
       changed()
@@ -808,7 +991,10 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
         destination.location === 'remote' &&
         destination.origin !== null
       ) {
-        page.remember(destination.providerId, destination.origin)
+        // Only the choices the card asked about (D-143): page text, tab lists, or both.
+        for (const kind of pending.card.asks) {
+          page.remember(destination.providerId, destination.origin, kind)
+        }
       }
       if (outcome !== 'sent') changed()
       return outcome
@@ -822,8 +1008,8 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     },
 
     pagesChanged() {
-      if (attachment === null) return
-      if (!isCurrent(attachment) !== shownStale) changed()
+      if (attachments.length === 0 && shownStale === '') return
+      if (staleKey() !== shownStale) changed()
     },
 
     reset() {
@@ -831,7 +1017,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       conversationId = deps.newConversationId()
       entries = []
       title = null
-      attachment = null
+      attachments = []
       confirmation = null
       changed()
     },
@@ -842,7 +1028,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       entries = conversation.messages.map(entryOf)
       nextId = Math.max(conversation.nextId, ...entries.map((entry) => entry.id + 1), 1)
       title = conversation.title
-      attachment = null
+      attachments = []
       confirmation = null
       changed()
     },

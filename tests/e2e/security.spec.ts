@@ -74,9 +74,12 @@ test.describe('browser UI renderer', () => {
     // P2-2: the chat is typed intents on the window's own conversation; links open by a URL
     // main checks again (http(s) only, D-117). P2-3: page actions carry no page content: main
     // reads the window's own active tab (D-120). P3-1: saved conversations by their ids
-    // (regular windows only; main refuses a private one).
+    // (regular windows only; main refuses a private one). P3-2: tabs by id, of the sender
+    // window only (main reads them itself); the tab list is built by main.
     expect(globals.chatKeys).toEqual([
       'attachPage',
+      'attachTabList',
+      'attachTabs',
       'cancelSend',
       'confirmSend',
       'copyText',
@@ -84,6 +87,7 @@ test.describe('browser UI renderer', () => {
       'getState',
       'listConversations',
       'listModels',
+      'listTabs',
       'newChat',
       'onConversationsChanged',
       'onDelta',

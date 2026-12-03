@@ -6,7 +6,7 @@ import type { EventTarget, IpcRouter } from '../../ipc/router'
 import type { Logger } from '../../logging'
 import type { ModelListing } from '../model-listing'
 import type { ModelRegistry } from '../model-registry-types'
-import { createPageActions, type PageActions } from '../page/page-actions'
+import { createPageActions, type PageActions, type WindowTab } from '../page/page-actions'
 import type { PageConsentStore } from '../page/page-consent'
 import type { ReadableTab } from '../page/page-reader'
 import { isSamePage, type PageSource } from '../page/page-text'
@@ -64,12 +64,20 @@ export interface ChatPageDeps {
     uiId: number,
     tabId: number,
   ) => Pick<PageSource, 'contentsId' | 'document' | 'url'> | undefined
-  /** "Don't ask again" choices (D-122). */
+  /** "Don't ask again" choices for page text (D-122). */
   readonly consent: Pick<PageConsentStore, 'has' | 'allow'>
+  /** "Don't ask again" choices for tab lists (P3-2, D-143), a separate stored choice. */
+  readonly tabListConsent: Pick<PageConsentStore, 'has' | 'allow'>
   /** A provider's endpoint origin, which a choice is bound to (null if unknown). */
   readonly providerOrigin: (providerId: string) => string | null
   /** The language "Translate to …" names. */
   readonly language: () => string
+  /** Window `uiId`'s own tabs (the tab picker and "My open tabs", P3-2). */
+  readonly windowTabs: (uiId: number) => readonly WindowTab[]
+  /** Tab `tabId` of window `uiId` with a page, readable. */
+  readonly tabById: (uiId: number, tabId: number) => ReadableTab | undefined
+  /** Loads unloaded tab `tabId` of window `uiId` and waits for it (P3-2's "Load and attach"). */
+  readonly loadTab: (uiId: number, tabId: number) => Promise<boolean>
 }
 
 export interface ChatFeature {
@@ -120,15 +128,18 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
     page: {
       isCurrent: (uiId, source) => isSamePage(source, page.current(uiId, source.tabId)),
       originOf: (providerId) => page.providerOrigin(providerId),
-      consented: (providerId, origin) => page.consent.has(providerId, origin),
-      remember: (providerId, origin) => {
+      // Page text and tab lists are separate stored choices (D-143).
+      consented: (providerId, origin, kind) =>
+        (kind === 'tab-list' ? page.tabListConsent : page.consent).has(providerId, origin),
+      remember: (providerId, origin, kind) => {
         // Only for the address the user confirmed, if the provider still has it.
         if (page.providerOrigin(providerId) !== origin) {
-          log.warn('not remembering a page text choice: the provider moved meanwhile')
+          log.warn('not remembering a choice: the provider moved meanwhile', { kind })
           return
         }
-        page.consent.allow(providerId, origin).catch((error: unknown) => {
-          log.error('could not remember a page text choice', { error })
+        const store = kind === 'tab-list' ? page.tabListConsent : page.consent
+        store.allow(providerId, origin).catch((error: unknown) => {
+          log.error('could not remember a choice', { kind, error })
         })
       },
     },
@@ -162,6 +173,9 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
       emit(uiId, 'chat:notice', result)
     },
     language: page.language,
+    windowTabs: page.windowTabs,
+    tabById: page.tabById,
+    loadTab: page.loadTab,
     log,
   })
   registerChatHandlers(router, {

@@ -1,4 +1,5 @@
 import { CHAT_FAILURES } from './chat'
+import { TAB_LIST_LIMITS } from './tab-list'
 
 /**
  * AI tab organization (P3-4, D-150 to D-154): the default model suggests tab groups for a
@@ -10,10 +11,10 @@ export const TAB_ORGANIZER_LIMITS = {
   maxTabs: 100,
   /** Fewer ungrouped tabs than this: nothing to organize. */
   minTabs: 2,
-  /** A tab's title as sent and shown, in code points. */
-  maxTitleLength: 120,
-  /** A tab's stripped address as sent and shown, in code points. */
-  maxAddressLength: 160,
+  /** A tab's title as sent and shown, in code points (shared with P3-2's tab list). */
+  maxTitleLength: TAB_LIST_LIMITS.maxTitleLength,
+  /** A tab's stripped address as sent and shown, in code points (shared, too). */
+  maxAddressLength: TAB_LIST_LIMITS.maxAddressLength,
   /** Groups kept from a proposal (the rest of its tabs stay ungrouped). */
   maxGroups: 12,
   /** More groups than this in the model's answer: the answer is invalid. */

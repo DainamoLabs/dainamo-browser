@@ -3,12 +3,14 @@ import { CHAT_LIMITS, type ChatSendOutcome } from '@shared/chat'
 import type {
   ChatModel,
   ChatSnapshot,
+  ChatTabChoice,
   ConversationCursor,
   ConversationSummary,
   PageActionResult,
+  TabAttachResult,
 } from '@shared/ipc/contract'
 import { bridge } from '../bridge'
-import { pageActionNotice, sendNotice } from '../components/chat/chat-copy'
+import { pageActionNotice, sendNotice, tabAttachNotice } from '../components/chat/chat-copy'
 import { applyDelta } from './chat-deltas'
 import { applyHubChange, forgetHubStates } from './hub'
 import { openSidebarHere } from './sidebar'
@@ -39,9 +41,21 @@ interface ChatStore {
   readonly heldDraft: string | null
   /** A page is being read for "Ask about this page" or "Summarize". */
   readonly readingPage: boolean
+  /** The "Add tabs" picker (P3-2), while it is open. */
+  readonly picker: TabPickerState | null
   /** What the sidebar shows: the chat, or the list of saved chats (P3-1). */
   readonly view: 'chat' | 'history'
   readonly history: HistoryState
+}
+
+/** The "Add tabs" picker (P3-2, D-140): this window's tabs as main listed them. */
+export interface TabPickerState {
+  readonly status: 'loading' | 'ready' | 'failed'
+  readonly tabs: readonly ChatTabChoice[]
+  /** What the last attach said about a tab (refused, unloaded, …), by tab id. */
+  readonly results: Readonly<Record<number, TabAttachResult>>
+  /** Main is reading (or loading) tabs. */
+  readonly busy: boolean
 }
 
 /** The list of saved chats (P3-1, D-138): pages main read, newest first. */
@@ -79,6 +93,7 @@ export const useChat = create<ChatStore>(() => ({
   notice: null,
   heldDraft: null,
   readingPage: false,
+  picker: null,
   view: 'chat',
   history: EMPTY_HISTORY,
 }))
@@ -186,15 +201,16 @@ export function requestInputFocus(): void {
 const conversationId = () => useChat.getState().snapshot?.conversationId
 
 /**
- * Sends a message, with the attachment shown in the composer if there is one (main sends it
- * only if it is still current); the outcome says why not if it was not sent.
+ * Sends a message, with the attachments shown in the composer (main sends them only if they
+ * are all still attached and current); the outcome says why not if it was not sent.
  */
 export async function sendMessage(text: string): Promise<ChatSendOutcome | 'failed'> {
   const snapshot = useChat.getState().snapshot
   const id = snapshot?.conversationId
   if (id === undefined) return 'failed'
   try {
-    const { outcome } = await bridge.chat.send(id, text, snapshot?.attachment?.id)
+    const attached = snapshot?.attachments.map((attachment) => attachment.id) ?? []
+    const { outcome } = await bridge.chat.send(id, text, attached)
     // A confirmation holds the message back: the draft stays until it is sent.
     useChat.setState({ heldDraft: outcome === 'needs-confirmation' ? text : null })
     return outcome
@@ -237,6 +253,109 @@ export function attachPage(): Promise<void> {
 /** "Summarize this page": attaches the active tab's page and sends a fixed request. */
 export function summarizePage(): Promise<void> {
   return pageAction((id) => bridge.chat.summarizePage(id))
+}
+
+const setPicker = (changes: Partial<TabPickerState>) => {
+  useChat.setState((state) =>
+    state.picker === null ? {} : { picker: { ...state.picker, ...changes } },
+  )
+}
+
+/** Lists this window's tabs for the open picker (main reads no page for this). */
+async function listPickerTabs(): Promise<void> {
+  const id = conversationId()
+  if (id === undefined) return
+  try {
+    const { tabs } = await bridge.chat.listTabs(id)
+    setPicker({ status: 'ready', tabs })
+  } catch (error) {
+    log('could not list the tabs', error)
+    setPicker({ status: 'failed' })
+  }
+}
+
+/** Opens "Add tabs" (P3-2): this window's tabs with checkboxes. */
+export function openTabPicker(): void {
+  setNotice(null)
+  useChat.setState({ picker: { status: 'loading', tabs: [], results: {}, busy: false } })
+  void listPickerTabs()
+}
+
+export function closeTabPicker(): void {
+  useChat.setState({ picker: null })
+}
+
+/**
+ * Attaches tabs of this window (P3-2): main reads each page (loading an unloaded one first
+ * only with `load`, the user's "Load and attach"). The picker closes once every tab was
+ * attached; otherwise it stays open and says why for the others.
+ */
+export async function attachTabs(tabIds: readonly number[], load: boolean): Promise<void> {
+  const id = conversationId()
+  const { picker } = useChat.getState()
+  if (id === undefined || tabIds.length === 0 || picker?.busy === true) return
+  setPicker({ busy: true })
+  try {
+    const { results } = await bridge.chat.attachTabs(id, tabIds, load)
+    const failed = results.filter((result) => result.outcome !== 'attached')
+    if (failed.length === 0 && useChat.getState().picker !== null) {
+      closeTabPicker()
+      requestInputFocus()
+      return
+    }
+    useChat.setState((state) =>
+      state.picker === null
+        ? {}
+        : {
+            picker: {
+              ...state.picker,
+              busy: false,
+              results: {
+                ...state.picker.results,
+                ...Object.fromEntries(results.map((result) => [result.tabId, result])),
+              },
+            },
+          },
+    )
+    void listPickerTabs()
+  } catch (error) {
+    log('could not attach the tabs', error)
+    setPicker({ busy: false })
+    setNotice(pageActionNotice('failed'))
+    void refresh()
+  }
+}
+
+/** "Attach again" on a stale tab chip: reads that tab's page again (P3-2). */
+export async function reattachTab(tabId: number): Promise<void> {
+  const id = conversationId()
+  if (id === undefined) return
+  setNotice(null)
+  try {
+    const { results } = await bridge.chat.attachTabs(id, [tabId], false)
+    const [result] = results
+    if (result !== undefined && result.outcome !== 'attached') setNotice(tabAttachNotice(result))
+  } catch (error) {
+    log('could not attach the tab again', error)
+    setNotice(pageActionNotice('failed'))
+    void refresh()
+  }
+}
+
+/** "My open tabs" (P3-2): attaches this window's tab titles and stripped addresses. */
+export async function attachTabList(): Promise<void> {
+  const id = conversationId()
+  if (id === undefined) return
+  setNotice(null)
+  try {
+    const { outcome } = await bridge.chat.attachTabList(id)
+    if (outcome === 'empty') setNotice('This window has no web pages to list.')
+    else requestInputFocus()
+  } catch (error) {
+    log('could not attach the tab list', error)
+    setNotice('Could not list the tabs. Try again.')
+    void refresh()
+  }
 }
 
 export function removeAttachment(attachmentId: number): void {
@@ -298,7 +417,7 @@ export function newChat(): void {
   bridge.chat
     .newChat()
     .then((snapshot) => {
-      useChat.setState({ snapshot, view: 'chat' })
+      useChat.setState({ snapshot, view: 'chat', picker: null })
       requestInputFocus()
     })
     .catch((error: unknown) => {

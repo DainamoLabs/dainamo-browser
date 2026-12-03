@@ -3,7 +3,7 @@ import { Cloud } from 'lucide-react'
 import type { ChatConfirmation } from '@shared/ipc/contract'
 import { Button } from '../../../ui/components/Button'
 import { cancelSend, confirmSend } from '../../state/chat'
-import { confirmationQuestion } from './chat-copy'
+import { confirmationQuestion, consentScope, earlierText, tabsText } from './chat-copy'
 
 /**
  * "Send this page's text to <provider>?" (P2-3, D-122): shown before page text first goes to
@@ -52,11 +52,44 @@ export function PageConfirmation({ confirmation }: { readonly confirmation: Chat
           className="mt-0.5 shrink-0 text-accent"
         />
         <span className="[unicode-bidi:plaintext]">
-          {confirmationQuestion(confirmation.content, providerName)}
+          {confirmationQuestion(confirmation.content, providerName, confirmation.tabs)}
         </span>
       </p>
+      {(confirmation.content === 'several' || confirmation.content === 'conversation') && (
+        <ul
+          data-testid="chat-confirmation-items"
+          aria-label="What would be sent"
+          className="flex max-h-40 flex-col gap-0.5 overflow-y-auto text-[12px] text-text-muted"
+        >
+          {confirmation.pages.map((page, index) => (
+            <li
+              // Two chips can show the same page title; the order never changes here.
+              key={index}
+              data-testid="chat-confirmation-page"
+              className="truncate [unicode-bidi:plaintext]"
+            >
+              {page.kind === 'page' ? 'Text of: ' : 'Selected text from: '}
+              <span className="text-text">{page.title}</span>
+              {page.host !== '' && <span className="text-text-subtle"> ({page.host})</span>}
+            </li>
+          ))}
+          {confirmation.tabs !== null && (
+            <li data-testid="chat-confirmation-tabs">
+              The titles and addresses of {tabsText(confirmation.tabs)} (no page text)
+            </li>
+          )}
+          {confirmation.earlier.length > 0 && (
+            <li data-testid="chat-confirmation-earlier">{earlierText(confirmation.earlier)}</li>
+          )}
+        </ul>
+      )}
       <p className="text-[12px] leading-relaxed text-text-muted">
-        Its title, address and text leave this computer for {providerName}. Local models never ask.
+        {confirmation.content === 'tab-list'
+          ? `Tab titles and addresses (host and path only) leave this computer for ${providerName}.`
+          : confirmation.content === 'several'
+            ? `All of it leaves this computer for ${providerName}.`
+            : `Its title, address and text leave this computer for ${providerName}.`}{' '}
+        Local models never ask.
       </p>
       {canRemember ? (
         <label
@@ -73,7 +106,7 @@ export function PageConfirmation({ confirmation }: { readonly confirmation: Chat
               setRemember(event.target.checked)
             }}
           />
-          Don’t ask again for {providerName}
+          Don’t ask again for {providerName} ({consentScope(confirmation.asks)})
         </label>
       ) : (
         <p data-testid="chat-confirmation-private" className="text-[12px] text-text-subtle">

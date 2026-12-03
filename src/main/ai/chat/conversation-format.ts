@@ -16,16 +16,20 @@ import {
   MAX_PAGE_TEXT_LENGTH,
   MAX_SELECTION_TEXT_LENGTH,
 } from '@shared/page-context'
+import { TAB_LIST_LIMITS } from '@shared/tab-list'
 import { attachmentTitle } from '../page/page-text'
 import type { AiMessageRow } from '../../storage/ai-conversation-repository'
-import type { MessageRecord, PageRecord } from './conversation-record'
+import type { AttachmentRecord, MessageRecord } from './conversation-record'
 
 /**
  * How a message is stored (P3-1, D-136): its own text in a column (searched), the rest as
  * versioned JSON validated with zod when read. Version 1 carries page and selection
- * attachments; later versions add kinds (P3-2's tabs, P3-3's sources) and read version 1 too.
+ * attachments; version 2 (P3-2, D-144) adds tab lists and is what is written. Both are read;
+ * later versions add kinds (P3-3's sources) and keep reading the earlier ones.
  */
-export const MESSAGE_FORMAT_VERSION = 1
+export const MESSAGE_FORMAT_VERSION = 2
+
+/** Tabs a stored tab list may say it left out (more is a damaged row). */
 
 /** Longest message text stored (the longer of a question's and an answer's limits). */
 export const MAX_STORED_MESSAGE_TEXT = Math.max(
@@ -54,10 +58,28 @@ const selectionSchema = pageSchema.extend({
   text: z.string().max(MAX_SELECTION_TEXT_LENGTH),
 })
 
-const attachmentSchema = z.discriminatedUnion('kind', [pageSchema, selectionSchema])
+/** "My open tabs" (P3-2, version 2): titles and stripped addresses, never page text. */
+const tabListSchema = z.strictObject({
+  kind: z.literal('tab-list'),
+  tabs: z
+    .array(
+      z.strictObject({
+        title: z.string().max(TAB_LIST_LIMITS.maxTitleLength * 2),
+        address: z.string().max(TAB_LIST_LIMITS.maxAddressLength * 2),
+      }),
+    )
+    .max(TAB_LIST_LIMITS.maxTabs),
+  leftOut: z.number().int().min(0).max(TAB_LIST_LIMITS.maxLeftOut),
+})
 
-const messageDataSchema = z.strictObject({
-  v: z.literal(MESSAGE_FORMAT_VERSION),
+const v1AttachmentSchema = z.discriminatedUnion('kind', [pageSchema, selectionSchema])
+const v2AttachmentSchema = z.discriminatedUnion('kind', [
+  pageSchema,
+  selectionSchema,
+  tabListSchema,
+])
+
+const messageFields = {
   status: z.enum(CHAT_MESSAGE_STATUSES),
   model: chatModelSchema.nullable(),
   truncated: z.boolean(),
@@ -67,8 +89,60 @@ const messageDataSchema = z.strictObject({
       detail: z.string().max(MAX_ERROR_DETAIL_LENGTH),
     })
     .nullable(),
-  attachments: z.array(attachmentSchema).max(CONVERSATION_LIMITS.maxAttachmentsPerMessage),
-})
+}
+
+const messageDataSchema = z.discriminatedUnion('v', [
+  z.strictObject({
+    v: z.literal(1),
+    ...messageFields,
+    attachments: z.array(v1AttachmentSchema).max(CONVERSATION_LIMITS.maxAttachmentsPerMessage),
+  }),
+  z.strictObject({
+    v: z.literal(MESSAGE_FORMAT_VERSION),
+    ...messageFields,
+    attachments: z.array(v2AttachmentSchema).max(CONVERSATION_LIMITS.maxAttachmentsPerMessage),
+  }),
+])
+
+/** An attachment as stored (only the fields of its kind). */
+function encodeAttachment(attachment: AttachmentRecord): z.input<typeof v2AttachmentSchema> {
+  if (attachment.kind === 'tab-list') {
+    return {
+      kind: 'tab-list',
+      tabs: attachment.tabs.map((tab) => ({ title: tab.title, address: tab.address })),
+      leftOut: attachment.leftOut,
+    }
+  }
+  return {
+    kind: attachment.kind,
+    title: attachment.title,
+    url: attachment.url,
+    text: attachment.text,
+    truncated: attachment.truncated,
+  }
+}
+
+/** A stored attachment read back: its names cleaned again, as when they arrived. */
+function decodeAttachment(attachment: z.output<typeof v2AttachmentSchema>): AttachmentRecord {
+  if (attachment.kind === 'tab-list') {
+    return {
+      kind: 'tab-list',
+      tabs: attachment.tabs.map((tab) => ({
+        title: cleanChatLabel(tab.title, TAB_LIST_LIMITS.maxTitleLength),
+        address: cleanChatLabel(tab.address, TAB_LIST_LIMITS.maxAddressLength),
+      })),
+      leftOut: attachment.leftOut,
+    }
+  }
+  return {
+    kind: attachment.kind,
+    // Shown in the conversation: cleaned again, like the names below.
+    title: attachmentTitle(attachment.title, attachment.url),
+    url: attachment.url,
+    text: attachment.text,
+    truncated: attachment.truncated,
+  }
+}
 
 /** A message as a row (the store checked that it is within the chat's bounds). */
 export function encodeMessage(message: MessageRecord): AiMessageRow {
@@ -78,13 +152,7 @@ export function encodeMessage(message: MessageRecord): AiMessageRow {
     model: message.model,
     truncated: message.truncated,
     error: message.error,
-    attachments: message.attachments.map((page) => ({
-      kind: page.kind,
-      title: page.title,
-      url: page.url,
-      text: page.text,
-      truncated: page.truncated,
-    })),
+    attachments: message.attachments.map(encodeAttachment),
   }
   return {
     seq: message.id,
@@ -129,14 +197,7 @@ export function decodeMessage(
     return { problem: 'inconsistent' }
   }
   if (!user && data.attachments.length > 0) return { problem: 'inconsistent' }
-  const attachments: PageRecord[] = data.attachments.map((page) => ({
-    kind: page.kind,
-    // Shown in the conversation: cleaned again, like the names below.
-    title: attachmentTitle(page.title, page.url),
-    url: page.url,
-    text: page.text,
-    truncated: page.truncated,
-  }))
+  const attachments: AttachmentRecord[] = data.attachments.map(decodeAttachment)
   const model =
     data.model === null
       ? null

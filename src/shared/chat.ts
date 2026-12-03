@@ -99,9 +99,25 @@ export const CHAT_SEND_OUTCOMES = [
 ] as const
 export type ChatSendOutcome = (typeof CHAT_SEND_OUTCOMES)[number]
 
-/** What a confirmation is about: an attached page, a selection, or a conversation holding either. */
-export const PAGE_CONFIRMATION_CONTENTS = ['page', 'selection', 'conversation'] as const
+/**
+ * What a confirmation is about: an attached page, a selection, a tab list (P3-2), several of
+ * these, or only a conversation already holding some.
+ */
+export const PAGE_CONFIRMATION_CONTENTS = [
+  'page',
+  'selection',
+  'conversation',
+  'tab-list',
+  'several',
+] as const
 export type PageConfirmationContent = (typeof PAGE_CONFIRMATION_CONTENTS)[number]
+
+/**
+ * The stored "Don't ask again" choices a confirmation covers (P3-2, D-143): page text
+ * (pages and selections, D-122) and tab lists (titles and addresses) are separate choices.
+ */
+export const CONSENT_KINDS = ['page-text', 'tab-list'] as const
+export type ConsentKind = (typeof CONSENT_KINDS)[number]
 
 /** Control, format (bidi, zero-width) and line-separator characters: never in a label. */
 const UNSAFE_LABEL_CHARACTERS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu

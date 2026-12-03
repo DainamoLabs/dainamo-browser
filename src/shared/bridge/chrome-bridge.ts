@@ -17,10 +17,12 @@ import type {
   ChatDelta,
   ChatModelListing,
   ChatSnapshot,
+  ChatTabChoice,
   ConversationCursor,
   ConversationList,
   ConversationOpenOutcome,
   PageActionResult,
+  TabAttachResult,
   ContentInsets,
   DownloadSummary,
   OpenDisposition,
@@ -271,14 +273,27 @@ export interface ChromeBridge {
    */
   readonly chat: {
     getState(): Promise<ChatSnapshot>
-    /** Sends a message; `attachmentId`: the attachment shown with it (P2-3). */
+    /** Sends a message; `attachmentIds`: the attachments shown with it (P2-3, P3-2). */
     send(
       conversationId: string,
       text: string,
-      attachmentId?: number,
+      attachmentIds?: readonly number[],
     ): Promise<{ outcome: ChatSendOutcome }>
     /** "Ask about this page": main reads the window's active tab and attaches it (P2-3). */
     attachPage(conversationId: string): Promise<PageActionResult>
+    /** The tab picker's list: this window's tabs (P3-2). Reads no page. */
+    listTabs(conversationId: string): Promise<{ tabs: ChatTabChoice[] }>
+    /**
+     * "Add tabs" (P3-2): main reads and attaches these tabs of this window; unloaded ones are
+     * loaded first only with `load` ("Load and attach").
+     */
+    attachTabs(
+      conversationId: string,
+      tabIds: readonly number[],
+      load: boolean,
+    ): Promise<{ results: TabAttachResult[] }>
+    /** "My open tabs" (P3-2): attaches this window's tab titles and stripped addresses. */
+    attachTabList(conversationId: string): Promise<{ outcome: 'attached' | 'empty' }>
     /** "Summarize this page": attaches the active tab's page and sends a fixed request. */
     summarizePage(conversationId: string): Promise<PageActionResult>
     removeAttachment(conversationId: string, attachmentId: number): Promise<void>

@@ -1,6 +1,7 @@
 import type { ChatFailure, ChatMessageStatus } from '@shared/chat'
 import type { ChatModel } from '@shared/ipc/contract'
 import type { AttachmentKind } from '@shared/page-context'
+import type { TabListEntry } from '@shared/tab-list'
 
 /**
  * A conversation as it is saved and restored (P3-1, D-135, D-136): what the chat session
@@ -21,6 +22,20 @@ export interface PageRecord {
   readonly truncated: boolean
 }
 
+/**
+ * "My open tabs" a message carried (P3-2, D-142): the titles and stripped addresses exactly as
+ * they were sent, never page text.
+ */
+export interface TabListRecord {
+  readonly kind: 'tab-list'
+  readonly tabs: readonly TabListEntry[]
+  /** Listable tabs past the cap, not sent. */
+  readonly leftOut: number
+}
+
+/** Anything a message carries for the model to read (untrusted, framed when sent). */
+export type AttachmentRecord = PageRecord | TabListRecord
+
 export interface MessageRecord {
   /** The message's id in its conversation (its order). */
   readonly id: number
@@ -32,8 +47,8 @@ export interface MessageRecord {
   readonly model: ChatModel | null
   readonly truncated: boolean
   readonly error: { readonly code: ChatFailure; readonly detail: string } | null
-  /** What the message carried (P2-3 writes one page at most; P3-2 attaches several tabs). */
-  readonly attachments: readonly PageRecord[]
+  /** What the message carried: pages, a selection, a tab list (P2-3, P3-2). */
+  readonly attachments: readonly AttachmentRecord[]
   /** When it was added (ms since epoch). */
   readonly at: number
 }

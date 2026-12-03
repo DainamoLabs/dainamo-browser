@@ -3,7 +3,7 @@ import { AlertTriangle, ChevronDown, FileText, TextQuote, X } from 'lucide-react
 import type { ChatAttachment } from '@shared/ipc/contract'
 import { IconButton } from '../../../ui/components/IconButton'
 import { cx } from '../../../ui/cx'
-import { attachPage, removeAttachment } from '../../state/chat'
+import { reattachTab, removeAttachment } from '../../state/chat'
 import { charactersText } from './chat-copy'
 
 /**
@@ -12,7 +12,11 @@ import { charactersText } from './chat-copy'
  * it comes from the page, so it is shown as plain text only. A stale chip (the tab moved on)
  * says so; main refuses to send it.
  */
-export function PageAttachmentChip({ attachment }: { readonly attachment: ChatAttachment }) {
+export function PageAttachmentChip({
+  attachment,
+}: {
+  readonly attachment: Extract<ChatAttachment, { kind: 'page' | 'selection' }>
+}) {
   const [open, setOpen] = useState(false)
   const previewId = useId()
   const page = attachment.kind === 'page'
@@ -22,6 +26,7 @@ export function PageAttachmentChip({ attachment }: { readonly attachment: ChatAt
       data-testid="chat-attachment"
       data-kind={attachment.kind}
       data-stale={attachment.stale}
+      data-tab-id={attachment.tabId}
       className={cx(
         'mb-2 rounded-lg border bg-surface-2/60 text-[12px]',
         attachment.stale ? 'border-danger/40' : 'border-border',
@@ -52,9 +57,11 @@ export function PageAttachmentChip({ attachment }: { readonly attachment: ChatAt
           <span data-testid="chat-attachment-size" className="text-[11px] text-text-muted">
             {charactersText(attachment.chars)}
             {attachment.truncated && (
-              <span data-testid="chat-attachment-truncated">
+              <span data-testid="chat-attachment-truncated" data-shared={attachment.shared}>
                 {' '}
-                · cut to this length ({page ? 'the page is longer' : 'the selection is longer'})
+                {attachment.shared
+                  ? '· cut to share the message’s limit with the other attachments'
+                  : `· cut to this length (${page ? 'the page is longer' : 'the selection is longer'})`}
               </span>
             )}
           </span>
@@ -107,7 +114,7 @@ export function PageAttachmentChip({ attachment }: { readonly attachment: ChatAt
               data-testid="chat-attachment-reattach"
               className="rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-surface-3"
               onClick={() => {
-                void attachPage()
+                void reattachTab(attachment.tabId)
               }}
             >
               Attach again

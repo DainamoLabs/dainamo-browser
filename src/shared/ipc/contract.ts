@@ -28,6 +28,7 @@ import {
   CHAT_MESSAGE_ROLES,
   CHAT_MESSAGE_STATUSES,
   CHAT_SEND_OUTCOMES,
+  CONSENT_KINDS,
   CONVERSATION_LIMITS,
   MAX_CHAT_LINK_LENGTH,
   MAX_CHAT_MODELS,
@@ -44,10 +45,13 @@ import {
   ATTACHMENT_KINDS,
   MAX_ATTACHMENT_TITLE_LENGTH,
   MAX_ATTACHMENT_URL_LENGTH,
+  MAX_COMPOSER_ATTACHMENTS,
   MAX_PAGE_TEXT_LENGTH,
+  MAX_PAGES_PER_MESSAGE,
   MAX_SELECTION_TEXT_LENGTH,
   PAGE_UNSUPPORTED_REASONS,
 } from '../page-context'
+import { TAB_LIST_LIMITS } from '../tab-list'
 import {
   MAX_AUTH_PASSWORD_LENGTH,
   MAX_AUTH_REALM_LENGTH,
@@ -859,7 +863,7 @@ const MAX_CHAT_MESSAGE_LENGTH = Math.max(CHAT_LIMITS.maxInputLength, CHAT_LIMITS
 const attachmentIdSchema = z.number().int().positive()
 
 /** What a message carried from a page (P2-3): shown on the message, never its text again. */
-export const chatMessageAttachmentSchema = z.object({
+const chatMessagePageSchema = z.object({
   kind: z.enum(ATTACHMENT_KINDS),
   /** Untrusted (the page's title), cleaned in main. Shown as text only. */
   title: z.string().max(MAX_ATTACHMENT_TITLE_LENGTH),
@@ -874,26 +878,73 @@ export const chatMessageAttachmentSchema = z.object({
   quote: z.string().max(MAX_SELECTION_TEXT_LENGTH).nullable(),
 })
 
+/** One tab of a tab list (P3-2, D-142): its cleaned title and stripped address. Untrusted. */
+const tabListEntrySchema = z.object({
+  title: z.string().max(TAB_LIST_LIMITS.maxTitleLength * 2),
+  address: z.string().max(TAB_LIST_LIMITS.maxAddressLength * 2),
+})
+
+/** A message's "My open tabs" (P3-2): the tabs it listed, and how many it left out. */
+const chatMessageTabListSchema = z.object({
+  kind: z.literal('tab-list'),
+  tabs: z.array(tabListEntrySchema).max(TAB_LIST_LIMITS.maxTabs),
+  leftOut: z.number().int().min(0).max(TAB_LIST_LIMITS.maxLeftOut),
+})
+
+/** What a message carried: pages, a selection, a tab list (P2-3, P3-2). */
+export const chatMessageAttachmentSchema = z.discriminatedUnion('kind', [
+  chatMessagePageSchema,
+  chatMessageTabListSchema,
+])
+
 /**
- * Page text or a selection attached to the next message (P2-3, D-121): exactly what will be
- * sent. `stale`: the tab no longer shows that page, so it cannot be sent.
+ * Page text or a selection attached to the next message (P2-3, D-121; several tabs, P3-2):
+ * exactly what will be sent. `stale`: the tab no longer shows that page, so it cannot be
+ * sent. `shared`: the text was cut to share the message's budget with other pages (D-141).
  */
-export const chatAttachmentSchema = chatMessageAttachmentSchema.omit({ quote: true }).extend({
+const chatPageAttachmentSchema = chatMessagePageSchema.omit({ quote: true }).extend({
   id: attachmentIdSchema,
   /** Untrusted page text, cleaned and bounded in main. Shown as text only. */
   text: z.string().max(MAX_PAGE_TEXT_LENGTH),
   stale: z.boolean(),
+  shared: z.boolean(),
+  /** The tab it was read from (the picker marks it attached). */
+  tabId: z.number().int().positive(),
 })
 
+/** "My open tabs" attached to the next message (P3-2, D-142): exactly what will be sent. */
+const chatTabListAttachmentSchema = chatMessageTabListSchema.extend({ id: attachmentIdSchema })
+
+export const chatAttachmentSchema = z.discriminatedUnion('kind', [
+  chatPageAttachmentSchema,
+  chatTabListAttachmentSchema,
+])
+
 /**
- * A send waiting for the user's confirmation (D-122): page text would go to the remote
- * provider named here. `canRemember`: "Don't ask again" is offered (never in private windows).
+ * A send waiting for the user's confirmation (D-122, P3-2's D-143): page text or a tab list
+ * would go to the remote provider named here. `pages`: the pages and selection of the new
+ * message (title and host); `tabs`: how many tabs its tab list names (null: none); `earlier`:
+ * content earlier messages carry goes there for the first time. `asks`: the stored choices
+ * "Don't ask again" sets. `canRemember`: it is offered (never in private windows).
  */
 export const chatConfirmationSchema = z.object({
   id: z.number().int().positive(),
   providerName: z.string().max(MAX_PROVIDER_NAME_LENGTH),
   content: z.enum(PAGE_CONFIRMATION_CONTENTS),
   canRemember: z.boolean(),
+  pages: z
+    .array(
+      z.object({
+        kind: z.enum(ATTACHMENT_KINDS),
+        title: z.string().max(MAX_ATTACHMENT_TITLE_LENGTH),
+        host: z.string().max(MAX_ATTACHMENT_URL_LENGTH),
+      }),
+    )
+    .max(MAX_PAGES_PER_MESSAGE + 1),
+  tabs: z.number().int().min(0).nullable(),
+  /** What earlier messages carry that this destination has not received (D-143). */
+  earlier: z.array(z.enum(CONSENT_KINDS)).max(CONSENT_KINDS.length),
+  asks: z.array(z.enum(CONSENT_KINDS)).min(1).max(CONSENT_KINDS.length),
 })
 
 /** One message of the window's conversation. Its text is untrusted (model output). */
@@ -901,8 +952,10 @@ export const chatMessageSchema = z.object({
   id: chatMessageIdSchema,
   role: z.enum(CHAT_MESSAGE_ROLES),
   text: z.string().max(MAX_CHAT_MESSAGE_LENGTH),
-  /** What a user message carried from a page (P2-3); null otherwise. */
-  attachment: chatMessageAttachmentSchema.nullable(),
+  /** What a user message carried: pages, a selection, a tab list (P2-3, P3-2). */
+  attachments: z
+    .array(chatMessageAttachmentSchema)
+    .max(CONVERSATION_LIMITS.maxAttachmentsPerMessage),
   status: z.enum(CHAT_MESSAGE_STATUSES),
   /** The model that wrote an answer (null for the user's messages). */
   model: chatModelSchema.nullable(),
@@ -948,8 +1001,8 @@ export const chatSnapshotSchema = z.object({
   canRegenerate: z.boolean(),
   /** The conversation reached its limits: only a new chat continues. */
   full: z.boolean(),
-  /** What is attached to the next message (P2-3); null when nothing is. */
-  attachment: chatAttachmentSchema.nullable(),
+  /** What is attached to the next message, in the order attached (P2-3, P3-2). */
+  attachments: z.array(chatAttachmentSchema).max(MAX_COMPOSER_ATTACHMENTS),
   /** A send waiting for the user to confirm page text going to a remote provider. */
   confirmation: chatConfirmationSchema.nullable(),
 })
@@ -960,6 +1013,32 @@ export const chatSnapshotSchema = z.object({
  */
 export const pageActionResultSchema = z.object({
   outcome: z.enum([...CHAT_SEND_OUTCOMES, 'attached', 'unsupported']),
+  reason: z.enum(PAGE_UNSUPPORTED_REASONS).nullable(),
+})
+
+/** Tabs the picker lists at most (a window's tabs past it are not offered). */
+export const MAX_LISTED_TABS = 500
+
+/** A tab in the picker (P3-2, D-140): from main's own tab state, never read from the page. */
+export const chatTabChoiceSchema = z.object({
+  tabId: tabIdSchema,
+  /** Cleaned in main; untrusted (the page's). Shown as text only. */
+  title: z.string().max(MAX_ATTACHMENT_TITLE_LENGTH),
+  /** The page's host ('' when it has none). Shown as text only. */
+  host: z.string().max(MAX_ATTACHMENT_URL_LENGTH),
+  /** Why it cannot be read (D-121), known before reading; null if it may be. */
+  reason: z.enum(PAGE_UNSUPPORTED_REASONS).nullable(),
+  /** It has no page now (discarded or not loaded since a restore): "Load and attach". */
+  unloaded: z.boolean(),
+  active: z.boolean(),
+  /** A current chip of the next message holds its page. */
+  attached: z.boolean(),
+})
+
+/** How attaching one tab ended (P3-2). */
+export const tabAttachResultSchema = z.object({
+  tabId: tabIdSchema,
+  outcome: z.enum(['attached', 'unsupported', 'unloaded', 'limit', 'missing', 'busy']),
   reason: z.enum(PAGE_UNSUPPORTED_REASONS).nullable(),
 })
 
@@ -1714,8 +1793,11 @@ export const invokeContract = {
     request: z.strictObject({
       conversationId: chatConversationIdSchema,
       text: z.string().min(1).max(CHAT_LIMITS.maxInputLength),
-      /** The attachment shown with the message (P2-3): sent only if it is still current. */
-      attachmentId: attachmentIdSchema.optional(),
+      /**
+       * The attachments shown with the message (P2-3, P3-2): sent only if they are all still
+       * attached and current; otherwise nothing is sent (`page-changed`).
+       */
+      attachmentIds: z.array(attachmentIdSchema).max(MAX_COMPOSER_ATTACHMENTS).optional(),
     }),
     response: chatSendResponse,
     access: { chrome: true },
@@ -1728,6 +1810,43 @@ export const invokeContract = {
   'chat:attach-page': {
     request: conversationRequest,
     response: pageActionResultSchema,
+    access: { chrome: true },
+  },
+  /**
+   * The tab picker's list (P3-2, D-140): the sender window's own tabs, with why one cannot be
+   * read and whether it is unloaded. Listing reads no page.
+   */
+  'chat:list-tabs': {
+    request: conversationRequest,
+    response: z.object({ tabs: z.array(chatTabChoiceSchema).max(MAX_LISTED_TABS) }),
+    access: { chrome: true },
+  },
+  /**
+   * "Add tabs" (P3-2, D-140): main reads the pages of these tabs of the sender window (on
+   * this user action only) and attaches each. A tab id not in the sender window is refused.
+   * An unloaded tab is loaded only with `load` (the user's "Load and attach"), which names
+   * exactly one tab: one click loads one tab.
+   */
+  'chat:attach-tabs': {
+    request: z
+      .strictObject({
+        conversationId: chatConversationIdSchema,
+        tabIds: z.array(tabIdSchema).min(1).max(MAX_PAGES_PER_MESSAGE),
+        load: z.boolean(),
+      })
+      .refine((request) => !request.load || request.tabIds.length === 1, {
+        error: 'load names exactly one tab',
+      }),
+    response: z.object({ results: z.array(tabAttachResultSchema).max(MAX_PAGES_PER_MESSAGE) }),
+    access: { chrome: true },
+  },
+  /**
+   * "My open tabs" (P3-2, D-142): attaches the titles and stripped addresses of the sender
+   * window's tabs (no page text) to the next message.
+   */
+  'chat:attach-tab-list': {
+    request: conversationRequest,
+    response: z.object({ outcome: z.enum(['attached', 'empty']) }),
     access: { chrome: true },
   },
   /** Removes the attachment (the chip's ×). */
@@ -2856,6 +2975,8 @@ export type ChatModelListing = z.output<typeof chatModelListingSchema>
 export type ChatAttachment = z.output<typeof chatAttachmentSchema>
 export type ChatMessageAttachment = z.output<typeof chatMessageAttachmentSchema>
 export type ChatConfirmation = z.output<typeof chatConfirmationSchema>
+export type ChatTabChoice = z.output<typeof chatTabChoiceSchema>
+export type TabAttachResult = z.output<typeof tabAttachResultSchema>
 export type ConversationSummary = z.output<typeof conversationSummarySchema>
 export type ConversationList = z.output<typeof conversationListSchema>
 export type ConversationCursor = z.output<typeof conversationCursorSchema>

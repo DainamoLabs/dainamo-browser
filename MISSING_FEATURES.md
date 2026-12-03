@@ -225,7 +225,12 @@ or smaller.
     regular windows. Left out: search folds ASCII case only and does not search page text;
     no pinning (the oldest of more than 500 are dropped); no export; search runs on the main
     thread (queries are capped at 64 characters); conversations are not synced (local only,
-    by design). One chat per window; no context from other tabs (P3-2).
+    by design). One chat per window.
+  - **Tab context (P3-2, D-140 to D-144)**: "Add tabs" offers only the sidebar's own
+    window's tabs (not other regular windows'), at most 8 pages per message sharing 100,000
+    characters evenly (no relevance-based cutting); the tab list has at most 100 tabs and
+    lists no tab groups. Messages are stored as format version 2, which an older Dainamo
+    skips and deletes (D-144).
   - **Page reading**: top frame only; no PDFs, frames or canvas text; simple heuristics (no
     Readability-style scoring); same-colour and some other visually hidden text is still
     read (D-120). A long page can exceed a small local model's context.

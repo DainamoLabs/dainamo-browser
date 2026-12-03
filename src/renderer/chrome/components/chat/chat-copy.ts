@@ -1,6 +1,11 @@
-import type { ChatFailure, ChatSendOutcome, PageConfirmationContent } from '@shared/chat'
-import type { ChatModel, PageActionResult } from '@shared/ipc/contract'
-import type { PageUnsupportedReason } from '@shared/page-context'
+import type {
+  ChatFailure,
+  ChatSendOutcome,
+  ConsentKind,
+  PageConfirmationContent,
+} from '@shared/chat'
+import type { ChatModel, PageActionResult, TabAttachResult } from '@shared/ipc/contract'
+import { MAX_PAGES_PER_MESSAGE, type PageUnsupportedReason } from '@shared/page-context'
 
 export interface FailureCopy {
   readonly title: string
@@ -93,7 +98,7 @@ export function sendNotice(outcome: ChatSendOutcome | 'failed'): string | null {
     case 'nothing':
       return null
     case 'page-changed':
-      return 'The page changed after you attached it, so nothing was sent. Attach it again.'
+      return 'An attached page changed after you attached it, so nothing was sent. Attach it again or remove it.'
     case 'needs-confirmation':
       return null
     case 'failed':
@@ -121,6 +126,8 @@ export function unsupportedPageNotice(reason: PageUnsupportedReason | null): str
       return "This page is an editor, so its text isn't read. Select text and use the context menu instead."
     case 'excluded':
       return "This site's pages aren't shared with models."
+    case 'limit':
+      return `A message can carry at most ${String(MAX_PAGES_PER_MESSAGE)} pages. Remove one to add another.`
     case 'unavailable':
     case null:
       return "The page couldn't be read. Wait for it to load, then try again."
@@ -135,15 +142,62 @@ export function pageActionNotice(result: PageActionResult | 'failed'): string | 
   return sendNotice(result.outcome)
 }
 
-/** The confirmation's question (D-122): names the provider and what would be sent. */
-export function confirmationQuestion(content: PageConfirmationContent, provider: string): string {
+/** The confirmation's question (D-122, D-143): names the provider and what would be sent. */
+export function confirmationQuestion(
+  content: PageConfirmationContent,
+  provider: string,
+  tabs: number | null = null,
+): string {
   switch (content) {
     case 'page':
       return `Send this page's text to ${provider}?`
     case 'selection':
       return `Send the selected text to ${provider}?`
     case 'conversation':
-      return `This chat includes page text. Send it to ${provider}?`
+      return `This chat includes page text or tab lists. Send it to ${provider}?`
+    case 'tab-list':
+      return `Send the titles and addresses of ${tabsText(tabs ?? 0)} to ${provider}?`
+    case 'several':
+      return `Send these to ${provider}?`
+  }
+}
+
+/** "1 tab", "12 tabs". */
+export function tabsText(count: number): string {
+  return `${count.toLocaleString('en-US')} tab${count === 1 ? '' : 's'}`
+}
+
+/** What "Don't ask again" covers (D-143): page text, tab lists, or both. */
+export function consentScope(asks: readonly ConsentKind[]): string {
+  const page = asks.includes('page-text')
+  const tabs = asks.includes('tab-list')
+  if (page && tabs) return 'page text and tab lists'
+  return tabs ? 'tab lists' : 'page text'
+}
+
+/** The card's line for content earlier messages carry along (D-143), by kind. */
+export function earlierText(kinds: readonly ConsentKind[]): string {
+  const page = kinds.includes('page-text')
+  const tabs = kinds.includes('tab-list')
+  const what = page && tabs ? 'Page text and tab lists' : tabs ? 'Tab lists' : 'Page text'
+  return `${what} from earlier in this chat`
+}
+
+/** Why a tab was not attached (P3-2); null when it was. */
+export function tabAttachNotice(result: TabAttachResult): string | null {
+  switch (result.outcome) {
+    case 'attached':
+      return null
+    case 'unsupported':
+      return unsupportedPageNotice(result.reason)
+    case 'unloaded':
+      return 'This tab is unloaded to save memory. Load it to attach it.'
+    case 'limit':
+      return unsupportedPageNotice('limit')
+    case 'missing':
+      return 'That tab is no longer open in this window.'
+    case 'busy':
+      return 'Still reading the tabs you chose. Try again in a moment.'
   }
 }
 

@@ -665,7 +665,7 @@ function TabListSection({
     <div className="flex items-center gap-3">
       <p data-testid="ai-provider-tab-lists" className="flex-1 text-[12px] text-text-muted">
         Tab titles and addresses are sent to {provider.name} without asking when you organize tabs
-        (you chose “Don’t ask again”).
+        or attach “My open tabs” in the chat (you chose “Don’t ask again”).
       </p>
       <Button
         data-testid="ai-provider-tab-lists-reset"

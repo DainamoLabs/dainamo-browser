@@ -214,14 +214,18 @@ const bridge: ChromeBridge = Object.freeze({
   }),
   chat: Object.freeze({
     getState: () => invoke('chat:get-state'),
-    send: (conversationId: string, text: string, attachmentId?: number) =>
+    send: (conversationId: string, text: string, attachmentIds?: readonly number[]) =>
       invoke(
         'chat:send',
-        attachmentId === undefined
+        attachmentIds === undefined
           ? { conversationId, text }
-          : { conversationId, text, attachmentId },
+          : { conversationId, text, attachmentIds: [...attachmentIds] },
       ),
     attachPage: (conversationId: string) => invoke('chat:attach-page', { conversationId }),
+    listTabs: (conversationId: string) => invoke('chat:list-tabs', { conversationId }),
+    attachTabs: (conversationId: string, tabIds: readonly number[], load: boolean) =>
+      invoke('chat:attach-tabs', { conversationId, tabIds: [...tabIds], load }),
+    attachTabList: (conversationId: string) => invoke('chat:attach-tab-list', { conversationId }),
     summarizePage: (conversationId: string) => invoke('chat:summarize-page', { conversationId }),
     removeAttachment: (conversationId: string, attachmentId: number) =>
       invoke('chat:remove-attachment', { conversationId, attachmentId }),

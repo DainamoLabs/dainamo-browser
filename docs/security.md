@@ -1145,6 +1145,35 @@ What a page contributes to a chat, when, and to whom (D-120 to D-124):
   images, no navigation or request without a click). There are no tools for page text to
   call.
 
+### Several tabs and the tab list (P3-2)
+
+The same rules, applied per tab, plus (D-140 to D-144):
+
+- **Only the sender window's tabs.** `chat:list-tabs`, `chat:attach-tabs` and
+  `chat:attach-tab-list` are browser-UI-only, zod-bounded (1–8 tab ids; `load` with exactly one) and carry
+  no page data or URL. Main resolves every tab id within the window that sent it; another
+  window's id is `missing` and nothing is read. A private window's picker and tab list show
+  only its own tabs, and a regular window's never show a private window's.
+- **Nothing is read or loaded without a click.** Listing reads no page. Each chosen tab is
+  read by D-120's isolated-world script, with D-121's refusals per tab. An unloaded
+  (restored or discarded) tab is loaded only by its own "Load and attach", in the background,
+  bounded to 15 s, and site exceptions are checked again on where it ended up. One request
+  per window at a time; a request for a conversation that was
+  replaced meanwhile attaches nothing.
+- **Bounded.** At most 8 pages per message, sharing 100,000 characters evenly (each page
+  still at most 60,000), computed over what a send carries; the chips show the cut text, so
+  the preview is what is sent. Every
+  attachment of a send must still be current, or nothing is sent.
+- **The tab list** holds titles and stripped addresses only (host and path; no scheme,
+  credentials, query, fragment, `;` parameters or token-like path segments; titles that show
+  the address or its query or fragment are dropped), at most 100 tabs, framed per D-113 in
+  the user message. The chip lists every line before sending.
+- **To whom.** One card per send names the provider and lists the pages, the tab list and
+  the kinds of earlier content that go along (always listed when there is any).
+  Page text and tab lists are separate "Don't ask again" choices; private windows always ask
+  and store neither. The tab-list choice is P3-4's (`ai_tab_list_consents`, D-152), shared
+  with tab organization and revocable in Settings → AI.
+
 ### Saved conversations (P3-1)
 
 Regular windows' chats are kept in the profile database (D-135 to D-139):

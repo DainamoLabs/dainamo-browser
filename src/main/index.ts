@@ -31,7 +31,7 @@ import type { ChatService } from './ai/chat/chat-service'
 import { setupChat } from './ai/chat/setup'
 import { createPageConsentStore } from './ai/page/page-consent'
 import { setupTabOrganizer } from './ai/tab-organizer/setup'
-import { currentPageOf, readableTab } from './ai/page/tab-page'
+import { currentPageOf, nextLoadEnd, readableTab } from './ai/page/tab-page'
 import { uiLanguageName } from './ai/page/ui-language'
 import { testModelRegistry } from './ai/test-models'
 import { createFakeModelListing } from './ai/testing/fake-registry'
@@ -837,7 +837,38 @@ function start(): void {
             const tab = tabInWindow(uiId, tabManagers.get(uiId)?.contentsIdOf(tabId))
             return tab?.id === tabId ? currentPageOf(tab) : undefined
           },
+          // Several tabs (P3-2, D-140): only the asking window's own tabs, from main's state.
+          windowTabs: (uiId) => {
+            const manager = tabManagers.get(uiId)
+            if (manager === undefined) return []
+            const active = manager.activeTabId
+            return manager.tabIds.flatMap((tabId) => {
+              const state = manager.pageOf(tabId)
+              if (state === undefined) return []
+              return [
+                {
+                  tabId,
+                  title: state.title,
+                  url: state.url,
+                  failed: state.failed,
+                  unloaded: manager.contentsIdOf(tabId) === undefined,
+                  active: tabId === active,
+                },
+              ]
+            })
+          },
+          tabById: (uiId, tabId) => {
+            const tab = tabInWindow(uiId, tabManagers.get(uiId)?.contentsIdOf(tabId))
+            return tab?.id === tabId ? readableTab(tab) : undefined
+          },
+          loadTab: async (uiId, tabId) => {
+            const tab = tabManagers.get(uiId)?.loadInBackground(tabId)
+            if (tab === undefined) return false
+            await nextLoadEnd(tab)
+            return !tab.contents.isDestroyed()
+          },
           consent: pageConsent,
+          tabListConsent,
           providerOrigin: (providerId) => {
             const config = aiFeature.registry.configOf(providerId)
             return config === undefined ? null : endpointOriginOf(config.baseUrl)

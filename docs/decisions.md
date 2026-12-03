@@ -4570,3 +4570,104 @@ tab is closed or reloaded").
 **Why:** the renderer never names a tab id, so a compromised browser UI can at most group
 tabs main itself offered and the model proposed, in that window. Re-checking each tab at
 apply means a closed tab never makes the number point at another one.
+
+### D-140 — Which tabs "Add tabs" offers, and how they are read (2026-12-03)
+
+**Decision:** the sidebar's "Add tabs" lists only the **sender window's** tabs, in strip
+order (at most 500 listed), with title and host (main sends no icon; each row shows the
+icon the window's own tab strip already has); not other regular windows' tabs, and a private
+window lists only its own. Listing reads no page. The user checks tabs and chooses
+"Attach"; main then reads each chosen tab with P2-3's isolated-world reader (D-120), in
+parallel, applying D-121's refusals per tab (shown on the tab's row). Tab ids come from the
+browser UI, so main resolves each one **within the sender window only**: an id of another
+window's tab is `missing` and nothing is read. A message carries at most **8 pages**
+(`MAX_PAGES_PER_MESSAGE`; a selection and a tab list do not count), refused past that as
+`limit`. An unloaded tab (restored, or discarded for memory) says so, cannot be checked, and
+offers "Load and attach": only that click loads it (the request names exactly that one
+tab; `load` with several ids is refused), in the background without switching to it
+(`TabManager.loadInBackground`), waiting at most 15 s for the load to stop before reading.
+Site exceptions (`siteAllowed`) are checked on the saved address and again on where the
+loaded tab ended up.
+One "Add tabs" request per window runs at a time (`busy`), and a request whose conversation
+was replaced meanwhile (New chat, another chat opened) attaches nothing. Attaching a tab that
+already has a chip replaces that chip; attaching a selection replaces the earlier selection.
+
+**Why:** one window is what the user is looking at, so its strip is the natural scope and
+needs no extra rule for private windows (they never see regular tabs, and the reverse).
+Resolving ids against the sender window means a compromised or confused browser UI cannot
+pull text out of another window. Eight pages keep the request, the chips and the card
+readable and bound the work one click can cause. Loading a discarded tab costs memory and a
+network request the user did not ask for, so it needs its own click.
+
+### D-141 — One page text budget per message, shared evenly (2026-12-03)
+
+**Decision:** the pages and selections of one message share **100,000 characters**
+(`MAX_MESSAGE_PAGE_TEXT`) on top of each page's own 60,000-character bound (D-121). The
+budget is shared by water-filling (`shareBudget`): texts shorter than an even share keep
+everything, and the rest split what is left equally. A send's shares are computed over
+**exactly the attachments it carries**. The composer sends all of its chips, so the chips
+show the shares over all of them (and, while a confirmation waits, over the send it holds):
+the chip shows the cut text, its character count and that it was cut "to share the
+message’s limit with the other attachments", so the preview is exactly what is sent. A quick
+action (Summarize, a context-menu action) sends only its own page, which is not cut for chips
+it does not carry. A send carries only the ids the user saw, each
+must still be current (D-121), and a single stale or missing one refuses the whole send
+(`page-changed`); stored attachments keep the cut text that was sent.
+
+**Why:** 100,000 characters (about 25,000 tokens) fits the context of current local models
+with room for the conversation, and is enough for several articles. Sharing evenly is
+predictable and needs no model call to decide what matters; a short page is never cut to
+make room for a long one. Computing over what is sent, and showing that, keeps what the
+user previewed and what the provider receives identical.
+
+### D-142 — "My open tabs": titles and stripped addresses, bounded (2026-12-03)
+
+**Decision:** "My open tabs" attaches a list of the sender window's tabs on http(s) and
+`dainamo:` pages, in strip order, at most 100 (the rest counted as "N more tabs are not
+listed"), as one `untrusted-text` part ("Titles and addresses of open browser tabs") in the
+user message, framed per D-113 and never in the system message. Each line is
+`N. <title> — <address>`; no page text, favicon or history is read. Titles and addresses
+follow P3-4's rules (D-151), implemented once in `src/shared/tab-list.ts`: the title is
+cleaned, at most 120 characters, and dropped when it is or shows the address (its query or
+fragment included) or the page is an error page; the address is host and path only, at most
+160 characters, without scheme, credentials, query, fragment or `;` parameters, and with
+token-like path segments shown as `…`. The chip lists every line before sending, expandable,
+and the stored message keeps the list as sent.
+
+**Why:** a question such as "which tab had the turbine article?" needs titles and hosts, not
+page text. Query strings and fragments are where session tokens and search terms live.
+Sharing P3-4's rules means one definition of what a tab list may reveal.
+
+### D-143 — Page text and tab lists are separate choices; one card per send (2026-12-03)
+
+**Decision:** D-122's rule applies to each kind of content: before page text or a tab list
+first goes to a remote destination in a conversation, the sidebar shows **one** card that
+names the provider and lists what goes: each page's title and host, "the titles and
+addresses of N tabs", and the kinds earlier messages carry that this destination has not
+received ("Page text and tab lists from earlier in this chat"). When earlier content goes
+along, the card always shows the list, even if the new message carries a single page. The
+checkbox's label and what it stores are the kinds asked about, new and earlier alike. "Don't ask again" is stored per kind: page text in
+`ai_page_consents` (D-122), tab lists separately; the card asks only for the kinds that are
+not yet allowed and its single checkbox stores each of those ("Don't ask again for
+<provider> (page text and tab lists)"). Private windows always ask, offer no checkbox and
+store nothing. Changing the attachments (removing one) drops a pending card. The tab-list
+choice is P3-4's (D-152): the same `ai_tab_list_consents` row (provider id and endpoint
+origin, migration 016) covers the chat's "My open tabs" and tab organization, and Settings →
+AI's "Ask again" for tab lists revokes it for both. No second store and no new migration.
+
+**Why:** agreeing to send tab titles is not agreeing to send page text, and the reverse
+(D-152 makes the same split). Both features send the same stripped lines (D-142), so one
+tab-list choice per provider fits both. One card per send avoids a chain of dialogs for one question,
+and listing the items lets the user see exactly what leaves the device.
+
+### D-144 — Stored message format version 2 (2026-12-03)
+
+**Decision:** P3-1's stored message format (D-136) goes to version 2, which adds a
+`tab-list` attachment (`tabs` of `{title, address}`, at most 100, and `leftOut`). Version 1
+rows (pages and selections only) are still read. Messages are written as version 2; a
+question can carry up to 16 attachments (unchanged). Titles and addresses read back are
+cleaned again. No migration: the format lives in the JSON `data` column.
+
+**Why:** a version per row lets old rows stay as they are. An older Dainamo refuses v2 rows
+as `shape` rather than misreading them; under D-136 it skips them and deletes them at its
+next write to that conversation, so opening a chat in an older build loses its v2 messages.

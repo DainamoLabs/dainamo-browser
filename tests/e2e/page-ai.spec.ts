@@ -264,7 +264,7 @@ test('an attached page is shown, previewed, goes stale on navigation and is neve
   await expect(ui.getByTestId('chat-attachment-stale')).toBeVisible()
   await ui.getByTestId('chat-input').fill('What does it say?')
   await ui.getByTestId('chat-input').press('Enter')
-  await expect(ui.getByTestId('chat-notice')).toContainText('The page changed')
+  await expect(ui.getByTestId('chat-notice')).toContainText('An attached page changed')
   await expect(ui.locator('[data-testid="chat-message"]')).toHaveCount(0)
   expect(chatRequests(local)).toHaveLength(0)
 

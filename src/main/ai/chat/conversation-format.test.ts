@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { CHAT_LIMITS } from '@shared/chat'
-import { decodeMessage, encodeMessage, MAX_STORED_DATA_LENGTH } from './conversation-format'
+import {
+  decodeMessage,
+  encodeMessage,
+  MAX_STORED_DATA_LENGTH,
+  MESSAGE_FORMAT_VERSION,
+} from './conversation-format'
 import type { MessageRecord } from './conversation-record'
 
 const MODEL = {
@@ -66,7 +71,7 @@ describe('stored message format', () => {
     for (const message of [QUESTION, ANSWER]) {
       const encoded = encodeMessage(message)
       expect(encoded).toMatchObject({ seq: message.id, role: message.role, text: message.text })
-      expect(JSON.parse(encoded.data)).toMatchObject({ v: 1 })
+      expect(JSON.parse(encoded.data)).toMatchObject({ v: MESSAGE_FORMAT_VERSION })
       expect(decodeMessage(encoded)).toEqual({ message })
     }
   })
@@ -105,7 +110,8 @@ describe('stored message format', () => {
       [row(VALID, { text: 'x'.repeat(CHAT_LIMITS.maxAnswerLength + 1) }), 'text'],
       [row('x'.repeat(MAX_STORED_DATA_LENGTH + 1)), 'size'],
       [row('{not json'), 'json'],
-      [row({ ...VALID, v: 2 }), 'shape'],
+      [row({ ...VALID, v: 3 }), 'shape'],
+      [row({ ...VALID, v: 0 }), 'shape'],
       [row({ ...VALID, extra: true }), 'shape'],
       [row({ ...VALID, status: 'pending' }), 'shape'],
       [row({ ...VALID, attachments: [{ kind: 'tab-list', tabs: [] }] }), 'shape'],
@@ -154,6 +160,93 @@ describe('stored message format', () => {
         'inconsistent',
       ],
       [row(null), 'shape'],
+    ]
+    for (const [input, problem] of cases) expect(decodeMessage(input)).toEqual({ problem })
+  })
+})
+
+describe('stored message format, version 2 (P3-2)', () => {
+  const TABS: MessageRecord = {
+    ...QUESTION,
+    attachments: [
+      { kind: 'page', title: 'One', url: 'https://one.example/', text: 'ONE', truncated: false },
+      { kind: 'page', title: 'Two', url: 'https://two.example/', text: 'TWO', truncated: true },
+      {
+        kind: 'tab-list',
+        tabs: [
+          { title: 'One', address: 'one.example' },
+          { title: '', address: 'two.example/path' },
+        ],
+        leftOut: 3,
+      },
+    ],
+  }
+  const V2 = { ...VALID, v: 2 }
+
+  it('writes version 2 and round-trips several pages and a tab list', () => {
+    expect(MESSAGE_FORMAT_VERSION).toBe(2)
+    const encoded = encodeMessage(TABS)
+    expect(JSON.parse(encoded.data)).toMatchObject({ v: 2 })
+    expect(decodeMessage(encoded)).toEqual({ message: TABS })
+  })
+
+  it('still reads version 1 rows (P3-1) as they were written', () => {
+    const v1 = row({
+      ...VALID,
+      attachments: [
+        { kind: 'page', title: 'Old', url: 'https://old.example/', text: 'OLD', truncated: false },
+      ],
+    })
+    expect(decodeMessage(v1)).toMatchObject({
+      message: { attachments: [{ kind: 'page', title: 'Old', text: 'OLD' }] },
+    })
+  })
+
+  it('cleans tab list titles and addresses read back, and refuses bad tab lists', () => {
+    const decoded = decodeMessage(
+      row({
+        ...V2,
+        attachments: [
+          {
+            kind: 'tab-list',
+            tabs: [{ title: 'Ev‮il\u0000 Tab', address: 'a.example/​x' }],
+            leftOut: 0,
+          },
+        ],
+      }),
+    )
+    expect(decoded).toMatchObject({
+      message: { attachments: [{ tabs: [{ title: 'Evil Tab', address: 'a.example/x' }] }] },
+    })
+    const tab = { title: 't', address: 'a' }
+    const cases: [ReturnType<typeof row>, string][] = [
+      // Missing its count, too many tabs, unknown fields, a negative count.
+      [row({ ...V2, attachments: [{ kind: 'tab-list', tabs: [] }] }), 'shape'],
+      [
+        row({
+          ...V2,
+          attachments: [
+            { kind: 'tab-list', tabs: Array.from({ length: 101 }, () => tab), leftOut: 0 },
+          ],
+        }),
+        'shape',
+      ],
+      [
+        row({
+          ...V2,
+          attachments: [{ kind: 'tab-list', tabs: [{ ...tab, text: 'page' }], leftOut: 0 }],
+        }),
+        'shape',
+      ],
+      [row({ ...V2, attachments: [{ kind: 'tab-list', tabs: [tab], leftOut: -1 }] }), 'shape'],
+      // An answer carries no tab list either.
+      [
+        row(
+          { ...V2, attachments: [{ kind: 'tab-list', tabs: [tab], leftOut: 0 }] },
+          { role: 'assistant' },
+        ),
+        'inconsistent',
+      ],
     ]
     for (const [input, problem] of cases) expect(decodeMessage(input)).toEqual({ problem })
   })

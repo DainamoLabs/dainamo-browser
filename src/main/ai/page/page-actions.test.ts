@@ -31,6 +31,7 @@ function setup(options: { sent?: ChatSendOutcome; tab?: ReadableTab | undefined 
       attached.push(input)
       return attached.length
     },
+    canAttachPage: () => true,
     send: (text: string, sendOptions?: { attachmentId?: number }) => {
       sends.push([text, sendOptions?.attachmentId])
       return options.sent ?? 'sent'

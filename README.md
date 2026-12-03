@@ -31,7 +31,9 @@ built around these principles:
 > question to that chat, naming the model and where it goes before you press Enter. The
 > chat can read the page you are on when you ask: "Ask about this page" attaches its text
 > (you see exactly what will be sent), "Summarize page" sends it with a summary request,
-> and the context menu explains, translates or rewrites selected text. Form fields and
+> and the context menu explains, translates or rewrites selected text. "Add tabs" attaches
+> up to eight of the window's tabs to one question, each its own chip, and "My open tabs"
+> attaches just their titles and addresses (without query strings) (P3-2). Form fields and
 > common kinds of hidden text are skipped, and page text goes to a cloud provider only
 > after you confirm it. An [LLM Hub](https://github.com/William-Kruta/LLMHub) on your
 > machine can be added too: its llama.cpp server configs appear as models with their status,

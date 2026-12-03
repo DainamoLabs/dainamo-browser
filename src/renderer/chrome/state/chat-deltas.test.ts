@@ -17,7 +17,7 @@ const snapshot = (text: string): ChatSnapshot => ({
       model: null,
       truncated: false,
       error: null,
-      attachment: null,
+      attachments: [],
     },
     {
       id: 2,
@@ -27,7 +27,7 @@ const snapshot = (text: string): ChatSnapshot => ({
       model: null,
       truncated: false,
       error: null,
-      attachment: null,
+      attachments: [],
     },
   ],
   streaming: true,
@@ -35,7 +35,7 @@ const snapshot = (text: string): ChatSnapshot => ({
   hasProviders: true,
   canRegenerate: false,
   full: false,
-  attachment: null,
+  attachments: [],
   confirmation: null,
 })
 

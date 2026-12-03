@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  attachmentHost,
   attachmentUrl,
   cleanPageText,
   cutAt,
   MAX_ATTACHMENT_URL_LENGTH,
+  MAX_MESSAGE_PAGE_TEXT,
   quickActionPrompt,
   QUICK_ACTIONS,
+  shareBudget,
 } from './page-context'
 
 describe('page context helpers (P2-3)', () => {
@@ -38,5 +41,29 @@ describe('page context helpers (P2-3)', () => {
       'Translate the selected text into German. Reply with the translation only.',
     )
     expect(quickActionPrompt('explain', 'German')).not.toContain('German')
+  })
+})
+
+describe('several pages share one budget (P3-2, D-141)', () => {
+  it('keeps short texts whole and splits the rest evenly', () => {
+    expect(shareBudget([], 100)).toEqual([])
+    expect(shareBudget([40], 100)).toEqual([40])
+    expect(shareBudget([400], 100)).toEqual([100])
+    expect(shareBudget([10, 400, 400], 100)).toEqual([10, 45, 45])
+    expect(shareBudget([400, 10, 30, 400], 100)).toEqual([30, 10, 30, 30])
+    // Input order is kept; the sum never passes the budget.
+    const caps = shareBudget([60_000, 60_000, 5_000, 60_000], MAX_MESSAGE_PAGE_TEXT)
+    expect(caps).toEqual([31_666, 31_667, 5_000, 31_667])
+    expect(caps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(MAX_MESSAGE_PAGE_TEXT)
+  })
+
+  it('one page keeps its own bound (60,000 is below the budget)', () => {
+    expect(shareBudget([60_000], MAX_MESSAGE_PAGE_TEXT)).toEqual([60_000])
+    expect(shareBudget([60_000, 40_000], MAX_MESSAGE_PAGE_TEXT)).toEqual([60_000, 40_000])
+  })
+
+  it('names a host, or nothing', () => {
+    expect(attachmentHost('https://a.example:8443/x?y')).toBe('a.example:8443')
+    expect(attachmentHost('not a url')).toBe('')
   })
 })

@@ -13,7 +13,10 @@ export interface ChatHandlerDeps {
   readonly openSettings: (uiId: number) => void
   readonly copyText: (text: string) => Promise<void> | void
   /** Page awareness (P2-3): reads the sender window's active tab on these intents only. */
-  readonly pageActions: Pick<PageActions, 'attach' | 'summarize'>
+  readonly pageActions: Pick<
+    PageActions,
+    'attach' | 'summarize' | 'listTabs' | 'attachTabs' | 'attachTabList'
+  >
 }
 
 /**
@@ -38,15 +41,31 @@ export function registerChatHandlers(router: IpcRouter, deps: ChatHandlerDeps): 
   }
 
   router.handle('chat:get-state', (_request, { senderId }) => sessionOf(senderId).snapshot())
-  router.handle('chat:send', ({ conversationId, text, attachmentId }, { senderId }) => {
+  router.handle('chat:send', ({ conversationId, text, attachmentIds }, { senderId }) => {
     if (text.trim() === '') throw new IpcRejection('invalid-request', 'the message is empty')
     return {
       outcome: owned(senderId, conversationId).send(
         text,
-        attachmentId === undefined ? {} : { attachmentId },
+        attachmentIds === undefined ? {} : { attachmentIds },
       ),
     }
   })
+  // Several tabs (P3-2, D-140): the sender window's own tabs only; main reads each page
+  // itself, and a tab id of another window is never found.
+  router.handle('chat:list-tabs', ({ conversationId }, { senderId }) => ({
+    tabs: deps.pageActions.listTabs(senderId, owned(senderId, conversationId)),
+  }))
+  router.handle('chat:attach-tabs', async ({ conversationId, tabIds, load }, { senderId }) => ({
+    results: await deps.pageActions.attachTabs(
+      senderId,
+      owned(senderId, conversationId),
+      tabIds,
+      load,
+    ),
+  }))
+  router.handle('chat:attach-tab-list', ({ conversationId }, { senderId }) => ({
+    outcome: deps.pageActions.attachTabList(senderId, owned(senderId, conversationId)),
+  }))
   // Page awareness (P2-3, D-120 to D-122): main reads the page of the sender window's active
   // tab itself; the browser UI sends no page data, only the intent.
   router.handle('chat:attach-page', ({ conversationId }, { senderId }) =>

@@ -841,6 +841,20 @@ export class TabManager {
     return this.loadedTab(id)?.contentsId
   }
 
+  /**
+   * Loads tab `id`, restored or discarded and without a page, in the background: it gets its
+   * webContents and its saved back/forward list, but stays where it is and is not activated.
+   * Only for a user's explicit request (the AI sidebar's "Load and attach", P3-2, D-140). The
+   * new page, or undefined if the tab is not here or already has one.
+   */
+  loadInBackground(id: TabId): Tab | undefined {
+    const tab = this.tabs.get(id)
+    if (!(tab instanceof UnloadedTab)) return undefined
+    const loaded = this.load(tab)
+    this.schedulePublish()
+    return loaded
+  }
+
   pageOf(id: TabId): TabPage | undefined {
     const state = this.tabs.get(id)?.snapshot()
     if (state === undefined) return undefined

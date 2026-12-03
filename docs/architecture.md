@@ -1553,7 +1553,7 @@ Settings → AI, Clear browsing data → ai:count / ai:delete-all / clearConvers
 
 The sidebar can attach the active tab's page to a message, summarize it, and act on a
 selection from the page's context menu (D-120 to D-124). Main does the reading; the browser
-UI only sends intents and renders the snapshot's `attachment` and `confirmation`.
+UI only sends intents and renders the snapshot's `attachments` and `confirmation`.
 
 ```
 sidebar button                    main                                         tab
@@ -1561,10 +1561,10 @@ sidebar button                    main                                         t
   chat:summarize-page {conv}  →    readableTab(window's active tab)  ──run──→ isolated world
                                    readPageText: support check, 5 s,          1120 (fixed
                                    validate, clean, ≤ 60,000 chars       ←──  script, top
-                                   ChatSession.attach → snapshot.attachment   frame only)
+                                   ChatSession.attach → snapshot.attachments  frame only)
 page context menu item       →  PageActions.fromMenu(uiId, contentsId, request)
   (main's menu, same document)    selection: params.selectionText ≤ 10,000
-  chat:send {…, attachmentId} →  ChatSession.dispatch: current? (tab, webContents,
+  chat:send {…, attachmentIds} → ChatSession.dispatch: current? (tab, webContents,
                                    document, URL) · consent? (remote, D-122)
   chat:confirm-send / cancel  →    → "needs-confirmation" card, or the request with an
                                      untrusted-text part per attachment (D-113 framing)
@@ -1576,9 +1576,9 @@ page context menu item       →  PageActions.fromMenu(uiId, contentsId, request
   `ReadableTab`), `page-actions.ts` (attach, summarize, the menu actions, the
   `siteAllowed` hook), `page-consent.ts` (the confirmation rule and the per-provider store
   over `ai_page_consents`, migration 014), `ui-language.ts` (the "Translate to" language).
-- `ChatSession` keeps at most one attachment (the chip) and one pending confirmation. A
-  send names the attachment it shows (`attachmentId`); the session refuses one that is not
-  current (`page-changed`). Sent attachments stay on their user message as context parts
+- `ChatSession` keeps the composer's attachments (since P3-2 several: see below) and one
+  pending confirmation. A send names the attachments it shows (`attachmentIds`); the
+  session refuses the send if one is not current or not attached (`page-changed`). Sent attachments stay on their user message as context parts
   and in the message's display summary (a selection's text too); the session records which
   remote destinations (provider id, endpoint origin from `PageAccess.originOf`, location)
   already received each, so switching to another remote provider, or re-pointing one, asks
@@ -1630,6 +1630,53 @@ tab strip menu (native)            main (TabOrganizer, per window)              
 - Renderer: `state/tab-organizer.ts` (store and intents) and
   `components/organizer/TabOrganizerPanel.tsx`, a bar above the content area like the shield
   panel, since native views paint over DOM popovers.
+
+### Several tabs and the tab list (P3-2)
+
+The sidebar can attach several of the window's tabs and a list of its tabs to one message
+(D-140 to D-144). Main still does every read; the browser UI sends tab ids it was shown.
+
+```
+composer                               main (PageActions, per window uiId)
+  "Add tabs" → chat:list-tabs      →  listTabs: windowTabs(uiId) → title, host, refusal,
+                                        unloaded, attached (no page read)
+  TabPicker → chat:attach-tabs     →  attachTabs: busy guard per window; ids resolved in
+    {conv, tabIds ≤ 8, load: 1 id}      windowTabs(uiId) only (else missing); unloaded →
+                                        unloaded, or loadTab (loadInBackground + ≤ 15 s);
+                                        readPageText per tab in parallel; same conversation?
+                                        canAttachPage? → ChatSession.attach
+  "My open tabs" → chat:attach-tab-list → buildTabList(windowTabs) → attachTabList
+  chat:send {…, attachmentIds}     →  dispatch: all current · caps = shareBudget(sent) ·
+                                        asks per kind (page-text, tab-list) → one card
+```
+
+- `src/shared/tab-list.ts` holds the tab list rules (listable schemes, cleaned titles that
+  never show the address, host-and-path addresses, bounds, the line format); `src/shared/
+page-context.ts` holds `MAX_PAGES_PER_MESSAGE`, `MAX_MESSAGE_PAGE_TEXT` and `shareBudget`.
+- `ChatSession` holds a list of attachments: pages and selections (`PageAttachment`, bound to
+  their tab) and at most one tab list (`TabListAttachment`, always current). Attaching a
+  tab's page again replaces its chip; `canAttachPage` enforces the page limit. The snapshot's
+  `attachments` show each page's text cut to its share of the budget over all of them (what
+  the composer sends; while a card waits, over the send it holds), and `dispatch` computes
+  the shares over exactly the attachments it sends. `PageAccess.consented`/`remember` take
+  the `ConsentKind`; the confirmation card (`ChatConfirmation`) carries `pages`, `tabs`,
+  `earlier` (the kinds earlier messages add) and `asks`, and confirming with "Don't ask
+  again" remembers each asked kind. A card whose send carries earlier content is always
+  `several`, so it lists everything.
+  Removing an attachment drops a pending send card.
+- `setup.ts` routes `remember`/`consented` by kind: page text to `PageConsentStore`
+  (`ai_page_consents`), tab lists to P3-4's `tabListConsent` (`ai_tab_list_consents`, the
+  same store tab organization uses).
+- `organize-request.ts` (P3-4) re-exports its title and address rules from
+  `@shared/tab-list`, so tab organization and "My open tabs" send the same lines.
+- `index.ts` supplies `windowTabs` (from the window's `TabManager`), `tabById` (bound to the
+  window) and `loadTab` (`TabManager.loadInBackground` + `nextLoadEnd` in `tab-page.ts`).
+- Stored messages are format version 2 (`conversation-format.ts`), adding `tab-list`
+  attachments and still reading version 1 (D-144).
+- Renderer: `chat/TabPicker.tsx` (checkboxes, "Load and attach", per-tab notices),
+  `chat/TabListChip.tsx`, the chips list in `ChatComposer.tsx`, the item list in
+  `PageConfirmation.tsx`, and `SentTabList` in `ChatMessage.tsx`; the store keeps the
+  picker's state (`picker`).
 
 ### LLM Hub (P2-5)
 

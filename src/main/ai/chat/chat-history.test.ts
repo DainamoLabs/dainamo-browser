@@ -232,7 +232,7 @@ describe('saved conversations', () => {
     const reopened = sessionOf(service, OTHER)
     expect(reopened.conversationId).toBe(id)
     expect(reopened.snapshot().messages).toEqual(before)
-    expect(reopened.snapshot().messages[0]?.attachment).toMatchObject({
+    expect(reopened.snapshot().messages[0]?.attachments[0]).toMatchObject({
       title: 'Fixture Article',
       url: 'https://page.example/article',
     })
@@ -603,6 +603,6 @@ describe('saved conversations', () => {
       row.createdAt,
     )
     const loaded = await store.load(id)
-    expect(loaded?.messages[0]?.attachments[0]?.title).toBe('Evil Title')
+    expect(loaded?.messages[0]?.attachments[0]).toMatchObject({ title: 'Evil Title' })
   })
 })

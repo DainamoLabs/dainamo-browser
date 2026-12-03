@@ -13,6 +13,7 @@ import {
   createFakeModelRegistry,
   type FakeModelRegistry,
 } from '../testing/fake-registry'
+import { TAB_LIST_SOURCE } from '@shared/tab-list'
 import { CHAT_SYSTEM_PROMPT } from './chat-request'
 import {
   attachmentContext,
@@ -244,27 +245,33 @@ describe('chat session: page attachments (P2-3)', () => {
     const page = pageAccess({ consented: ['prov'] })
     const { session, provider } = setup({ page: page.access })
     const id = session.attach(PAGE)
-    expect(session.snapshot().attachment).toEqual({
-      id,
-      kind: 'page',
-      title: 'A story',
-      url: 'https://news.example/story',
-      chars: PAGE.text.length,
-      truncated: false,
-      text: PAGE.text,
-      stale: false,
-    })
+    expect(session.snapshot().attachments).toEqual([
+      {
+        id,
+        kind: 'page',
+        title: 'A story',
+        url: 'https://news.example/story',
+        chars: PAGE.text.length,
+        truncated: false,
+        text: PAGE.text,
+        stale: false,
+        shared: false,
+        tabId: PAGE.tabId,
+      },
+    ])
     expect(session.send('What is this about?', { attachmentId: id })).toBe('sent')
     // Attaching is per message: the chip is gone, the message shows what it carried.
-    expect(session.snapshot().attachment).toBeNull()
-    expect(session.snapshot().messages[0]?.attachment).toEqual({
-      kind: 'page',
-      title: 'A story',
-      url: 'https://news.example/story',
-      chars: PAGE.text.length,
-      truncated: false,
-      quote: null,
-    })
+    expect(session.snapshot().attachments).toEqual([])
+    expect(session.snapshot().messages[0]?.attachments).toEqual([
+      {
+        kind: 'page',
+        title: 'A story',
+        url: 'https://news.example/story',
+        chars: PAGE.text.length,
+        truncated: false,
+        quote: null,
+      },
+    ])
     await settled(session)
     const user = provider.requests[0]?.messages[1]
     expect(user).toEqual({
@@ -290,7 +297,7 @@ describe('chat session: page attachments (P2-3)', () => {
     const id = session.attach(PAGE)
     page.state.current = false
     session.pagesChanged()
-    expect(changes.at(-1)?.attachment?.stale).toBe(true)
+    expect(changes.at(-1)?.attachments[0]).toMatchObject({ stale: true })
     expect(session.send('Summarize', { attachmentId: id })).toBe('page-changed')
     // An id that is not the attachment (a replaced one) is refused too.
     page.state.current = true
@@ -304,10 +311,10 @@ describe('chat session: page attachments (P2-3)', () => {
       role: 'user',
       content: [{ kind: 'text', text: 'Hello' }],
     })
-    expect(session.snapshot().attachment?.id).toBe(id)
+    expect(session.snapshot().attachments[0]?.id).toBe(id)
     expect(session.removeAttachment(id)).toBe(true)
     expect(session.removeAttachment(id)).toBe(false)
-    expect(session.snapshot().attachment).toBeNull()
+    expect(session.snapshot().attachments).toEqual([])
   })
 
   it('asks before page text first goes to a remote provider, naming it', async () => {
@@ -320,6 +327,10 @@ describe('chat session: page attachments (P2-3)', () => {
       id: expect.any(Number) as number,
       providerName: 'Prov',
       content: 'page',
+      pages: [{ kind: 'page', title: 'A story', host: 'news.example' }],
+      tabs: null,
+      earlier: [],
+      asks: ['page-text'],
       canRemember: true,
     })
     expect(session.snapshot().messages).toEqual([])
@@ -527,7 +538,7 @@ describe('chat session: page attachments (P2-3)', () => {
     expect(session.send('Explain the selected text in plain language.', { attachmentId: id })).toBe(
       'sent',
     )
-    expect(session.snapshot().messages[0]?.attachment).toMatchObject({
+    expect(session.snapshot().messages[0]?.attachments[0]).toMatchObject({
       kind: 'selection',
       quote: 'The selected words',
     })
@@ -548,7 +559,7 @@ describe('chat session: page attachments (P2-3)', () => {
     session.send('x', { attachmentId: session.attach(PAGE) })
     expect(session.snapshot().confirmation).not.toBeNull()
     session.reset()
-    expect(session.snapshot()).toMatchObject({ attachment: null, confirmation: null })
+    expect(session.snapshot()).toMatchObject({ attachments: [], confirmation: null })
   })
 })
 
@@ -994,7 +1005,7 @@ describe('saved conversations in the session (P3-1)', () => {
       title: 'Restored chat',
       canRegenerate: true,
     })
-    expect(snapshot.messages[0]?.attachment).toMatchObject({
+    expect(snapshot.messages[0]?.attachments[0]).toMatchObject({
       kind: 'page',
       title: 'Saved Page',
       chars: 'SAVED-PAGE-TEXT'.length,
@@ -1015,5 +1026,308 @@ describe('saved conversations in the session (P3-1)', () => {
         .messages.slice(2)
         .map((message) => message.id),
     ).toEqual([9, 10])
+  })
+})
+
+/**
+ * Page access for P3-2: tabs go stale one by one (`stale`), and page text and tab lists are
+ * separate stored choices (`consented` holds "provider:kind", D-143).
+ */
+function tabAccess(options: { consented?: readonly string[] } = {}) {
+  const stale = new Set<number>()
+  const consented = new Set(options.consented ?? [])
+  const remembered: string[] = []
+  const access: PageAccess = {
+    isCurrent: (source) => !stale.has(source.tabId),
+    originOf: () => ORIGIN,
+    consented: (providerId, origin, kind) =>
+      origin === ORIGIN && consented.has(`${providerId}:${kind}`),
+    remember: (providerId, _origin, kind) => {
+      remembered.push(`${providerId}:${kind}`)
+      consented.add(`${providerId}:${kind}`)
+    },
+  }
+  return { access, stale, remembered }
+}
+
+const tabPage = (tabId: number, text = `TEXT-OF-TAB-${String(tabId)}`): PageAttachmentInput => ({
+  kind: 'page',
+  tabId,
+  contentsId: tabId * 10,
+  document: 1,
+  url: `https://t${String(tabId)}.example/page`,
+  title: `Tab ${String(tabId)}`,
+  text,
+  truncated: false,
+})
+
+const TAB_LIST = {
+  tabs: [
+    { title: 'One', address: 'one.example/a' },
+    { title: '', address: 'two.example' },
+  ],
+  leftOut: 0,
+}
+
+const ids = (session: ChatSession) => session.snapshot().attachments.map((item) => item.id)
+
+describe('chat session: several tabs and a tab list (P3-2)', () => {
+  it('sends the tabs the user saw, each its own untrusted part, and nothing else', async () => {
+    const page = tabAccess({ consented: ['prov:page-text'] })
+    const { session, provider } = setup({ page: page.access })
+    const one = session.attach(tabPage(1))
+    const two = session.attach(tabPage(2))
+    session.attach(tabPage(3))
+    expect(session.attachedTabs()).toEqual(new Set([1, 2, 3]))
+    expect(session.send('Compare', { attachmentIds: [one, two] })).toBe('sent')
+    await settled(session)
+    const user = provider.requests[0]?.messages[1]
+    expect(user?.content).toEqual([
+      attachmentContext({ ...tabPage(1), url: 'https://t1.example/page' }),
+      attachmentContext({ ...tabPage(2), url: 'https://t2.example/page' }),
+      { kind: 'text', text: 'Compare' },
+    ])
+    expect(JSON.stringify(provider.requests)).not.toContain('TEXT-OF-TAB-3')
+    // The third tab's chip stays for a later message.
+    expect(
+      session.snapshot().attachments.map((item) => item.kind === 'page' && item.tabId),
+    ).toEqual([3])
+    expect(session.snapshot().messages[0]?.attachments).toHaveLength(2)
+  })
+
+  it('refuses the whole send if one tab went stale or an id is not attached', async () => {
+    const page = tabAccess({ consented: ['prov:page-text'] })
+    const { session, provider, changes } = setup({ page: page.access })
+    session.attach(tabPage(1))
+    session.attach(tabPage(2))
+    page.stale.add(2)
+    session.pagesChanged()
+    expect(
+      changes.at(-1)?.attachments.map((item) => item.kind !== 'tab-list' && item.stale),
+    ).toEqual([false, true])
+    expect(session.send('Compare', { attachmentIds: ids(session) })).toBe('page-changed')
+    expect(session.send('Compare', { attachmentIds: [ids(session)[0] ?? 0, 999] })).toBe(
+      'page-changed',
+    )
+    expect(provider.requests).toEqual([])
+    expect(session.snapshot().messages).toEqual([])
+    // The stale tab is never swapped for what it shows now: once removed, the rest goes.
+    session.removeAttachment(ids(session)[1] ?? 0)
+    expect(session.send('Compare', { attachmentIds: ids(session) })).toBe('sent')
+    await settled(session)
+    expect(JSON.stringify(provider.requests)).not.toContain('TEXT-OF-TAB-2')
+  })
+
+  it('shares the budget across tabs and sends exactly what the chips show', async () => {
+    const page = tabAccess({ consented: ['prov:page-text'] })
+    const { session, provider } = setup({ page: page.access })
+    session.attach(tabPage(1, 'a'.repeat(60_000)))
+    expect(session.snapshot().attachments[0]).toMatchObject({
+      chars: 60_000,
+      truncated: false,
+      shared: false,
+    })
+    session.attach(tabPage(2, 'b'.repeat(60_000)))
+    session.attach(tabPage(3, 'c'.repeat(60_000)))
+    session.attach(tabPage(4, 'short'))
+    const chips = session.snapshot().attachments
+    expect(
+      chips.map((item) => item.kind !== 'tab-list' && [item.chars, item.truncated, item.shared]),
+    ).toEqual([
+      [33_331, true, true],
+      [33_332, true, true],
+      [33_332, true, true],
+      [5, false, false],
+    ])
+    expect(session.send('Compare', { attachmentIds: ids(session) })).toBe('sent')
+    await settled(session)
+    const parts = provider.requests[0]?.messages[1]?.content ?? []
+    chips.forEach((chip, index) => {
+      if (chip.kind === 'tab-list') throw new Error('unexpected tab list')
+      const part = parts[index]
+      expect(part?.kind === 'untrusted-text' && part.text.endsWith(`\n\n${chip.text}`)).toBe(true)
+    })
+    expect(session.snapshot().messages[0]?.attachments[0]).toMatchObject({
+      chars: 33_331,
+      truncated: true,
+    })
+  })
+
+  it("replaces a tab's own chip, keeps one selection and caps the pages", () => {
+    const { session } = setup({ page: tabAccess().access })
+    const first = session.attach(tabPage(1))
+    const again = session.attach(tabPage(1, 'NEWER'))
+    expect(ids(session)).toEqual([again])
+    expect(again).not.toBe(first)
+    session.attach({ ...tabPage(1), kind: 'selection', text: 'one' })
+    session.attach({ ...tabPage(2), kind: 'selection', text: 'two' })
+    expect(session.snapshot().attachments.map((item) => item.kind)).toEqual(['page', 'selection'])
+    for (let tabId = 2; tabId <= 8; tabId += 1) session.attach(tabPage(tabId))
+    expect(session.canAttachPage(9)).toBe(false)
+    expect(session.canAttachPage(3)).toBe(true)
+    expect(() => session.attach(tabPage(9))).toThrow(RangeError)
+    // A tab list and a selection do not count toward the pages.
+    session.attachTabList(TAB_LIST)
+    session.attachTabList(TAB_LIST)
+    expect(session.snapshot().attachments.filter((item) => item.kind === 'tab-list')).toHaveLength(
+      1,
+    )
+    expect(session.snapshot().attachments).toHaveLength(10)
+  })
+
+  it('frames the tab list as untrusted text, never in the system prompt', async () => {
+    const page = tabAccess({ consented: ['prov:tab-list'] })
+    const { session, provider } = setup({ page: page.access })
+    const list = session.attachTabList(TAB_LIST)
+    expect(session.send('Which tab was about bread?', { attachmentIds: [list] })).toBe('sent')
+    await settled(session)
+    const [system, user] = provider.requests[0]?.messages ?? []
+    expect(JSON.stringify(system)).not.toContain('one.example')
+    expect(user?.content[0]).toEqual({
+      kind: 'untrusted-text',
+      source: TAB_LIST_SOURCE,
+      text:
+        "The user's open browser tabs: titles and addresses only, no page text.\n\n" +
+        '1. One — one.example/a\n2. (no title) — two.example',
+    })
+    expect(session.snapshot().messages[0]?.attachments).toEqual([{ kind: 'tab-list', ...TAB_LIST }])
+  })
+
+  it('asks for tab lists separately from page text, and remembers only what it asked', async () => {
+    const page = tabAccess({ consented: ['prov:page-text'] })
+    const { session, provider } = setup({ page: page.access })
+    session.attach(tabPage(1))
+    session.attachTabList(TAB_LIST)
+    expect(session.send('Hi', { attachmentIds: ids(session) })).toBe('needs-confirmation')
+    const { confirmation } = session.snapshot()
+    expect(confirmation).toMatchObject({
+      content: 'several',
+      pages: [{ kind: 'page', title: 'Tab 1', host: 't1.example' }],
+      tabs: 2,
+      earlier: [],
+      asks: ['tab-list'],
+      canRemember: true,
+    })
+    expect(provider.requests).toEqual([])
+    expect(session.confirm(confirmation?.id ?? 0, true)).toBe('sent')
+    expect(page.remembered).toEqual(['prov:tab-list'])
+    await settled(session)
+    // Both choices are stored now: a new tab list goes without asking.
+    session.attachTabList(TAB_LIST)
+    expect(session.send('Again', { attachmentIds: ids(session) })).toBe('sent')
+    await settled(session)
+  })
+
+  it('names earlier content on the card even when the new message carries one page', async () => {
+    for (const isPrivate of [false, true]) {
+      const page = tabAccess()
+      const locationNow = { value: 'local' as 'local' | 'remote' }
+      const { session } = setup({ page: page.access, location: 'local', locationNow, isPrivate })
+      session.attachTabList(TAB_LIST)
+      expect(session.send('Which tab?', { attachmentIds: ids(session) })).toBe('sent')
+      await settled(session)
+      locationNow.value = 'remote'
+      session.attach(tabPage(1))
+      expect(session.send('And this page?', { attachmentIds: ids(session) })).toBe(
+        'needs-confirmation',
+      )
+      expect(session.snapshot().confirmation).toMatchObject({
+        content: 'several',
+        pages: [{ kind: 'page', title: 'Tab 1' }],
+        tabs: null,
+        earlier: ['tab-list'],
+        asks: ['page-text', 'tab-list'],
+        canRemember: !isPrivate,
+      })
+      expect(session.confirm(session.snapshot().confirmation?.id ?? 0, true)).toBe('sent')
+      await settled(session)
+      expect(page.remembered).toEqual(isPrivate ? [] : ['prov:page-text', 'prov:tab-list'])
+    }
+  })
+
+  it("budgets a send over exactly what it carries; a quick action's page is not cut for chips", async () => {
+    const page = tabAccess({ consented: ['prov:page-text'] })
+    const { session, provider } = setup({ page: page.access })
+    session.attach(tabPage(1, 'a'.repeat(60_000)))
+    const own = session.attach(tabPage(2, 'b'.repeat(60_000)))
+    // Both chips show their share: what the composer would send.
+    expect(
+      session.snapshot().attachments.map((item) => item.kind !== 'tab-list' && item.chars),
+    ).toEqual([50_000, 50_000])
+    // A quick action sends only its own page, whole.
+    expect(session.send('Summarize', { attachmentIds: [own] })).toBe('sent')
+    await settled(session)
+    const sent = provider.requests[0]?.messages[1]?.content[0]
+    expect(sent?.kind === 'untrusted-text' && sent.text.endsWith('b'.repeat(60_000))).toBe(true)
+    expect(session.record().messages[0]?.attachments[0]).toMatchObject({ truncated: false })
+    // The chip left behind is whole again.
+    expect(session.snapshot().attachments[0]).toMatchObject({ chars: 60_000, shared: false })
+  })
+
+  it('asks for page text alone when only tab lists are allowed', () => {
+    const page = tabAccess({ consented: ['prov:tab-list'] })
+    const { session } = setup({ page: page.access })
+    session.attach(tabPage(1))
+    session.attach(tabPage(2))
+    expect(session.send('Hi', { attachmentIds: ids(session) })).toBe('needs-confirmation')
+    expect(session.snapshot().confirmation).toMatchObject({
+      content: 'several',
+      tabs: null,
+      asks: ['page-text'],
+    })
+    // Changing what is attached drops the card: it no longer names what would go.
+    session.removeAttachment(ids(session)[0] ?? 0)
+    expect(session.snapshot().confirmation).toBeNull()
+  })
+
+  it('always asks in a private window and never stores either choice there', async () => {
+    const page = tabAccess({ consented: ['prov:page-text', 'prov:tab-list'] })
+    const { session } = setup({ page: page.access, isPrivate: true })
+    session.attachTabList(TAB_LIST)
+    expect(session.send('Hi', { attachmentIds: ids(session) })).toBe('needs-confirmation')
+    expect(session.snapshot().confirmation).toMatchObject({
+      content: 'tab-list',
+      tabs: 2,
+      canRemember: false,
+    })
+    expect(session.confirm(session.snapshot().confirmation?.id ?? 0, true)).toBe('sent')
+    expect(page.remembered).toEqual([])
+    await settled(session)
+  })
+
+  it('never asks for a local model, and asks once a tab list would first leave the device', async () => {
+    const page = tabAccess()
+    const locationNow = { value: 'local' as 'local' | 'remote' }
+    const { session } = setup({ page: page.access, location: 'local', locationNow })
+    session.attachTabList(TAB_LIST)
+    session.attach(tabPage(1))
+    expect(session.send('Hi', { attachmentIds: ids(session) })).toBe('sent')
+    await settled(session)
+    locationNow.value = 'remote'
+    expect(session.send('And now?')).toBe('needs-confirmation')
+    expect(session.snapshot().confirmation).toMatchObject({
+      content: 'conversation',
+      earlier: ['page-text', 'tab-list'],
+      asks: ['page-text', 'tab-list'],
+    })
+    expect(session.confirm(session.snapshot().confirmation?.id ?? 0, false)).toBe('sent')
+    await settled(session)
+    // Sent there once: a follow-up to the same destination does not ask again.
+    expect(session.send('More?')).toBe('sent')
+    await settled(session)
+  })
+
+  it('saves the tabs and the tab list with the message, as sent', async () => {
+    const page = tabAccess({ consented: ['prov:page-text', 'prov:tab-list'] })
+    const { session } = setup({ page: page.access })
+    session.attach(tabPage(1, 'x'.repeat(60_000)))
+    session.attach(tabPage(2, 'y'.repeat(60_000)))
+    session.attachTabList(TAB_LIST)
+    session.send('Q', { attachmentIds: ids(session) })
+    await settled(session)
+    const [question] = session.record().messages
+    expect(question?.attachments.map((item) => item.kind)).toEqual(['page', 'page', 'tab-list'])
+    expect(question?.attachments[0]).toMatchObject({ text: 'x'.repeat(50_000), truncated: true })
+    expect(question?.attachments[2]).toEqual({ kind: 'tab-list', ...TAB_LIST })
   })
 })

@@ -215,9 +215,10 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         page: {
           isCurrent: (source) => deps.page?.isCurrent(uiId, source) ?? false,
           originOf: (providerId) => deps.page?.originOf(providerId) ?? null,
-          consented: (providerId, origin) => deps.page?.consented(providerId, origin) ?? false,
-          remember: (providerId, origin) => {
-            deps.page?.remember(providerId, origin)
+          consented: (providerId, origin, kind) =>
+            deps.page?.consented(providerId, origin, kind) ?? false,
+          remember: (providerId, origin, kind) => {
+            deps.page?.remember(providerId, origin, kind)
           },
         },
       }),
