@@ -168,7 +168,72 @@ rewrite…), sending page content only on a user action and only as untrusted da
 Replace the "WIP" feature cards on the new-tab page with working entry points into Phase 2
 features; keep cards for later phases clearly marked.
 
-**Status: planned.**
+**Status: done (2026-12-02).** Verified results (macOS arm64 only):
+
+- Ask AI on the new-tab page works (D-125): Enter sends the question to the window's chat
+  through `newtab:ask-ai` (zod-bounded to the chat input's 16,000 characters,
+  `dainamo://newtab` only; main also checks the sender is the active tab of its focused
+  window and shows the new-tab page) and opens the sidebar with the chat input focused.
+  Without a model, while an answer streams or when the chat is full, nothing is sent and the
+  question waits in the sidebar's input, after any text already there. `newtab:open-ai-sidebar`
+  is gone.
+- The destination is shown before Enter and enforced by main (D-126, D-129): the hint names
+  the model and where it goes ("Local · …", "Sent to …"), or links to Settings → AI, read
+  from main's memory through `newtab:get-ai-status`; the page sends nothing while that is
+  unknown or failed to load, and main refuses (`model-changed`) a question whose shown model
+  is no longer the window's. One question per window per second.
+- Feature cards (D-127): Ask AI (an `<h3>` with a button covering the card) switches the
+  input to Ask AI and focuses it; Research, Automate and Memory are plain items marked
+  "Coming later". No WIP badge is left on the page. No "summarize a page" card (P2-3 was not
+  on `main`).
+- Private windows (D-128): the private new-tab page offers Ask AI, going to that window's
+  in-memory chat and opening the sidebar there only, without changing the regular profile.
+- Unit tests: `new-tab-ai.test.ts` (30) covers:
+  - sending, routing to each window and to a private window's chat;
+  - no model, busy, the model-changed cases (another model, none shown but one now, the
+    shown one gone, a model chosen in the window), the one-per-second limit per window;
+  - a sidebar failure after sending (still `sent`) and before (fails);
+  - empty, blank, oversized and malformed payloads, and the input limit exactly;
+  - every other surface (a sender with no surface, as web content; the browser UI; other
+    internal pages), the contract alone refusing them, and main's own check refusing an
+    inactive tab, an unfocused window, a tab not on the new-tab page, an unknown tab and a
+    window without a chat;
+  - the status channel without a provider call.
+
+  `feature-cards.test.ts` (3) checks interactive vs. later-phase markup. `npm run check`
+  passes with 2744 tests (one run of five had one unidentified unit test failure, which did
+  not recur in four full runs or fifteen runs of the new tests).
+
+- e2e: `newtab-ai.spec.ts` (8 tests), with fake models (D-119) unless noted:
+  - Enter streams an answer in the opened sidebar, the input is focused, the destination
+    stays shown beside the note, nothing is sent while typing or on an empty Enter;
+  - the card is keyboard-activated and focuses the input, with the remote destination shown;
+  - without a model the question lands in the sidebar input; a second one goes after text
+    the user typed there; no message is sent; the page's link opens Settings → AI;
+  - a private window asks its own chat, and the regular window's sidebar and saved setting
+    stay closed;
+  - with the status read hanging ("Checking model…") or failing (an error, then Try again),
+    Enter sends nothing; after the window's model changes, Enter is refused with the new
+    destination shown and the question kept, and the next Enter sends it there;
+  - a background new tab, and one in a window main does not see focused, are refused;
+  - the history page is refused both channels;
+  - with an OpenAI-format fixture server set up in Settings → AI (D-114), typing makes no
+    request and Enter makes exactly one.
+
+  `newtab.spec.ts` and `sidebar.spec.ts` were updated. The full suite: 260 passed, 1 skipped, and `windows.spec.ts` › "a menu command without a window…" failed because the OS did not give the window focus (`getFocusedWindow()` was undefined; also noted in P2-2; it passed in this milestone's first full run).
+
+- Mutation checks: allowing `newtab:ask-ai` to the history page fails the unit test (the e2e
+  test still passes, since main's tab check also refuses it); dropping main's new-tab check
+  or its active-tab check fails unit tests; dropping main's model comparison fails four unit
+  tests and the e2e test (the question was sent); routing every question to the first window
+  fails the private-window e2e test.
+
+Limitations: in a regular window, Ask AI opens the sidebar in every regular window (D-033),
+though the question goes only to the sender's window. The hint is re-read on visibility,
+mode switch, focus and from each Ask AI answer, not pushed, so a model change made while the
+page stays focused shows on the next of those (main refuses the question meanwhile). e2e
+tests set what `BrowserWindow.isFocused()` returns (OS focus is unreliable there). Only
+macOS was tested locally; Windows and Linux rely on CI.
 
 ### P2-5 — LLM Hub integration
 

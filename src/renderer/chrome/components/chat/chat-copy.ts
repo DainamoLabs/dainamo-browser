@@ -90,9 +90,5 @@ export function sendNotice(outcome: ChatSendOutcome | 'failed'): string | null {
   }
 }
 
-/** Where messages to `model` go, for the line under the input (D-118). */
-export function destinationOf(model: ChatModel): string {
-  return model.location === 'local'
-    ? `Local · ${model.providerName}`
-    : `Sent to ${model.providerName}`
-}
+// Where messages go (D-118); the new-tab page's Ask AI shows the same words (D-126).
+export { destinationOf } from '@shared/chat'

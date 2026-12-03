@@ -22,6 +22,8 @@ export const SENDERS = {
 export const OTHER_SETTINGS = 8
 /** A second window's browser UI; not in SENDERS either. */
 export const OTHER_CHROME = 9
+/** A second dainamo://newtab page (another tab or window); not in SENDERS either. */
+export const OTHER_NEWTAB = 11
 
 const SURFACES = new Map<number, Surface>([
   [SENDERS.chrome, { kind: 'chrome' }],
@@ -34,6 +36,7 @@ const SURFACES = new Map<number, Surface>([
   [SENDERS.passwords, { kind: 'internal', host: 'passwords' }],
   [OTHER_SETTINGS, { kind: 'internal', host: 'settings' }],
   [OTHER_CHROME, { kind: 'chrome' }],
+  [OTHER_NEWTAB, { kind: 'internal', host: 'newtab' }],
 ])
 
 export interface TestRouter {

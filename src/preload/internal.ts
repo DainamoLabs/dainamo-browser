@@ -115,7 +115,18 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         invoke('newtab:set-preference', { key, value }),
       chooseWallpaper: () => invoke('newtab:choose-wallpaper'),
       removeWallpaper: () => invoke('newtab:remove-wallpaper'),
-      openAiSidebar: () => invoke('newtab:open-ai-sidebar'),
+      askAi: (
+        text: string,
+        expected: { readonly providerId: string; readonly modelId: string } | null,
+      ) =>
+        invoke('newtab:ask-ai', {
+          text,
+          expected:
+            expected === null
+              ? null
+              : { providerId: expected.providerId, modelId: expected.modelId },
+        }),
+      getAiStatus: () => invoke('newtab:get-ai-status'),
     }),
     shortcuts: Object.freeze({
       list: () => invoke('shortcuts:list'),

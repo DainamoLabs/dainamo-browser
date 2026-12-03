@@ -116,14 +116,14 @@ test('the AI sidebar toggles, resizes the content view and remembers its width',
   await expect.poll(async () => (await viewLayout(again.app)).right).toBe(0)
 })
 
-test('only the new-tab page may open the sidebar, and only the browser UI may change it', async () => {
+test('only the new-tab page may ask AI, and only the browser UI may change the sidebar', async () => {
   const { app, ui } = await launch()
   await ui.evaluate(() => window.dainamo.tabs.create({ url: 'dainamo://settings/' }))
   const settings = await tabPage(app, 'dainamo://settings/')
   const refused = await settings.evaluate(async () => {
     const bridge = (window as unknown as { dainamo: InternalBridge }).dainamo
-    return bridge.newTab.openAiSidebar().then(
-      () => 'opened',
+    return bridge.newTab.askAi('from settings', null).then(
+      () => 'asked',
       (error: unknown) => String(error),
     )
   })

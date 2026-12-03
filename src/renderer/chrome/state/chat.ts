@@ -1,8 +1,9 @@
 import { create } from 'zustand'
-import type { ChatSendOutcome } from '@shared/chat'
+import { CHAT_LIMITS, type ChatSendOutcome } from '@shared/chat'
 import type { ChatModel, ChatSnapshot } from '@shared/ipc/contract'
 import { bridge } from '../bridge'
 import { applyDelta } from './chat-deltas'
+import { openSidebarHere } from './sidebar'
 
 export type ModelListState =
   | { readonly status: 'idle' | 'loading' | 'failed' }
@@ -22,6 +23,8 @@ interface ChatStore {
   readonly linkPreview: string | null
   /** What the user is typing (kept while the sidebar is closed). */
   readonly draft: string
+  /** Why a new-tab question is not in the input (it did not fit beside the draft). */
+  readonly draftNotice: string | null
 }
 
 /** Mirror of main's chat for this window (D-115): main owns it, the sidebar renders it. */
@@ -31,7 +34,31 @@ export const useChat = create<ChatStore>(() => ({
   focusRequest: 0,
   linkPreview: null,
   draft: '',
+  draftNotice: null,
 }))
+
+/**
+ * A new-tab question that could not be sent (D-125): it becomes the input's text when the
+ * input is empty, else it goes on a new line after what the user typed. If both do not fit
+ * the input's limit, the draft stays as it is and the input says the question was not added.
+ * Text is never replaced.
+ */
+export function queueDraft(question: string): void {
+  const { draft } = useChat.getState()
+  if (draft.trim() === '') {
+    useChat.setState({ draft: question, draftNotice: null })
+    return
+  }
+  const joined = `${draft}\n${question}`
+  if (joined.length <= CHAT_LIMITS.maxInputLength) {
+    useChat.setState({ draft: joined, draftNotice: null })
+  } else {
+    useChat.setState({
+      draftNotice:
+        'Your question from the new tab did not fit after the text here. Send or shorten this message, then ask again.',
+    })
+  }
+}
 
 const log = (what: string, error: unknown) => {
   console.error(`[chat] ${what}`, error)
@@ -66,7 +93,11 @@ export function syncChat(): () => void {
       if (next === null) void refresh()
       else useChat.setState({ snapshot: next })
     }),
-    bridge.chat.onFocusInput(() => {
+    bridge.chat.onFocusInput(({ draft, open }) => {
+      // Ask AI from a private window's new tab opens the sidebar here only (D-128).
+      if (open === true) openSidebarHere()
+      // A new-tab question that could not be sent waits here (D-125).
+      if (draft !== undefined) queueDraft(draft)
       requestInputFocus()
     }),
     // Providers or the default changed (P2-1, D-110): the list shown is out of date. It is
@@ -186,5 +217,5 @@ export function setLinkPreview(url: string | null): void {
 }
 
 export function setDraft(draft: string): void {
-  useChat.setState({ draft })
+  useChat.setState({ draft, draftNotice: null })
 }

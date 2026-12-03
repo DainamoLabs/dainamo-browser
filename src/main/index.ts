@@ -761,6 +761,23 @@ function start(): void {
         windows: tabManagers,
         uiContents: (uiId) => webContents.fromId(uiId),
         writeClipboard: (text) => clipboard.writeText(text),
+        placeOfTab: (contentsId) => {
+          const manager = tabManagerForContents(contentsId)
+          const tab = tabForContents(contentsId)
+          const uiId = windowUiOf(contentsId)
+          if (manager === undefined || tab === undefined || uiId === undefined) return undefined
+          return {
+            uiId,
+            active: manager.activeTabId === tab.id,
+            windowFocused: windowOfUi(uiId)?.isFocused() === true,
+            isNewTab: tab.internalHost === 'newtab',
+          }
+        },
+        openSidebar: () => storage.settings.set('aiSidebar.open', true),
+        focusUi: (uiId) => {
+          const ui = webContents.fromId(uiId)
+          if (ui !== undefined && !ui.isDestroyed()) ui.focus()
+        },
         log: chatLog,
       })
       // Registered after the model connections, so it is disposed before them.

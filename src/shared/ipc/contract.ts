@@ -855,6 +855,20 @@ export const chatModelListingSchema = z.object({
 })
 
 const chatSendResponse = z.object({ outcome: z.enum(CHAT_SEND_OUTCOMES) })
+
+/** The model Ask AI on the new-tab page would use (D-126). */
+const newTabAiStatusSchema = z.object({
+  model: chatModelSchema.nullable(),
+  hasProviders: z.boolean(),
+})
+
+/**
+ * What `newtab:ask-ai` did (D-125, D-129): the chat's outcomes, or nothing sent because the
+ * window's model is not the one the page showed (`model-changed`) or the window asked less
+ * than a second ago (`too-soon`).
+ */
+export const NEW_TAB_ASK_OUTCOMES = [...CHAT_SEND_OUTCOMES, 'model-changed', 'too-soon'] as const
+export type NewTabAskOutcome = (typeof NEW_TAB_ASK_OUTCOMES)[number]
 const conversationRequest = z.strictObject({ conversationId: chatConversationIdSchema })
 
 const noRequest = z.undefined()
@@ -1324,12 +1338,35 @@ export const invokeContract = {
     access: { chrome: true },
   },
   /**
-   * Ask AI on the new-tab page: opens the AI sidebar. Carries nothing (not the typed text):
-   * a page cannot put words in the chat (P2-2).
+   * Ask AI on the new-tab page (P2-4, D-125, D-129): the user pressed Enter on a question.
+   * Main checks that the sender is the active tab of its focused window and shows
+   * dainamo://newtab, and that `expected` is the model the window's chat would use now (the
+   * one the page showed; null: none). Then it sends the question to that window's chat and
+   * opens the sidebar. When it cannot be sent (`no-model`, `busy`, `full`), the question
+   * waits in the sidebar's input; `model-changed` and `too-soon` send nothing and leave it
+   * on the page. `status` is the window's status after the call.
    */
-  'newtab:open-ai-sidebar': {
+  'newtab:ask-ai': {
+    request: z.strictObject({
+      text: z.string().min(1).max(CHAT_LIMITS.maxInputLength),
+      expected: z
+        .strictObject({
+          providerId: z.string().min(1).max(MAX_PROVIDER_ID_LENGTH),
+          modelId: z.string().min(1).max(MAX_MODEL_ID_LENGTH),
+        })
+        .nullable(),
+    }),
+    response: z.object({ outcome: z.enum(NEW_TAB_ASK_OUTCOMES), status: newTabAiStatusSchema }),
+    access: { internal: ['newtab'] },
+  },
+  /**
+   * Where Ask AI would send a question from this window (its chat's model; null when none is
+   * set up), so the page shows the destination before Enter. Read from main's state only:
+   * no provider is contacted (D-126).
+   */
+  'newtab:get-ai-status': {
     request: noRequest,
-    response: noResponse,
+    response: newTabAiStatusSchema,
     access: { internal: ['newtab'] },
   },
   /**
@@ -2203,9 +2240,17 @@ export const eventContract = {
     payload: chatDeltaSchema,
     access: { chrome: true },
   },
-  /** The sidebar shortcut asks for the chat's input (D-118). */
+  /**
+   * The sidebar shortcut asks for the chat's input (D-118). From Ask AI on the new-tab page
+   * (D-125): `draft`, a question that could not be sent, waits in the input; `open`, the
+   * sidebar opens in this window only, without changing the saved setting (private windows,
+   * D-128).
+   */
   'chat:focus-input': {
-    payload: z.strictObject({}),
+    payload: z.strictObject({
+      draft: z.string().min(1).max(CHAT_LIMITS.maxInputLength).optional(),
+      open: z.literal(true).optional(),
+    }),
     access: { chrome: true },
   },
   /** The user clicked a dropdown row (relayed from the overlay). */
@@ -2319,6 +2364,8 @@ export type Shortcut = z.output<typeof shortcutSchema>
 export type NewTabPreferences = z.output<typeof newTabPreferencesSchema>
 export type NewTabPreferenceKey = (typeof NEW_TAB_PREFERENCE_KEYS)[number]
 export type WallpaperOutcome = InvokeResponse<'newtab:choose-wallpaper'>['outcome']
+/** What Ask AI on the new-tab page would use (D-126). */
+export type NewTabAiStatus = InvokeResponse<'newtab:get-ai-status'>
 export type PageSettableSettingKey = (typeof PAGE_SETTABLE_SETTING_KEYS)[number]
 export type ClearBrowsingDataRequest = z.output<typeof clearBrowsingDataSchema>
 export type Download = z.output<typeof downloadSchema>

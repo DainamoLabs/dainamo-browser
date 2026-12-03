@@ -454,9 +454,9 @@ outside the request gate.
 - Close Tab does not repeat while held, so a held Cmd/Ctrl+W cannot close every tab and
   then the window.
 - Commands take no input from the page; they act on the window's active tab.
-- Internal pages cannot run commands. The new-tab page's only sidebar channel,
-  `newtab:open-ai-sidebar`, takes no arguments (the typed text is not sent) and only opens
-  the sidebar; `sidebar:*` channels are browser UI only.
+- Internal pages cannot run commands. The new-tab page reaches the sidebar only through
+  Ask AI (`newtab:ask-ai`, see "AI chat and model output"); `sidebar:*` channels are browser
+  UI only.
 
 ### Downloads
 
@@ -1054,6 +1054,41 @@ Model output is untrusted data, like page content (D-115 to D-119):
   the chosen model. The UI shows whether that is local or "Sent to <provider>" before
   sending. No page content is sent; P2-3's context enters as `untrusted-text` parts.
 - **Private windows** keep chats in memory like regular ones and never write them to disk.
+- **Ask AI on the new-tab page (P2-4, D-125, D-126, D-129).** `newtab:ask-ai {text,
+expected}` (strict; the text at most 16,000 characters, the chat input's limit;
+  `expected` the provider and model ids the page showed, or null) is allowed for
+  `dainamo://newtab` only, so web content (no bridge), the browser UI and every other
+  internal page get `forbidden`. Main then checks, from its own state rather than the
+  sender's claim, that the sending webContents is a tab showing `dainamo://newtab`, is its
+  window's active tab and that the window has the focus (Enter in a background tab or
+  window is impossible), and acts on that window's chat only; another window's chat cannot
+  be reached.
+  - **Destination shown before sending, enforced by main.** The page shows the window's
+    model and its destination ("Local · …" or "Sent to …"), read through
+    `newtab:get-ai-status` (same surface checks, no arguments; answered from memory, never
+    contacting a provider). It sends nothing while that is unknown ("Checking model…") or
+    could not be read (an error with Try again), and keeps the destination in view beside
+    any note. Main compares `expected` with the model the window's chat would use at that
+    moment (its picker's choice, else the default; null when none) and, if they differ,
+    sends nothing and returns `model-changed` with the current status: the page shows the
+    new destination and keeps the question for another Enter. A question therefore never
+    goes to a model, or leaves the machine, other than as the page showed.
+  - It is sent only on Enter (or the form's submit), never while typing, and at most once a
+    second per window (`too-soon` otherwise, nothing sent). Without a model, while an answer
+    streams or when the chat is full, nothing is sent: the question is put in the sidebar's
+    input (`chat:focus-input` with a bounded `draft`), after any text already there on a new
+    line, never replacing it (if both do not fit, the input keeps its text and says the
+    question was not added). If the sidebar cannot be shown after a question was sent, main
+    logs that and still reports `sent`, so the page does not offer to send it again.
+  - Nothing else is accepted: no context and no page content.
+  - In a private window the question goes to that window's private, in-memory chat, and the
+    sidebar opens in that window only: nothing is written to the regular profile
+    (`aiSidebar.open` is unchanged, D-128).
+  - The page is our own code on the `dainamo:` origin, so a web page cannot put words in
+    the chat. A compromised new-tab renderer could still send text to the user's chosen
+    model without a keypress: only while it is the active tab of the focused window, at
+    most once a second, to the model the window shows, and each message then shows in the
+    opened sidebar (D-125, D-129).
 - **Test substitute** (D-119): `DAINAMO_E2E_FAKE_MODELS` selects fake providers only when
   `app.isPackaged` is false; the packaged smoke test checks the `chat ready` log line
   reports `fakeModels: false`.

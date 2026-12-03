@@ -12,7 +12,7 @@ import { IconButton } from '../../ui/components/IconButton'
 import { cx } from '../../ui/cx'
 import { bridge } from '../bridge'
 import { requestInputFocus } from '../state/chat'
-import { setSidebarOpen, useSidebar } from '../state/sidebar'
+import { selectSidebarShown, setSidebarOpen, useSidebar } from '../state/sidebar'
 import { goBack, goForward, reloadTab, stopTab } from '../state/tab-actions'
 import { selectActiveTab, useTabs } from '../state/tabs'
 import { useWindowState } from '../state/window-state'
@@ -121,7 +121,7 @@ function ReloadButton({ tab }: { readonly tab: TabState | null }) {
 
 /** Opens and closes the AI sidebar (also Cmd/Ctrl+Shift+.). */
 function AiSidebarButton() {
-  const open = useSidebar((state) => state.open)
+  const open = useSidebar(selectSidebarShown)
   const shortcut = bridge.platform === 'darwin' ? '⌘⇧.' : 'Ctrl+Shift+.'
   return (
     <IconButton

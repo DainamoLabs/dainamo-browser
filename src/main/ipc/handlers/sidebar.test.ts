@@ -33,17 +33,6 @@ describe('sidebar IPC handlers', () => {
     })
   })
 
-  it('lets the new-tab page open it, and nothing else', async () => {
-    await expect(ipc.call('newtab:open-ai-sidebar', SENDERS.newtab)).resolves.toEqual({
-      ok: true,
-      value: undefined,
-    })
-    expect(set).toHaveBeenCalledWith('aiSidebar.open', true)
-    await expect(
-      ipc.call('newtab:open-ai-sidebar', SENDERS.newtab, 'what is up'),
-    ).resolves.toMatchObject(invalid)
-  })
-
   it.each([
     ['sidebar:set-open', { open: 'yes' }],
     ['sidebar:set-width', { width: 100 }],
@@ -64,9 +53,6 @@ describe('sidebar IPC handlers', () => {
       await expect(ipc.call('sidebar:set-width', sender, { width: 400 })).resolves.toMatchObject(
         forbidden,
       )
-    }
-    for (const sender of ALL_SENDERS.filter((id) => id !== SENDERS.newtab)) {
-      await expect(ipc.call('newtab:open-ai-sidebar', sender)).resolves.toMatchObject(forbidden)
     }
     expect(set).not.toHaveBeenCalled()
   })

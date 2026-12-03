@@ -19,6 +19,7 @@ let handledFocusRequest = 0
  */
 export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) {
   const draft = useChat((state) => state.draft)
+  const draftNotice = useChat((state) => state.draftNotice)
   const focusRequest = useChat((state) => state.focusRequest)
   const [notice, setNotice] = useState<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -135,9 +136,9 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
           </button>
         )}
       </div>
-      {notice !== null && (
+      {(notice ?? draftNotice) !== null && (
         <p data-testid="chat-notice" role="status" className="mt-1.5 text-[12px] text-text-muted">
-          {notice}
+          {notice ?? draftNotice}
         </p>
       )}
       {remaining < 1000 && (

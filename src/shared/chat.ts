@@ -116,3 +116,16 @@ export function safeChatLinkUrl(raw: string): string | null {
   if (url.hostname === '' || url.username !== '' || url.password !== '') return null
   return url.href.length > MAX_CHAT_LINK_LENGTH ? null : url.href
 }
+
+/**
+ * Where messages to a model go, for the line under the chat input (D-118) and the new-tab
+ * page's Ask AI hint (D-126): local models name their provider, remote ones say they are sent.
+ */
+export function destinationOf(model: {
+  readonly location: 'local' | 'remote'
+  readonly providerName: string
+}): string {
+  return model.location === 'local'
+    ? `Local · ${model.providerName}`
+    : `Sent to ${model.providerName}`
+}

@@ -24,7 +24,9 @@ built around these principles:
 > system keychain and nothing contacted until you ask. The sidebar is a streaming chat with
 > those models: a model picker that shows whether a message stays on your machine or is
 > sent to a provider, safe rendering of model output (no HTML, no images, links open only
-> on a click) and conversations kept in memory only. Page awareness arrives next (see the
+> on a click) and conversations kept in memory only. The new-tab page's Ask AI sends a
+> question to that chat, naming the model and where it goes before you press Enter. Page
+> awareness arrives next (see the
 > [roadmap](docs/roadmap.md) and [Phase 2 plan](docs/phase-2-plan.md)). Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned.

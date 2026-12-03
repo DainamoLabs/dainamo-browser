@@ -17,7 +17,7 @@ import {
   maxSidebarWidth,
   SIDEBAR_KEY_STEP,
 } from '../layout/sidebar-width'
-import { saveSidebarWidth, setSidebarOpen, useSidebar } from '../state/sidebar'
+import { saveSidebarWidth, selectSidebarShown, setSidebarOpen, useSidebar } from '../state/sidebar'
 
 const subscribeToResize = (onChange: () => void) => {
   window.addEventListener('resize', onChange)
@@ -33,7 +33,7 @@ const viewportWidth = () => window.innerWidth
  * It holds the window's chat (P2-2), which main keeps while the sidebar is closed.
  */
 export function AiSidebar() {
-  const open = useSidebar((state) => state.open)
+  const open = useSidebar(selectSidebarShown)
   const savedWidth = useSidebar((state) => state.width)
   const [dragWidth, setDragWidth] = useState<number | null>(null)
   const drag = useRef<{

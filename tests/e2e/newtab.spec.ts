@@ -98,7 +98,7 @@ const exists = (path: string) =>
     () => false,
   )
 
-test('a fresh profile shows the logo, the default shortcuts as letter tiles and WIP feature cards', async () => {
+test('a fresh profile shows the logo, the default shortcuts as letter tiles and the feature cards', async () => {
   const { page, ui } = await launch()
   // New tabs still focus the address bar (M3); the page input is reachable by click or Tab.
   await expect
@@ -114,16 +114,30 @@ test('a fresh profile shows the logo, the default shortcuts as letter tiles and 
 
   const cards = page.getByTestId('feature-card')
   await expect(cards).toHaveCount(4)
-  await expect(cards.locator('h3')).toHaveText(['Ask AI', 'Research', 'Automate', 'Memory'])
-  await expect(page.getByTestId('feature-card-wip')).toHaveCount(4)
-  // Not interactive: nothing in them can take focus.
+  await expect(cards.getByTestId('feature-card-title')).toHaveText([
+    'Ask AI',
+    'Research',
+    'Automate',
+    'Memory',
+  ])
+  // Ask AI works (P2-4); the later phases say so and are not interactive: nothing in them
+  // can take focus, and no WIP badge is left.
+  await expect(page.getByTestId('feature-card-ask-ai')).toBeEnabled()
+  await expect(page.getByTestId('feature-card-later')).toHaveText([
+    'Coming later',
+    'Coming later',
+    'Coming later',
+  ])
+  await expect(page.getByTestId('feature-cards')).not.toContainText('WIP')
   expect(
     await page
-      .getByTestId('feature-cards')
-      .evaluate(
-        (list) =>
-          list.querySelectorAll('button, a, input, [tabindex]').length +
-          (list.matches('[tabindex]') ? 1 : 0),
+      .locator('[data-testid="feature-card"][data-available="false"]')
+      .evaluateAll(
+        (later) =>
+          later.flatMap((card) => [
+            ...card.querySelectorAll('button, a, input, [tabindex]'),
+            ...(card.matches('[tabindex]') ? [card] : []),
+          ]).length,
       ),
   ).toBe(0)
   await expect(page.getByTestId('wallpaper')).toHaveCount(0)
@@ -157,16 +171,21 @@ test('Web / Ask AI mode, Enter hints, and navigating from the new-tab page', asy
   await input.fill('hello world')
   await expect(hint).toHaveText('Search Fixture')
 
-  // Ask AI opens the AI sidebar (a WIP placeholder) instead of navigating.
+  // Ask AI hands the question to the AI sidebar instead of navigating (newtab-ai.spec.ts
+  // covers it with models); without a model it waits in the sidebar's input.
   await page.getByTestId('newtab-mode-ai').click()
   await expect(page.getByTestId('newtab-search')).toHaveAttribute('data-mode', 'ai')
   await expect(page.getByTestId('newtab-mode-ai')).toHaveAttribute('aria-checked', 'true')
-  await expect(hint).toHaveText('Ask Dainamo')
+  await expect(page.getByTestId('newtab-ai-no-model')).toBeVisible()
   await expect(ui.getByTestId('ai-sidebar')).toHaveCount(0)
+  // Main takes questions only from a focused window; e2e windows may lack the OS focus.
+  await launched.app.evaluate(({ BrowserWindow }) => {
+    for (const win of BrowserWindow.getAllWindows()) win.isFocused = () => true
+  })
   await input.press('Enter')
-  await expect(page.getByTestId('newtab-ai-note')).toContainText('Opened the AI sidebar')
-  await expect(page.getByTestId('newtab-ai-note')).toContainText('WIP')
+  await expect(page.getByTestId('newtab-ai-note')).toHaveAttribute('data-outcome', 'no-model')
   await expect(ui.getByTestId('ai-sidebar')).toBeVisible()
+  await expect(ui.getByTestId('chat-input')).toHaveValue('hello world')
   expect(await activeUrl(ui)).toBe(NEW_TAB)
 
   // Unopenable input is refused by main, and the page says so.

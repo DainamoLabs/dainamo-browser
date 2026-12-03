@@ -216,9 +216,14 @@ const bridge: ChromeBridge = Object.freeze({
       subscribe('chat:state-changed', listener),
     onDelta: (listener: Parameters<ChromeBridge['chat']['onDelta']>[0]) =>
       subscribe('chat:delta', listener),
-    onFocusInput: (listener: () => void) =>
-      subscribe('chat:focus-input', () => {
-        listener()
+    onFocusInput: (
+      listener: (request: { readonly draft?: string; readonly open?: true }) => void,
+    ) =>
+      subscribe('chat:focus-input', ({ draft, open }) => {
+        listener({
+          ...(draft !== undefined && { draft }),
+          ...(open === true && { open }),
+        })
       }),
   }),
   layout: Object.freeze({

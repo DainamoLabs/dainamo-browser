@@ -3959,3 +3959,107 @@ the log line `chat ready` reports `fakeModels: false`.
 
 **Why:** e2e tests must not need a model server, the internet or API keys, and must reach
 error and cancellation paths a real model will not produce on demand.
+
+### D-125 — Ask AI on the new-tab page sends to the window's chat; a question that cannot be sent waits in the sidebar (2026-12-02)
+
+**Context:** D-033 kept the new-tab page's typed question in the page ("until a real
+assistant exists"): `newtab:open-ai-sidebar` took no arguments. P2-2 added the chat.
+
+**Decision:** `newtab:open-ai-sidebar` is replaced by `newtab:ask-ai {text, expected}`
+(strict; the text 1 to 16,000 characters, the chat input's limit), allowed for
+`dainamo://newtab` only. Main also checks from its own state that the sender is a tab showing
+`dainamo://newtab` and is its window's active tab (and D-129's checks), then calls
+`ChatSession.send` on that window's session (the window's model: the picker's choice, else
+the default), opens the sidebar (`aiSidebar.open`, which is app-wide, D-033; private windows:
+D-128), focuses the window's browser UI and emits `chat:focus-input` so a follow-up or Esc
+works at once. When the outcome is `no-model`, `busy` or `full`, nothing is sent and the
+event carries the question as `draft`: it becomes the input's text if the input is empty,
+else it goes on a new line after the text there, and if both do not fit the input's limit
+the input keeps its text and says the question was not added. Text in the input is never
+replaced. If showing the sidebar fails after the question was sent, main logs it and still
+answers `sent`, so the page does not offer to send it twice; if it fails for a question that
+was not sent, the call fails and the page keeps the question. The page sends only on Enter
+(or the form's submit), clears its input once main has taken the question, and says what
+happened ("Asked in the AI sidebar", or that the question is waiting there and why).
+
+**Why:** the new tab is where many questions start; making the user retype them in the
+sidebar defeats the point. Routing through main's session keeps one conversation per
+window (D-115) and the same bounds, destination label and errors as the sidebar. Checking
+the tab in main, not only the frame URL, and requiring the active tab mean a background or
+navigated-away page cannot send. Focusing the chat input after sending keeps Esc (stop) and
+follow-ups where the conversation now is.
+
+**Rejected:** carrying the text in the browser UI (a renderer-to-renderer path main would
+have to trust); sending from the page on input changes; keeping both channels (the
+no-argument one had no remaining use).
+
+### D-126 — The new-tab page shows the model and destination before Enter, from main's state only (2026-12-02)
+
+**Decision:** `newtab:get-ai-status` (no arguments, `dainamo://newtab` only, the sender must
+be a new-tab tab in a window) returns the window's chat model (`ChatModel`, or null) and
+whether any provider is set up, from the chat session in memory: no provider is contacted
+and nothing is listed. The page reads it on mount, when it becomes visible, when Ask AI is
+chosen or the input is focused in Ask AI mode, and takes the status each Ask AI answer
+carries (D-129). In Ask AI mode the
+hint reads "Enter · Ask <model> · Local · <provider>" or "… · Sent to <provider>" (remote in
+the accent colour, the same `destinationOf` words as the sidebar, now in `src/shared/chat.ts`).
+Without a model it says so and links to Settings → AI ("Connect a model…", or "Choose
+one…" when providers exist but no default); the link navigates the tab through
+`newtab:navigate`.
+
+**Why:** the ground rule that the UI shows where a request goes applies before the user
+presses Enter on the new tab, not only in the sidebar. A model's name and provider are not
+secrets, and the page is our own code; the API key never leaves main.
+
+### D-127 — Feature cards: Ask AI is a button; later phases are marked "Coming later" (2026-12-02)
+
+**Decision:** the Ask AI card's title is an `<h3>` holding a real `<button>` whose `::after`
+covers the card; it switches the input to Ask AI and focuses it (it does not open the sidebar: the question starts on the page). Research,
+Automate and Memory (roadmap Phases 3 to 5) stay plain list items with a "Coming later"
+badge, muted text, no hover state and nothing focusable. No "summarize a page" card: page
+awareness (P2-3) was not on `main` when P2-4 was done.
+
+**Why:** AGENTS.md's rule that nothing non-functional looks clickable; "WIP" read as broken
+rather than planned. Focusing the input keeps one way to ask (Enter) and lets the user see
+the model and destination before sending.
+
+### D-128 — Ask AI in private windows goes to the private window's chat (2026-12-02)
+
+**Decision:** the private new-tab page (D-050) now offers the Web / Ask AI switch, following
+the regular profile's `newTab.showAiElements` (read only), with Ask AI going to the private
+window's own chat: in memory, logged through the private logger, marked "not saved" in the
+sidebar (D-115). Ask AI from a private window opens the sidebar in that window only
+(`chat:focus-input {open: true}`, a window-local flag in its browser UI that closing the
+sidebar clears) and does not write `aiSidebar.open`: nothing from a private window changes
+the regular profile. (The sidebar's toolbar button and shortcut still change the app-wide
+setting from any window, as in P2-2.) It still has no shortcuts, feature cards, wallpaper
+or customization.
+
+**Why:** the sidebar works in private windows (P2-2); hiding Ask AI on their new tab only
+would be inconsistent, and the question never leaves the private window's chat or touches
+the profile.
+
+### D-129 — Ask AI sends only to the model the page showed, from a focused window, once a second (2026-12-02)
+
+**Context:** the review of P2-4's first version found that a question could be sent before
+the page had shown where it would go (the status read still pending or failed), or after the
+window's model changed (another choice in the sidebar's picker, a new default), so "shown
+before Enter" was the page's promise only.
+
+**Decision:**
+
+- `newtab:ask-ai` carries `expected`, the provider and model ids the page showed (null: it
+  showed no model). Main compares it with the model the window's chat would use at that
+  moment and, if they differ, sends nothing and answers `model-changed`; the page then shows
+  the new destination and keeps the question. Every answer carries the window's current
+  status.
+- The page sends nothing while the status is unknown ("Checking model…") or could not be
+  read (an error with Try again), and keeps the destination in view beside any note.
+- Main also requires the sender's window to be focused (`BrowserWindow.isFocused()`), and
+  takes at most one question per window per second (`too-soon`, nothing sent). e2e tests set
+  what `isFocused()` returns, as the OS focus is unreliable there (like http-auth's tests).
+
+**Why:** the ground rule that the UI shows where a request goes holds only if main enforces
+it: the check and the send happen in one synchronous step in main, so no change can slip in
+between. Focus and the rate limit bound what a compromised new-tab renderer could do without
+the user's keypress.

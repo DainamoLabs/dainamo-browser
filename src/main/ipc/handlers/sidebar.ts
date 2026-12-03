@@ -13,7 +13,7 @@ export function aiSidebarStateOf(
 /**
  * The AI sidebar (D-033): open state and width live in settings, so every window shows the
  * same and they survive restarts; changes reach browser UIs as `sidebar:state-changed`
- * (settings-events). The new-tab page's Ask AI can only open it.
+ * (settings-events). The new-tab page's Ask AI opens it through the chat (D-125).
  */
 export function registerSidebarHandlers(
   router: IpcRouter,
@@ -25,8 +25,5 @@ export function registerSidebarHandlers(
   })
   router.handle('sidebar:set-width', async ({ width }) => {
     await settings.set('aiSidebar.width', width)
-  })
-  router.handle('newtab:open-ai-sidebar', async () => {
-    await settings.set('aiSidebar.open', true)
   })
 }

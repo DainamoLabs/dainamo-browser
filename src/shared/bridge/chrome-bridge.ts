@@ -254,8 +254,14 @@ export interface ChromeBridge {
     copyText(text: string): Promise<void>
     onStateChanged(listener: (snapshot: ChatSnapshot) => void): () => void
     onDelta(listener: (delta: ChatDelta) => void): () => void
-    /** The sidebar shortcut asks for the input. Returns an unsubscribe function. */
-    onFocusInput(listener: () => void): () => void
+    /**
+     * The sidebar shortcut, or Ask AI on the new-tab page, asks for the input. `draft`: a
+     * new-tab question that could not be sent (D-125); `open`: open the sidebar in this
+     * window only (D-128). Returns an unsubscribe function.
+     */
+    onFocusInput(
+      listener: (request: { readonly draft?: string; readonly open?: true }) => void,
+    ): () => void
   }
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */

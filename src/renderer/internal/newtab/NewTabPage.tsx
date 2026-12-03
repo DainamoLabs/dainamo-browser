@@ -1,18 +1,19 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { SlidersHorizontal } from 'lucide-react'
 import { DainamoMark } from '../../ui/brand/DainamoMark'
 import { cx } from '../../ui/cx'
 import { CustomizePanel } from './CustomizePanel'
 import { FeatureCards } from './FeatureCards'
-import { NewTabSearch } from './NewTabSearch'
+import { NewTabSearch, type NewTabSearchHandle } from './NewTabSearch'
 import { ShortcutDialog, type ShortcutDialogTarget } from './ShortcutDialog'
 import { ShortcutGrid } from './ShortcutGrid'
 import { useNewTabPreferences } from './use-new-tab-preferences'
 import { useShortcuts } from './use-shortcuts'
 
 /**
- * dainamo://newtab: the logo, the Web / Ask AI input, shortcuts, the (WIP) AI feature cards
- * and an optional wallpaper, each section switchable in the customization panel.
+ * dainamo://newtab: the logo, the Web / Ask AI input, shortcuts, the AI feature cards (Ask AI
+ * works; the rest are later phases) and an optional wallpaper, each section switchable in the
+ * customization panel.
  */
 export function NewTabPage() {
   const { preferences, setPreference, chooseWallpaper, removeWallpaper } = useNewTabPreferences()
@@ -20,6 +21,10 @@ export function NewTabPage() {
   const { shortcuts, add, update, remove, move } = useShortcuts({ paused: dialog !== null })
   const [customizing, setCustomizing] = useState(false)
   const [wallpaperFailed, setWallpaperFailed] = useState<string | null>(null)
+  const search = useRef<NewTabSearchHandle>(null)
+  const askAi = useCallback(() => {
+    search.current?.focusAskAi()
+  }, [])
   const closeCustomize = useCallback(() => {
     setCustomizing(false)
   }, [])
@@ -99,7 +104,7 @@ export function NewTabPage() {
         </header>
 
         <section className="mt-12 w-full" aria-label="Search">
-          <NewTabSearch aiAvailable={showAi} />
+          <NewTabSearch ref={search} aiAvailable={showAi} />
         </section>
 
         {preferences?.showShortcuts === true && shortcuts !== null && (
@@ -119,7 +124,7 @@ export function NewTabPage() {
 
         {showAi && (
           <section className="mt-12 w-full" aria-label="AI features">
-            <FeatureCards />
+            <FeatureCards onAskAi={askAi} />
           </section>
         )}
       </main>

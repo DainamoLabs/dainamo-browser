@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Check, HatGlasses, X } from 'lucide-react'
 import { NewTabSearch } from './NewTabSearch'
+import { useNewTabPreferences } from './use-new-tab-preferences'
 
 /** What a private window keeps off the disk (D-051). Every item here must stay true. */
 const NOT_KEPT = [
@@ -21,10 +22,12 @@ const KEPT = 'Files you download and bookmarks you add are kept.'
 
 /**
  * The new-tab page of a private window (D-050): what private browsing does and does not do,
- * and the Web input. No shortcuts, wallpaper or customization: those belong to the regular
- * profile.
+ * and the Web input, with Ask AI going to this window's chat, which is not saved either
+ * (D-128). No shortcuts, wallpaper, feature cards or customization: those belong to the
+ * regular profile, whose "Show AI elements" choice Ask AI follows.
  */
 export function PrivateNewTabPage() {
+  const { preferences } = useNewTabPreferences()
   useEffect(() => {
     document.title = 'New Private Tab'
   }, [])
@@ -46,7 +49,7 @@ export function PrivateNewTabPage() {
         </header>
 
         <section className="mt-10 w-full" aria-label="Search">
-          <NewTabSearch aiAvailable={false} />
+          <NewTabSearch aiAvailable={preferences?.showAiElements === true} />
         </section>
 
         <section

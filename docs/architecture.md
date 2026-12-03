@@ -441,8 +441,13 @@ Every section renders main's data; the page sends intents.
     back as an error the page shows, typed external links open their app.
   - The Enter hint reuses `addressHint()` (moved to `src/shared/url/address-text.ts`) with
     the engine from `search:get-engine`, which this page may also call.
-  - _Ask AI_: Enter opens the AI sidebar (`newtab:open-ai-sidebar`, no arguments: the
-    typed text is not sent anywhere) and shows a note that asking arrives later (WIP).
+  - _Ask AI_ (P2-4, D-125, D-126, D-129): the hint names the model and where a question
+    goes ("Local · Ollama", "Sent to OpenAI") from `newtab:get-ai-status`, or links to
+    Settings → AI when no model is set up; it says "Checking model…" until then, or offers
+    Try again if the read failed, and Enter sends nothing in either case. Enter sends the
+    text and the shown model to `newtab:ask-ai`: main sends it to the window's chat and opens
+    the sidebar, puts it in the sidebar's input when it cannot be sent, or refuses it when
+    the model changed (see "Chat (P2-2)" below). Nothing is sent while typing.
   - New tabs still focus the address bar; the page input is reached by click or Tab.
 - **Shortcuts** (`shortcuts` table, `ShortcutService`): at most 24, http(s) only. Input such
   as `github.com` is normalised by `shortcutUrlOf()` (shared with the page's own validation),
@@ -454,8 +459,12 @@ Every section renders main's data; the page sends intents.
   dialog; `shortcuts:move` rewrites positions densely. Shortcuts the user chose (added, or a
   default whose URL they changed: `user_chosen`) keep their favicon links when history is
   cleared, like bookmarks; untouched defaults do not (D-023).
-- **Feature cards** (Ask AI, Research, Automate, Memory) are plain list items with a WIP
-  badge: no buttons, nothing focusable.
+- **Feature cards** (D-127): Ask AI is a button that switches the input to Ask AI and
+  focuses it. Research, Automate and Memory (Phases 3 to 5) are plain list items marked
+  "Coming later": no buttons, nothing focusable, no hover state.
+- **Private windows** (D-050, D-128) show the private-browsing explanation and the input,
+  with Ask AI (following `newTab.showAiElements`) going to the private window's own chat and
+  opening the sidebar in that window only; no shortcuts, cards, wallpaper or customization.
 - **Customization panel:** switches for `newTab.showShortcuts`, `newTab.showAiElements`
   (Ask AI mode and the cards) and `newTab.showWallpaper`, through `newtab:get-preferences` /
   `newtab:set-preference`, which accept only those three keys. They use the same
@@ -1461,6 +1470,34 @@ browser UI (ChatPanel)          main (src/main/ai/chat)                 provider
   line up. Model output is rendered by `ui/markdown/Markdown.tsx` from the tree
   `shared/markdown/parse.ts` builds (D-117); while an answer streams it is re-parsed at
   most every 150 ms (`use-streaming-source.ts`), and exactly once it ends.
+- **Ask AI from the new-tab page (P2-4, D-125, D-129):** `setup.ts` also registers
+  `ipc/handlers/new-tab-ai.ts`. `newtab:ask-ai {text, expected}` is allowed for
+  `dainamo://newtab` only; main then finds the sender's tab (`tabForContents`), checks from
+  its own state that the tab shows the new-tab page, is its window's active tab and that the
+  window is focused, that `expected` (the model the page showed) is the model the window's
+  chat would use now (else `model-changed`, nothing sent) and that the window did not ask in
+  the last second (else `too-soon`). It then calls `ChatSession.send` on that window's
+  session, opens the sidebar (the app-wide `aiSidebar.open` setting; a private window opens
+  its own sidebar only, through `chat:focus-input {open}`, D-128), focuses the window's
+  browser UI and emits `chat:focus-input`. When the outcome is not `sent` (`no-model`,
+  `busy`, `full`), the event carries the question as `draft`, which the browser UI puts in
+  the chat input (after any text there). Every answer carries the window's current status.
+  `newtab:get-ai-status` returns the window's session's model and whether providers exist,
+  from memory (D-126).
+
+  ```
+  dainamo://newtab                 main                                   browser UI
+    newtab:ask-ai             →  router: surface is internal:newtab
+      {text, expected}           placeOfTab(sender): its window, active, focused, newtab
+                                 expected = window's model?  else model-changed
+                                 not within 1 s?             else too-soon
+                                 ChatSession.send(text) on that window ──→ chat:state-changed
+                                 regular: aiSidebar.open = true         ──→ sidebar:state-changed
+                                 ui.focus(); chat:focus-input           ──→ input focused
+                                   {draft? (not sent), open? (private)}    (draft appended)
+    ← {outcome, status}
+  ```
+
 - `src/main/index.ts` passes the chat P2-1's registry and listing (`setupAi`), set up
   first so the chat is disposed before them at quit. Unpackaged e2e runs may swap in fake
   providers and an uncached fake listing instead (D-119). The adapters frame untrusted

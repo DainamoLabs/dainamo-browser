@@ -30,6 +30,8 @@ import type {
   ImportProgress,
   ImportState,
   ImportResult,
+  NewTabAiStatus,
+  NewTabAskOutcome,
   NewTabPreferenceKey,
   NewTabPreferences,
   OpenDisposition,
@@ -131,8 +133,18 @@ export interface InternalBridge {
       readonly preferences: NewTabPreferences
     }>
     removeWallpaper(): Promise<NewTabPreferences>
-    /** Ask AI: opens the AI sidebar (a placeholder until AI arrives). */
-    openAiSidebar(): Promise<void>
+    /**
+     * Ask AI (D-125, D-129): sends `text` to this window's chat and opens the sidebar, if the
+     * window's model is still `expected` (the one the page showed; null: none). `no-model`,
+     * `busy` and `full`: the question waits in the sidebar's input; `model-changed` and
+     * `too-soon`: nothing was sent. `status` is the window's status after the call.
+     */
+    askAi(
+      text: string,
+      expected: { readonly providerId: string; readonly modelId: string } | null,
+    ): Promise<{ readonly outcome: NewTabAskOutcome; readonly status: NewTabAiStatus }>
+    /** The model Ask AI would use in this window, read from main's state (D-126). */
+    getAiStatus(): Promise<NewTabAiStatus>
   }
   readonly shortcuts: {
     list(): Promise<Shortcut[]>
