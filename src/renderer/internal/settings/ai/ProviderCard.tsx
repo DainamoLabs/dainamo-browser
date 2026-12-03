@@ -14,6 +14,7 @@ import { cx } from '../../../ui/cx'
 import { bridge } from '../../bridge'
 import { StatusLine } from '../SettingsControls'
 import { Confirm, Field, INPUT_CLASS, NetworkBadge } from './ai-controls'
+import { HubSection } from './HubSection'
 import {
   destinationText,
   ENDPOINT_PROBLEMS,
@@ -160,13 +161,21 @@ export function ProviderCard({
             <PageTextSection provider={provider} onError={setError} />
           )}
 
-          <ConnectionSection
-            provider={provider}
-            test={test}
-            defaultModelId={isDefaultProvider ? defaultModelId : null}
-            onTest={testConnection}
-            onChooseModel={chooseModel}
-          />
+          {provider.kind === 'llmhub' ? (
+            <HubSection
+              provider={provider}
+              defaultModelId={isDefaultProvider ? defaultModelId : null}
+              onChooseModel={chooseModel}
+            />
+          ) : (
+            <ConnectionSection
+              provider={provider}
+              test={test}
+              defaultModelId={isDefaultProvider ? defaultModelId : null}
+              onTest={testConnection}
+              onChooseModel={chooseModel}
+            />
+          )}
 
           {preset.apiKey !== 'none' && (
             <KeySection

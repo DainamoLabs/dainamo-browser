@@ -52,7 +52,7 @@ export const STREAM_LIMITS: HttpLimits = {
   maxBytes: 32 * 1024 * 1024,
 }
 
-/** Bytes of an error response read to classify it (never shown or logged). */
+/** Bytes of an error response read to classify it (never logged; see `refineError`). */
 const MAX_ERROR_BODY_BYTES = 64 * 1024
 
 /** Request bodies at most (a conversation with page text; images are base64). */
@@ -67,11 +67,14 @@ export interface ProviderHttp {
   readonly log: Pick<Logger, 'warn' | 'info'>
   /**
    * Refines an error response's code from its parsed JSON body (e.g. a context-length code
-   * in a 400). The body is only read here: never shown or logged.
+   * in a 400), or from its text when it is a short `text/plain` body (`plain`, else null).
+   * The transport never shows or logs a body. An adapter may keep a field of it to show,
+   * after cleaning it as untrusted text: LLM Hub's `detail` (`hubErrorDetail`, D-131).
    */
   readonly refineError?: (
     status: number,
     body: unknown,
+    plain: string | null,
   ) => { readonly code: ChatErrorCode; readonly detail?: ProviderErrorDetail } | null
 }
 
@@ -156,8 +159,8 @@ class Exchange {
       throw this.failure(() => this.networkError(error))
     }
     if (response.status === 200) return response
-    const body = await this.readErrorBody(response)
-    const refined = this.http.refineError?.(response.status, body) ?? null
+    const { body, plain } = await this.readErrorBody(response)
+    const refined = this.http.refineError?.(response.status, body, plain) ?? null
     const { code, detail } = refined ?? codeOfStatus(response.status)
     this.http.log.warn('model provider answered with an error', {
       ...this.http.logContext,
@@ -188,12 +191,21 @@ class Exchange {
     return providerError('unavailable', this.http.name, detail)
   }
 
-  /** An error response's body as JSON, if it is small and JSON; otherwise null. */
-  private async readErrorBody(response: Response): Promise<unknown> {
+  /**
+   * An error response's body as JSON, if it is small and JSON (else null), and as text if it
+   * is small `text/plain` (else null).
+   */
+  private async readErrorBody(
+    response: Response,
+  ): Promise<{ readonly body: unknown; readonly plain: string | null }> {
+    const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase()
+    let text = ''
+    let read = false
+    const plainText = () => (read && type === 'text/plain' ? text : null)
     try {
-      let text = ''
       for await (const chunk of this.text(response, MAX_ERROR_BODY_BYTES, false)) text += chunk
-      return JSON.parse(text) as unknown
+      read = true
+      return { body: JSON.parse(text) as unknown, plain: plainText() }
     } catch (error) {
       if (this.userSignal.aborted) throw providerError('cancelled', this.http.name)
       // Not JSON, too long or cut off: the status alone decides.
@@ -203,7 +215,7 @@ class Exchange {
           status: response.status,
         })
       }
-      return null
+      return { body: null, plain: plainText() }
     }
   }
 

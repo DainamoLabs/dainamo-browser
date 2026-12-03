@@ -4190,3 +4190,147 @@ reports it as asked in the sidebar (`sent`), since its outcomes are P2-4's.
 **Why:** the model needs the page to answer follow-ups; re-reading it would risk sending a
 different page. Keeping title and URL inside the untrusted block means a hostile title cannot
 pose as an instruction either.
+
+### D-130 — LLM Hub is a provider kind; chat goes through its per-config proxy (2026-12-03)
+
+**Decision:** LLM Hub is a new provider kind, `llmhub` (wire `llmhub`, preset
+`http://127.0.0.1:8005`, address editable, no key). It goes through P2-1 unchanged: the
+store, the endpoint policy (loopback; the LAN only after the plain-http confirmation and the
+resolution check, D-112), the registry, the coalesced 60 s listing and the providers'
+partition. Each hub server config is one model: its id is the config's id, its name the
+config's name. `listModels` is `GET /api/configs`. Chat is
+`POST {base}/api/configs/{id}/v1/chat/completions`, the hub's OpenAI-compatible proxy, with
+P2-1's OpenAI stream code (`streamOpenAiChat`) in a hub dialect: no `model` field (the proxy
+forwards to one llama-server, which serves one model; the hub's own chat page sends none),
+`stream_options.include_usage` (so the hub records token usage from the last chunk) and
+`max_tokens`. When the proxy fails before the answer starts (502: the server is not running,
+503: it is loading, 404: no such config), the adapter reads the config's state and says
+"<name> isn't running in LLM Hub", "is still loading" or "LLM Hub no longer has …" instead of
+"couldn't reach". It never starts a model for a chat. A 400 whose body is `text/plain`
+"Invalid host header" is the hub's Host check, explained as such; any other 400 is not.
+Dainamo never starts or stops a process itself (AGENTS.md).
+
+**Each config has its own location.** The proxy forwards to the config's `host` and port, and
+the hub can adopt servers it did not start, so a hub on loopback can send a config's chats to
+another machine. Dainamo reads the config's `host` (at most 255 characters) and keeps, per
+config, where its chats go (`ModelProvider.modelPlace`, in the adapter's memory). It is
+`local` when the host is the hub's own machine: a loopback address or name, an empty host, or
+`0.0.0.0` / `::` (an unspecified address connects to the machine itself). Anything else is
+`remote`: a LAN address or name, an over-long or missing host, and a config the hub has not
+reported yet (fail safe). A hub that is itself off this device makes every config remote.
+`modelPlaceOf` applies this wherever a model's location is used: the picker's and the
+sidebar's Local/Remote ("Sent to …"), the new-tab page's destination (D-126), the page text
+confirmation (D-122) and Settings' "Remote" mark. The page text destination also includes the
+config's host, so content sent to one LAN host does not vouch for another; "Don't ask again for
+<hub>" is still stored per hub address (D-122) and covers its remote configs. When the hub
+reports a config's place has changed, every chat re-checks its model at once, as on a
+provider change (a pending confirmation for the old place is dropped).
+
+**Why:** a kind reuses P2-1's whole security path (transport, policy, lifetime, listing)
+rather than a second one. The proxy keeps the hub's token tracking and output cap working,
+which calling llama-server's own port would bypass. LLM Hub has no license, so Dainamo uses
+only its HTTP API, read from its public README and server source, and copies none of its code.
+
+### D-131 — What Dainamo reads from the hub, and the states it shows (2026-12-03)
+
+**Decision:** the hub's `ServerStatus` objects are parsed with zod as untrusted data, reading
+only the config's `id`, `name` and `host` (D-130; never shown), `running`, `health`,
+`failure_summary` and `last_exit_code`. Model paths, commands, environment variables, recent output, sizes, hints and
+token counts are ignored: never shown, logged or sent to a renderer. At most 200 configs are
+kept, from at most 800 entries looked at; malformed entries and duplicate ids are skipped.
+Config ids must match `^[A-Za-z0-9._-]{1,128}$`, not be `.` or `..`, and not be `export` or
+`import` (the hub's own literal routes under `/api/configs/`, which would shadow such a
+config), since they go into URL paths (and are URL-encoded). Names lose control, bidi and
+zero-width characters and are cut to 120 characters.
+
+A reason (a failure summary, or the `detail` of a refused start) is cleaned by
+`cleanHubReason`: the text is cut to 2,000 characters and split into lines; each line first
+loses control, bidi and zero-width characters (so they cannot hide a path), then:
+
+- a known hub message that ends in a path ("Model file does not exist: …", "MMProj file does
+  not exist: …") keeps only its text before the colon;
+- otherwise each file path is replaced by "…", from where it starts to the end of a known
+  file extension (`.gguf`, `.bin`, `.safetensors`, `.json`, `.yaml`, `.txt`, `.log`, `.py`,
+  `.exe`, `.dll`, `.so`, `.dylib` and a few more), or else to the end of the line, so paths
+  with spaces go too. A path starts, after the start of the line or any character that is not
+  a letter, digit or underscore (a space, a quote, `(`, `{`, `<`, `:`…), with `/` or `\`
+  followed by a non-space (UNC `\\server\share` included), `./`, `../`, `~`, a drive (`C:\`,
+  `C:/`), `file:`, `%VAR%`, `$VAR` or `${VAR}`.
+
+The lines are joined, whitespace collapsed, and the result cut to 160 characters. This can
+also remove text that is not a path (a URL, words after a lone slash); a path written without
+any of those starts (a bare `models\x.gguf`) is not detected.
+
+States: `ready` (running, health `healthy`), `loading`, `unreachable` (running, any other
+health), `stopped`, and `failed`: not running, and either killed by SIGKILL (exit -9 or 137,
+shown as "Stopped unexpectedly, possibly out of memory.") or with a failure summary and an
+exit code other than 0 or SIGTERM (-15, 143). The hub records the last output line as the
+"failure summary" even after a normal stop, so the exit code decides. The hub's own stop
+escalates to SIGKILL after 10 s, so a SIGKILL exit within 2 minutes of a stop Dainamo asked
+for shows as `stopped`; a stop made in the hub's own UI that needed SIGKILL shows as a
+failure.
+
+States are read only while a status UI is open: the hub's card in Settings → AI
+(`ai:hub-status`, any configured hub) or the sidebar's model picker (`ai:hub-status-all`,
+enabled hubs), when it opens and every 4 s while it stays open, its window has the focus (a
+blur pauses the reads, the focus resumes them with one) and the page is visible, for at most
+75 re-reads (about 5 minutes; the card then says the states are no longer updated). Opening
+the picker or the card again, or Refresh, starts over. Main shares concurrent reads and
+reuses one for 1 s per hub.
+
+**Why:** the hub returns far more than Dainamo needs, some of it private (file paths, API keys
+in arguments or environment variables). Reading only named fields means nothing else can leak
+into the UI or logs by accident. The status UIs drive the reads so that closing them ends all
+traffic; main's reuse bounds what a renderer can make it send.
+
+### D-132 — Waiting for a started model: bounded polling in main (2026-12-03)
+
+**Decision:** after a start or restart the hub reports `loading`, so main waits: it reads
+`GET /api/configs/{id}` every 2 s until the config is ready, stopped or failed, for at most
+3 minutes, giving up after 3 failed reads in a row. Each step and the end are sent to the
+browser UIs and Settings (`ai:hub-changed`). The wait ends early when the user cancels it
+("Stop waiting", `ai:hub-cancel-wait`; the hub keeps loading), when a new action on the
+config replaces it, when the provider is removed, disabled or re-pointed, and when the app
+quits. Choosing a stopped model in the picker selects it and offers "Start <name>? This loads
+the model into memory or the GPU."; the line under the input shows a chosen model that is
+loading (with "Stop waiting") or not running (with "Start it…"), from the picker's reads and
+main's events only.
+
+**Why:** the wait is the only polling outside an open status UI, so it is tied to a user's
+action and bounded in time, count and lifetime. It lives in main so that closing the picker
+does not lose it, and a sidebar opened later still shows the result.
+
+### D-133 — Start, stop and restart need the user's confirmation and are rate-limited (2026-12-03)
+
+**Decision:** `ai:hub-control {id, configId, action, confirmation}` is allowed for Settings
+(any configured hub) and the browser UI (enabled hubs only). A start or restart, and a stop
+while an answer streams from that model in any window (`ChatService.isStreamingFrom`), first
+answer `needs-confirmation` with a token main issued, and nothing is sent to the hub. The
+token is 16 random bytes (hex), bound to the asking webContents, the hub, the config and the
+action, good for 60 s and for one call (a call that does not match spends it too); main keeps
+at most 64. The UI then asks, naming the model ("Start <name>? This loads the model into
+memory or the GPU."; "An answer is streaming from <name>. Restart it anyway?…" or "…Stop it
+anyway?" when main says one streams), with Cancel focused and key repeats ignored, and only
+the call carrying the token is sent to the hub; an expired token gets a new question. One
+action per config every 3 s, one at a time, and one start or restart per hub address (its
+origin, shared by duplicate providers of one hub) every 3 s (`too-soon`). The hub's refusals
+(a port in use, a missing model file) are shown as "LLM Hub refused: <reason>", cleaned as in
+D-131.
+
+**Why:** starting a model can take gigabytes of memory or the GPU for minutes, so it should
+never happen from a stray click; stopping one mid-answer loses the answer. A token main issued
+for this sender and action means a renderer cannot start a model by sending a flag: it must
+first ask, and the UI shows that question. A compromised browser UI or Settings page could
+still ask and answer itself; the token prevents accidents and replays, not that (the e2e tests
+check that no request reaches the hub before the confirmation). The limits stop a renderer
+from making the hub thrash, across configs and duplicate providers.
+
+### D-134 — New-tab Ask AI says when a question waits for the page text confirmation (2026-12-03)
+
+**Decision:** `newtab:ask-ai` gains the outcome `needs-confirmation`: the question went to the
+window's chat, which holds it in the sidebar's page text confirmation card (D-122, D-124). The
+page clears its input, as for `sent`, and says "Confirm in the AI sidebar: this chat holds page
+text, so it asks before sending." This replaces reporting such a question as `sent` (D-124).
+
+**Why:** "Asked in the AI sidebar" suggested the question had gone to the model when it was
+waiting for the user's answer.

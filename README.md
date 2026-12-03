@@ -8,7 +8,7 @@ Dainamo Browser is an open-source, AI-first desktop web browser from Dainamo Lab
 built around these principles:
 
 - **Local-first.** Your data stays in your profile.
-- **Model-agnostic.** Bring local models (Ollama, llama.cpp, LM Studio) or cloud
+- **Model-agnostic.** Bring local models (Ollama, llama.cpp, LM Studio, LLM Hub) or cloud
   providers.
 - **No mandatory accounts, subscriptions or backend.**
 
@@ -30,7 +30,10 @@ built around these principles:
 > (you see exactly what will be sent), "Summarize page" sends it with a summary request,
 > and the context menu explains, translates or rewrites selected text. Form fields and
 > common kinds of hidden text are skipped, and page text goes to a cloud provider only
-> after you confirm it (see the
+> after you confirm it. An [LLM Hub](https://github.com/William-Kruta/LLMHub) on your
+> machine can be added too: its llama.cpp server configs appear as models with their status,
+> and you can start (after confirming), stop or restart them from Settings → AI or the
+> sidebar's model picker; the hub runs the servers, Dainamo never does (see the
 > [roadmap](docs/roadmap.md) and [Phase 2 plan](docs/phase-2-plan.md)). Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned.

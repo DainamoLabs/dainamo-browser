@@ -10,6 +10,7 @@ import {
 } from '@shared/chat'
 import type { ChatModel, ChatModelListing } from '@shared/ipc/contract'
 import type { ModelListing } from '../model-listing'
+import { modelPlaceOf } from '../model-place'
 import type { ModelRegistry, ModelSelection } from '../model-registry-types'
 
 /** Models kept per provider. */
@@ -61,7 +62,8 @@ export function createModelCatalog(options: {
       modelId: selection.modelId,
       providerName: providerName(provider),
       modelName: name ?? cleanChatLabel(selection.modelId, MAX_MODEL_NAME_LENGTH),
-      location: provider.location,
+      // The model's own place (an LLM Hub config forwarded off the hub's machine, D-130).
+      location: modelPlaceOf(provider, provider.location, selection.modelId).location,
     }
   }
 

@@ -65,6 +65,15 @@ import {
   SITE_PERMISSIONS,
 } from '../permissions'
 import { AI_SIDEBAR_WIDTH, SETTING_KEYS, settingsSchema, type SettingKey } from '../settings/schema'
+import {
+  HUB_ACTIONS,
+  HUB_CONFIG_ID_PATTERN,
+  HUB_CONFIG_STATES,
+  HUB_CONFIRMATION_PATTERN,
+  MAX_HUB_CONFIG_NAME_LENGTH,
+  MAX_HUB_CONFIGS,
+  MAX_HUB_REASON_LENGTH,
+} from '../llm-hub'
 import { MAX_SHORTCUT_TITLE_LENGTH, MAX_SHORTCUT_URL_LENGTH, MAX_SHORTCUTS } from '../shortcuts'
 import { MAX_TAB_GROUP_NAME_LENGTH, TAB_GROUP_COLORS } from '../tab-groups'
 import { MAX_MATCH_RANGES, MAX_SUGGESTION_QUERY_LENGTH } from '../suggestions/match'
@@ -807,6 +816,25 @@ export const chatModelSchema = z.object({
   location: z.enum(['local', 'remote']),
 })
 
+/** One LLM Hub config as a renderer sees it (P2-5, D-131): no path, command or output. */
+export const hubConfigViewSchema = z.object({
+  id: z.string().regex(HUB_CONFIG_ID_PATTERN),
+  name: z.string().max(MAX_HUB_CONFIG_NAME_LENGTH),
+  state: z.enum(HUB_CONFIG_STATES),
+  reason: z.string().max(MAX_HUB_REASON_LENGTH).nullable(),
+  waiting: z.boolean(),
+  location: z.enum(['local', 'remote']),
+})
+
+/** A hub's configs, or why they could not be read (a user-safe message). */
+export const hubStatusResultSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('ok'),
+    configs: z.array(hubConfigViewSchema).max(MAX_HUB_CONFIGS),
+  }),
+  z.object({ outcome: z.literal('error'), message: z.string().max(500) }),
+])
+
 export const chatConversationIdSchema = z.uuid()
 export const chatMessageIdSchema = z.number().int().positive()
 
@@ -932,11 +960,12 @@ const newTabAiStatusSchema = z.object({
  * What `newtab:ask-ai` did (D-125, D-129): the chat's outcomes, or nothing sent because the
  * window's model is not the one the page showed (`model-changed`) or the window asked less
  * than a second ago (`too-soon`). A question held by the sidebar's page text confirmation is
- * `sent` here (the chat has it); the page never attaches a page, so `page-changed` cannot
- * happen (P2-3, D-124).
+ * `needs-confirmation` (the chat has it, in the confirmation card; D-134); the page never
+ * attaches a page, so `page-changed` cannot happen (P2-3, D-124).
  */
 export const NEW_TAB_ASK_OUTCOMES = [
   'sent',
+  'needs-confirmation',
   'busy',
   'no-model',
   'full',
@@ -1391,6 +1420,56 @@ export const invokeContract = {
     }),
     access: { chrome: true },
   },
+  /**
+   * LLM Hub (P2-5, D-131): one hub's configs and their states, read on the user's action
+   * (the hub's card in Settings → AI is open). Concurrent reads share one; a read is reused
+   * for a second.
+   */
+  'ai:hub-status': {
+    request: z.strictObject({ id: providerIdSchema }),
+    response: hubStatusResultSchema,
+    access: { internal: ['settings'] },
+  },
+  /**
+   * Asks an LLM Hub to start, stop or restart one of its configs (D-133): Settings (any hub)
+   * and the browser UI's picker (enabled hubs only). A start or restart, and a stop while an
+   * answer streams from the model, first answer `needs-confirmation` with a one-time
+   * `confirmation` token (bound to the sender, hub, config and action, good for a minute);
+   * the UI asks the user, and only a call carrying that token is sent to the hub. One action
+   * per config per 3 s, and one start or restart per hub address.
+   */
+  'ai:hub-control': {
+    request: z.strictObject({
+      id: providerIdSchema,
+      configId: z.string().regex(HUB_CONFIG_ID_PATTERN),
+      action: z.enum(HUB_ACTIONS),
+      confirmation: z.string().regex(HUB_CONFIRMATION_PATTERN).nullable(),
+    }),
+    response: z.discriminatedUnion('outcome', [
+      z.object({ outcome: z.literal('done'), config: hubConfigViewSchema }),
+      z.object({
+        outcome: z.literal('needs-confirmation'),
+        confirmation: z.string().regex(HUB_CONFIRMATION_PATTERN),
+        streaming: z.boolean(),
+      }),
+      z.object({ outcome: z.enum(['too-soon', 'missing']) }),
+      z.object({
+        outcome: z.literal('refused'),
+        reason: z.string().max(MAX_HUB_REASON_LENGTH).nullable(),
+      }),
+      z.object({ outcome: z.literal('error'), message: z.string().max(500) }),
+    ]),
+    access: { chrome: true, internal: ['settings'] },
+  },
+  /** Stops waiting for a started config to become ready (the hub keeps loading it, D-132). */
+  'ai:hub-cancel-wait': {
+    request: z.strictObject({
+      id: providerIdSchema,
+      configId: z.string().regex(HUB_CONFIG_ID_PATTERN),
+    }),
+    response: noResponse,
+    access: { chrome: true, internal: ['settings'] },
+  },
   /** Forgets a decision, so the site is asked again next time. */
   'permissions:revoke': {
     request: z.strictObject({
@@ -1561,6 +1640,19 @@ export const invokeContract = {
   'chat:open-link': {
     request: z.strictObject({ url: z.string().min(1).max(MAX_CHAT_LINK_LENGTH) }),
     response: noResponse,
+    access: { chrome: true },
+  },
+  /**
+   * The picker's LLM Hub states (P2-5, D-131): every enabled hub's configs, read while the
+   * picker is open (reused for a second; concurrent reads share one).
+   */
+  'ai:hub-status-all': {
+    request: noRequest,
+    response: z.object({
+      hubs: z
+        .array(z.object({ providerId: providerIdSchema, result: hubStatusResultSchema }))
+        .max(MAX_PROVIDERS),
+    }),
     access: { chrome: true },
   },
   /** "Set up a model": opens Settings → AI. */
@@ -2355,6 +2447,14 @@ export const eventContract = {
     payload: z.strictObject({}),
     access: { chrome: true },
   },
+  /**
+   * An LLM Hub config's state changed through Dainamo (P2-5): a start, stop or restart, or a
+   * step or the end of the wait after a start (D-132). Never sent without such an action.
+   */
+  'ai:hub-changed': {
+    payload: z.object({ providerId: providerIdSchema, config: hubConfigViewSchema }),
+    access: { chrome: true, internal: ['settings'] },
+  },
   /** The AI sidebar was opened, closed or resized (from any window, or a shortcut). */
   'sidebar:state-changed': {
     payload: aiSidebarStateSchema,
@@ -2455,6 +2555,10 @@ export type UpdateProviderResult = InvokeResponse<'ai:update-provider'>
 export type SetKeyResult = InvokeResponse<'ai:set-key'>
 export type ListModelsResult = InvokeResponse<'ai:list-models'>
 export type AvailableModels = InvokeResponse<'ai:list-available-models'>
+export type HubStatusResult = InvokeResponse<'ai:hub-status'>
+export type HubControlResponse = InvokeResponse<'ai:hub-control'>
+export type HubChangedEvent = EventPayload<'ai:hub-changed'>
+export type HubStatusAll = InvokeResponse<'ai:hub-status-all'>
 export type LoginAccounts = InvokeResponse<'passwords:accounts'>
 export type LoginRevealOutcome = InvokeResponse<'passwords:reveal'>
 export type LoginImportOutcome = InvokeResponse<'passwords:import'>

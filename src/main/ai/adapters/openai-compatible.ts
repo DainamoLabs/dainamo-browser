@@ -31,10 +31,12 @@ import {
  * with `data: [DONE]`; `GET {base}/models` lists models. The key, if any, goes in
  * `Authorization: Bearer`. OpenAI itself gets `max_completion_tokens` and
  * `stream_options.include_usage`; other servers get the older `max_tokens` and no stream
- * options, which some of them reject.
+ * options, which some of them reject. LLM Hub's proxy (P2-5) reuses the stream with its own
+ * dialect (`OpenAiDialect`).
  */
 export function createOpenAiCompatibleProvider(options: AdapterOptions): ModelProvider {
   const official = options.kind === 'openai'
+  const dialect: OpenAiDialect = official ? OFFICIAL_DIALECT : COMPATIBLE_DIALECT
   const keyMode = PROVIDER_PRESETS[options.kind].apiKey
   const http = httpFor(options, refineOpenAiError)
 
@@ -68,21 +70,53 @@ export function createOpenAiCompatibleProvider(options: AdapterOptions): ModelPr
       }),
     capabilities: () => Promise.resolve({ ...DEFAULT_CAPABILITIES, tools: true }),
     chat: (request, chatOptions) =>
-      chatStream(options, http, request, chatOptions, (signal) =>
-        streamChat(options, http, request, signal, official, headers),
-      ),
+      chatStream(options, http, request, chatOptions, async function* (signal) {
+        yield* streamOpenAiChat(
+          options,
+          http,
+          `${options.baseUrl}/chat/completions`,
+          openAiRequestBody(request, options.boundary(), dialect),
+          await headers(),
+          signal,
+        )
+      }),
   }
 }
 
-async function* streamChat(
+/** How a server's Chat Completions requests differ (D-111, D-130). */
+export interface OpenAiDialect {
+  /** `max_completion_tokens` (OpenAI) rather than the older `max_tokens`. */
+  readonly maxCompletionTokens: boolean
+  /** `stream_options.include_usage`: token counts in the last chunk. */
+  readonly includeUsage: boolean
+  /** Whether the body names the model (a single-model server behind a proxy needs not). */
+  readonly sendModel: boolean
+}
+
+const OFFICIAL_DIALECT: OpenAiDialect = {
+  maxCompletionTokens: true,
+  includeUsage: true,
+  sendModel: true,
+}
+const COMPATIBLE_DIALECT: OpenAiDialect = {
+  maxCompletionTokens: false,
+  includeUsage: false,
+  sendModel: true,
+}
+
+/**
+ * Streams one Chat Completions request to `url` with `body` (D-111): the events of its SSE
+ * answer, ending with `done` or an error. Used by the OpenAI-compatible adapter and LLM Hub's.
+ */
+export async function* streamOpenAiChat(
   options: AdapterOptions,
   http: ProviderHttp,
-  request: ChatRequest,
+  url: string,
+  requestBody: Record<string, unknown>,
+  headers: Readonly<Record<string, string>>,
   signal: AbortSignal,
-  official: boolean,
-  headers: () => Promise<Record<string, string>>,
 ): AsyncGenerator<ChatEvent> {
-  const body = JSON.stringify(openAiRequestBody(request, options.boundary(), official))
+  const body = JSON.stringify(requestBody)
   const parser = new SseParser(STREAM_BOUNDS)
   const tools = new ToolCallCollector(options.displayName)
   let finish: string | null = null
@@ -90,8 +124,8 @@ async function* streamChat(
   let finished = false
   const chunks = requestStream(
     http,
-    `${options.baseUrl}/chat/completions`,
-    { method: 'POST', headers: { ...(await headers()), 'content-type': 'application/json' }, body },
+    url,
+    { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body },
     signal,
   )
   for await (const chunk of chunks) {
@@ -158,7 +192,7 @@ async function* streamChat(
 export function openAiRequestBody(
   request: ChatRequest,
   boundary: string,
-  official: boolean,
+  dialect: OpenAiDialect,
 ): Record<string, unknown> {
   const conversation = prepareConversation(request.messages, boundary)
   const messages: Record<string, unknown>[] = []
@@ -191,13 +225,13 @@ export function openAiRequestBody(
     }
   }
   return {
-    model: request.model,
+    ...(dialect.sendModel && { model: request.model }),
     messages,
     stream: true,
-    ...(official && { stream_options: { include_usage: true } }),
+    ...(dialect.includeUsage && { stream_options: { include_usage: true } }),
     ...(request.temperature !== undefined && { temperature: request.temperature }),
     ...(request.maxOutputTokens !== undefined &&
-      (official
+      (dialect.maxCompletionTokens
         ? { max_completion_tokens: request.maxOutputTokens }
         : { max_tokens: request.maxOutputTokens })),
     ...(request.tools !== undefined &&

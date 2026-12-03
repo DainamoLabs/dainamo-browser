@@ -69,6 +69,34 @@ function setup(adapters: (ModelProvider & { calls: number })[], configs: Provide
 }
 
 describe('model listing for the picker (M2)', () => {
+  it('gives each model its own location when the provider forwards models elsewhere (LLM Hub, D-130)', async () => {
+    const hub = {
+      ...adapter('hub', () =>
+        Promise.resolve([
+          { id: 'here', displayName: 'Here', providerId: 'hub' },
+          { id: 'nas', displayName: 'On the NAS', providerId: 'hub' },
+        ]),
+      ),
+      modelPlace: (model: string) =>
+        model === 'here'
+          ? { location: 'local' as const, upstream: '127.0.0.1' }
+          : { location: 'remote' as const, upstream: '192.168.1.40' },
+    }
+    const { listing, state } = setup([hub], [config('hub')])
+    const locations = async () =>
+      (await listing.available(true)).models.map((model) => [model.modelId, model.location])
+    expect(await locations()).toEqual([
+      ['here', 'local'],
+      ['nas', 'remote'],
+    ])
+    // A hub off this device makes every model remote.
+    state.configs = [config('hub', { location: 'remote', network: 'local-network' })]
+    expect(await locations()).toEqual([
+      ['here', 'remote'],
+      ['nas', 'remote'],
+    ])
+  })
+
   it('keeps each provider’s listing for a minute, per connection, unless refreshed', async () => {
     const a = adapter('a', models('a'))
     const { listing, state, advance } = setup([a], [config('a')])

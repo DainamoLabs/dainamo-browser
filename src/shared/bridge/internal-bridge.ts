@@ -1,5 +1,8 @@
 import type {
   AddProviderResult,
+  HubChangedEvent,
+  HubControlResponse,
+  HubStatusResult,
   ListModelsResult,
   ProvidersState,
   SetKeyResult,
@@ -42,6 +45,7 @@ import type {
   WallpaperOutcome,
 } from '../ipc/contract'
 import type { ProviderKind } from '../ai-providers'
+import type { HubAction } from '../llm-hub'
 import type { HistoryClearRange } from '../history'
 import type { ImportSource } from '../import'
 import type { SitePermission, SitePermissionEntry } from '../permissions'
@@ -269,6 +273,22 @@ export interface InternalBridge {
     ): Promise<{ outcome: 'saved' | 'missing' }>
     /** Providers, keys or the default changed (anywhere). Returns an unsubscribe function. */
     onChanged(listener: (state: ProvidersState) => void): () => void
+    /** LLM Hub (P2-5): a hub's configs and their states, read now (or within a second). */
+    hubStatus(id: string): Promise<HubStatusResult>
+    /**
+     * Asks a hub to start, stop or restart a config. `confirmation`: the token of a
+     * `needs-confirmation` answer the user then confirmed, or null (D-133).
+     */
+    hubControl(
+      id: string,
+      configId: string,
+      action: HubAction,
+      confirmation: string | null,
+    ): Promise<HubControlResponse>
+    /** Stops waiting for a started config (the hub keeps loading it). */
+    hubCancelWait(id: string, configId: string): Promise<void>
+    /** A config's state changed through Dainamo. Returns an unsubscribe function. */
+    onHubChanged(listener: (change: HubChangedEvent) => void): () => void
   }
   /** dainamo://downloads only. Downloads are named by id; a page never sends a path. */
   readonly downloads: {

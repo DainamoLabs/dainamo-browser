@@ -3,6 +3,7 @@ import type { ModelProvider } from '@core/ai/types'
 import type { AvailableModels, ListModelsResult } from '@shared/ipc/contract'
 import type { Logger } from '../logging'
 import type { ModelRegistryService } from './model-registry'
+import { modelPlaceOf } from './model-place'
 import type { ProviderConfig } from './provider-store'
 
 /** How long "Test connection" waits for a provider (the user is watching that one). */
@@ -137,7 +138,8 @@ export function createModelListing(deps: ModelListingDeps): ModelListing {
           providerName,
           modelId: model.id,
           displayName: model.displayName,
-          location,
+          // Per model for providers that forward each one elsewhere (LLM Hub, D-130).
+          location: modelPlaceOf(adapter, location, model.id).location,
         })
       }
     })

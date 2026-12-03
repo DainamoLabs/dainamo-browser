@@ -30,6 +30,11 @@ export interface ChatServiceDeps {
   readonly timeouts?: Partial<ChatTimeouts>
   readonly maxConcurrentStreams?: number
   readonly deltaIntervalMs?: number
+  /**
+   * Subscribes to a model's place changing (an LLM Hub config's host, D-130): sessions then
+   * re-describe their model, so labels and the page text confirmation follow at once.
+   */
+  readonly onModelPlacesChanged?: (listener: () => void) => () => void
   /** Page awareness (P2-3): whether attached pages are current, and "Don't ask again". */
   readonly page?: {
     /** Whether window `uiId`'s tab still shows the page `source` was read from. */
@@ -47,6 +52,8 @@ export interface ChatService {
   isChoosable(selection: ModelSelection): boolean
   /** Streams running now, all windows together. */
   readonly streaming: () => number
+  /** Whether an answer is streaming from `selection` in some window (LLM Hub's Stop, P2-5). */
+  isStreamingFrom(selection: ModelSelection): boolean
   /** The window's tabs changed: an attached page may have gone stale. */
   pagesChanged(uiId: number): void
   /** The window closed (or its UI is gone): its conversation ends. */
@@ -125,6 +132,10 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     catalog.clear()
     for (const chat of chats.values()) chat.session.modelsChanged()
   })
+  // A model now goes elsewhere (LLM Hub, D-130): the same re-check, without forgetting names.
+  const stopPlaces = deps.onModelPlacesChanged?.(() => {
+    for (const chat of chats.values()) chat.session.modelsChanged()
+  })
 
   const session = (uiId: number) => {
     if (!deps.isWindow(uiId)) return undefined
@@ -145,6 +156,17 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     listModels: () => catalog.list(),
     isChoosable: (selection) => catalog.isChoosable(selection),
     streaming: () => streams,
+    isStreamingFrom(selection) {
+      for (const chat of chats.values()) {
+        const snapshot = chat.session.snapshot()
+        if (!snapshot.streaming) continue
+        const model = snapshot.messages.at(-1)?.model
+        if (model?.providerId === selection.providerId && model.modelId === selection.modelId) {
+          return true
+        }
+      }
+      return false
+    },
     pagesChanged(uiId) {
       chats.get(uiId)?.session.pagesChanged()
     },
@@ -157,6 +179,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     },
     dispose() {
       stopListening()
+      stopPlaces?.()
       for (const chat of chats.values()) {
         chat.session.dispose()
         chat.deltas.dispose()

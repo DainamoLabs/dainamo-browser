@@ -35,6 +35,7 @@ import { testModelRegistry } from './ai/test-models'
 import { createFakeModelListing } from './ai/testing/fake-registry'
 import { FILTER_PARSER_PATH } from './adblock/parser-path'
 import { AI_PROVIDERS_PARTITION, setupAi } from './ai/setup'
+import { setupLlmHub } from './ai/llmhub/setup'
 import { FILTER_LISTS_PARTITION, setupAdblock } from './adblock/setup'
 import { testFilterListUrls, testFilterRules } from './adblock/test-overrides'
 import { setupBookmarkFeatures } from './bookmarks/setup'
@@ -823,11 +824,35 @@ function start(): void {
           },
           language: () => uiLanguageName(app.getLocale()),
         },
+        ...(fakeModels === undefined && {
+          onModelPlacesChanged: (listener: () => void) => aiFeature.onModelPlacesChanged(listener),
+        }),
         log: chatLog,
       })
       // Registered after the model connections, so it is disposed before them.
       onShutdown('chat', () => {
         chat.dispose()
+      })
+      // LLM Hub's states and start/stop (P2-5): hubs are P2-1 providers; main contacts one
+      // only on the user's action, and never starts a process itself (D-130 to D-133).
+      const llmHub = setupLlmHub({
+        router,
+        registry: aiFeature.registry,
+        isStreamingFrom: (selection) => chat.service.isStreamingFrom(selection),
+        emit: (change) => {
+          emitToSurface(
+            (surface) =>
+              surface.kind === 'chrome' ||
+              (surface.kind === 'internal' && surface.host === 'settings'),
+            (contents, surface) => {
+              router.emit(contents, surface, 'ai:hub-changed', change)
+            },
+          )
+        },
+        log: aiLog,
+      })
+      onShutdown('llm-hub', () => {
+        llmHub.dispose()
       })
 
       // The tabs' sessions (docs/architecture.md, "Sessions and storage partitioning"): the

@@ -35,6 +35,8 @@ export interface ChatSetupDeps {
   readonly focusUi: (uiId: number) => void
   /** Page awareness (P2-3, D-120 to D-123). */
   readonly page: ChatPageDeps
+  /** A model's place changed (an LLM Hub config's host, D-130); absent with fake models. */
+  readonly onModelPlacesChanged?: (listener: () => void) => () => void
   readonly log: Logger
 }
 
@@ -83,6 +85,9 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
   }
   const { page } = deps
   const service = createChatService({
+    ...(deps.onModelPlacesChanged !== undefined && {
+      onModelPlacesChanged: deps.onModelPlacesChanged,
+    }),
     page: {
       isCurrent: (uiId, source) => isSamePage(source, page.current(uiId, source.tabId)),
       originOf: (providerId) => page.providerOrigin(providerId),

@@ -61,14 +61,17 @@ const NO_PAGE_ACCESS: PageAccess = {
 }
 
 /**
- * Where a request goes, for page content (D-122): the provider, its endpoint origin and
- * whether it is on this device. Re-pointing a provider (same id) is another destination.
+ * Where a request goes, for page content (D-122): the provider, its endpoint origin, whether
+ * it is on this device, and where the provider forwards the model (an LLM Hub config's host,
+ * D-130; null for other providers). Re-pointing a provider (same id), or a hub config, is
+ * another destination.
  */
 interface Destination {
   readonly providerId: string
   readonly origin: string | null
   readonly location: 'local' | 'remote'
-  /** `providerId`, `origin` and `location` as one comparable string. */
+  readonly upstream: string | null
+  /** `providerId`, `origin`, `location` and `upstream` as one comparable string. */
   readonly key: string
 }
 
@@ -460,13 +463,22 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
   }
 
   const destinationOf = (chosen: {
+    readonly selection: ModelSelection
     readonly provider: ModelProvider
     readonly model: ChatModel
   }): Destination => {
     const providerId = chosen.provider.id
     const origin = page.originOf(providerId)
+    // The model's own location (`ModelCatalog.describe`: per model for LLM Hub, D-130).
     const { location } = chosen.model
-    return { providerId, origin, location, key: JSON.stringify([providerId, origin, location]) }
+    const upstream = chosen.provider.modelPlace?.(chosen.selection.modelId).upstream ?? null
+    return {
+      providerId,
+      origin,
+      location,
+      upstream,
+      key: JSON.stringify([providerId, origin, location, upstream]),
+    }
   }
 
   /** Whether the attachment's tab still shows its page (false without one). */

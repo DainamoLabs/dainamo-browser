@@ -21,6 +21,16 @@ export type ProviderErrorDetail =
   | 'cut-off'
   | 'key-unreadable'
   | 'public-http'
+  /** LLM Hub (P2-5): the config's server is not running (`name` is the config's). */
+  | 'hub-stopped'
+  /** LLM Hub: the config's server is still loading its model. */
+  | 'hub-loading'
+  /** LLM Hub: the config's server runs but does not answer. */
+  | 'hub-unreachable'
+  /** LLM Hub: the hub no longer has this config. */
+  | 'hub-missing'
+  /** LLM Hub refused the request's host name (it accepts loopback names by default). */
+  | 'hub-host'
 
 export function providerErrorMessage(
   code: ChatErrorCode,
@@ -56,6 +66,16 @@ export function providerErrorMessage(
       return `${name}'s address resolves to the internet, where Dainamo doesn't use plain http. Use an https address.`
     case 'cut-off':
       return `The connection to ${name} ended before the answer was complete.`
+    case 'hub-stopped':
+      return `${name} isn't running in LLM Hub. Start it from the model picker or Settings → AI, then try again.`
+    case 'hub-loading':
+      return `${name} is still loading in LLM Hub. Try again when it shows Ready.`
+    case 'hub-unreachable':
+      return `${name} is running in LLM Hub but not responding. Try restarting it.`
+    case 'hub-missing':
+      return `LLM Hub no longer has ${name}. Choose another model.`
+    case 'hub-host':
+      return `${name} refused Dainamo's request for this address. Use 127.0.0.1, or add the host name to LLM Hub's LLMHUB_ALLOWED_HOSTS.`
     case undefined:
       break
   }

@@ -14,6 +14,7 @@ import {
   useChat,
 } from '../../state/chat'
 import { destinationOf, sendNotice } from './chat-copy'
+import { HubModelStatus } from './HubControls'
 import { ModelPicker } from './ModelPicker'
 import { PageAttachmentChip } from './PageAttachmentChip'
 import { PageConfirmation } from './PageConfirmation'
@@ -200,6 +201,7 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
           </span>
         </div>
       )}
+      {model !== null && <HubModelStatus model={model} />}
     </div>
   )
 }

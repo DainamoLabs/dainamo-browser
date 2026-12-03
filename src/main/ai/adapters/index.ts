@@ -3,6 +3,7 @@ import { PROVIDER_PRESETS } from '@shared/ai-providers'
 import type { AdapterOptions } from './adapter-common'
 import { createAnthropicProvider } from './anthropic'
 import { createGeminiProvider } from './gemini'
+import { createLlmHubProvider } from '../llmhub/llmhub-adapter'
 import { createOllamaProvider } from './ollama'
 import { createOpenAiCompatibleProvider } from './openai-compatible'
 
@@ -17,5 +18,7 @@ export function createAdapter(options: AdapterOptions): ModelProvider {
       return createAnthropicProvider(options)
     case 'gemini':
       return createGeminiProvider(options)
+    case 'llmhub':
+      return createLlmHubProvider(options)
   }
 }

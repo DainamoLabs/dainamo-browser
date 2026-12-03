@@ -4,6 +4,7 @@ import type { ChatModel, ChatSnapshot, PageActionResult } from '@shared/ipc/cont
 import { bridge } from '../bridge'
 import { pageActionNotice, sendNotice } from '../components/chat/chat-copy'
 import { applyDelta } from './chat-deltas'
+import { applyHubChange, forgetHubStates } from './hub'
 import { openSidebarHere } from './sidebar'
 
 export type ModelListState =
@@ -127,7 +128,10 @@ export function syncChat(): () => void {
     // not listed again until the user opens the picker (listing contacts the providers).
     bridge.ai.onModelsChanged(() => {
       useChat.setState({ models: { status: 'idle' } })
+      forgetHubStates()
     }),
+    // LLM Hub (P2-5): a start, stop or restart, or the wait after a start, changed a state.
+    bridge.ai.onHubChanged(applyHubChange),
   ]
   void refresh()
   return () => {

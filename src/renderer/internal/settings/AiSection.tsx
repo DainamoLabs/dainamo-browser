@@ -69,8 +69,8 @@ export function AiSection() {
           <>
             {state.providers.length === 0 && (
               <p data-testid="ai-providers-empty" className="pb-3 text-[13px] text-text-muted">
-                No providers yet. Ollama, LM Studio and llama.cpp run models on your own machine;
-                OpenAI, Anthropic and Gemini need an API key.
+                No providers yet. Ollama, LM Studio, llama.cpp and LLM Hub run models on your own
+                machine; OpenAI, Anthropic and Gemini need an API key.
               </p>
             )}
             {state.providers.map((provider) => (
@@ -119,7 +119,8 @@ export function AiSection() {
           <ul className="flex list-disc flex-col gap-1.5 pl-4 text-[12px] text-text-muted">
             <li>
               Dainamo contacts a provider only when you use an AI feature or click Test connection.
-              It never checks in the background.
+              It never checks in the background: LLM Hub&apos;s model states are read only while its
+              card or the model picker is open, or while a model you started loads.
             </li>
             <li>
               <strong className="font-medium text-text">This device</strong>: conversations stay on

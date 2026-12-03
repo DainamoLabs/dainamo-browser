@@ -1,5 +1,8 @@
 import type {
   AvailableModels,
+  HubChangedEvent,
+  HubControlResponse,
+  HubStatusAll,
   AdblockTabState,
   LoginAccounts,
   LoginTabState,
@@ -34,6 +37,7 @@ import type {
 } from '../ipc/contract'
 import type { ChatSendOutcome } from '../chat'
 import type { FindDirection } from '../find'
+import type { HubAction } from '../llm-hub'
 import type { TabGroupColor } from '../tab-groups'
 import type { Platform } from '../platform'
 
@@ -226,6 +230,25 @@ export interface ChromeBridge {
      * so re-list only when the user opens the picker. Returns an unsubscribe function.
      */
     onModelsChanged(listener: () => void): () => void
+    /**
+     * LLM Hub (P2-5): the enabled hubs' config states, while the picker is open (main
+     * reuses a read for a second). No paths, commands or output.
+     */
+    hubStatus(): Promise<HubStatusAll>
+    /**
+     * Asks an enabled hub to start, stop or restart a config. `confirmation`: the token of a
+     * `needs-confirmation` answer the user then confirmed, or null (D-133).
+     */
+    hubControl(
+      providerId: string,
+      configId: string,
+      action: HubAction,
+      confirmation: string | null,
+    ): Promise<HubControlResponse>
+    /** Stops waiting for a started config (the hub keeps loading it). */
+    hubCancelWait(providerId: string, configId: string): Promise<void>
+    /** A config's state changed through Dainamo. Returns an unsubscribe function. */
+    onHubChanged(listener: (change: HubChangedEvent) => void): () => void
   }
   /** The AI sidebar (D-033): state shared by every window, kept in settings. */
   readonly sidebar: {

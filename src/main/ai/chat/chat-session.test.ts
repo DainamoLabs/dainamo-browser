@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChatRequest, ModelProvider } from '@core/ai/types'
+import type { ChatRequest, ModelPlace, ModelProvider } from '@core/ai/types'
 import type { ChatDelta, ChatSnapshot } from '@shared/ipc/contract'
 import { testLogger } from '../../storage/testing'
 import {
@@ -427,6 +427,57 @@ describe('chat session: page attachments (P2-3)', () => {
     expect(session.snapshot().confirmation).toMatchObject({ content: 'conversation' })
     expect(session.regenerate()).toBe('needs-confirmation')
     expect(provider.requests).toHaveLength(1)
+  })
+
+  it('asks before page text goes to a model a local provider forwards off this device (LLM Hub, D-130)', async () => {
+    const page = pageAccess()
+    page.state.origin = 'http://127.0.0.1:8005'
+    const places = new Map<string, ModelPlace>([
+      ['m1', { location: 'local', upstream: '127.0.0.1' }],
+      ['m2', { location: 'remote', upstream: '192.168.1.40' }],
+    ])
+    const hub = createFakeProvider({
+      id: 'prov',
+      displayName: 'Prov',
+      location: 'local',
+      models: [
+        { id: 'm1', displayName: 'Model One' },
+        { id: 'm2', displayName: 'Model Two' },
+      ],
+      respond: () => chunked('ok', 2, 0),
+    })
+    const provider: ModelProvider = {
+      id: hub.id,
+      displayName: hub.displayName,
+      location: hub.location,
+      listModels: (options) => hub.listModels(options),
+      capabilities: (model) => hub.capabilities(model),
+      chat: (request, options) => hub.chat(request, options),
+      modelPlace: (model) => places.get(model) ?? { location: 'remote', upstream: null },
+    }
+    const { session } = setup({ page: page.access, location: 'local', provider })
+    // On the hub's machine: local, no question.
+    expect(session.send('Summarize', { attachmentId: session.attach(PAGE) })).toBe('sent')
+    await settled(session)
+    // A config the hub forwards to a LAN host is remote, though the hub is on loopback.
+    session.selectModel({ providerId: 'prov', modelId: 'm2' })
+    expect(session.snapshot().model).toMatchObject({ modelId: 'm2', location: 'remote' })
+    expect(session.send('Follow-up')).toBe('needs-confirmation')
+    const pending = session.snapshot().confirmation
+    if (pending === null) throw new Error('no confirmation')
+    expect(session.confirm(pending.id, false)).toBe('sent')
+    await settled(session)
+    // Sent there once: the same config does not ask again...
+    expect(session.send('More')).toBe('sent')
+    await settled(session)
+    // ...but the config now forwarded to another host is another destination.
+    places.set('m2', { location: 'remote', upstream: '192.168.1.41' })
+    session.modelsChanged()
+    expect(session.send('And more')).toBe('needs-confirmation')
+    // A config the hub has not reported yet is remote.
+    session.selectModel({ providerId: 'prov', modelId: 'm3' })
+    expect(session.snapshot().model).toMatchObject({ location: 'remote' })
+    expect(hub.requests).toHaveLength(3)
   })
 
   it('asks again when a remote provider is re-pointed to another origin', async () => {

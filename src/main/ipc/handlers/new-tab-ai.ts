@@ -48,14 +48,16 @@ const statusOf = (session: ChatSession): NewTabAiStatus => {
 /**
  * The page's view of a send. A question held by the sidebar's confirmation, because the chat
  * holds page text (P2-3, D-122), is in the chat as a sent one is: it is not put in the input
- * too, and the page clears its own. The page never attaches a page, so `page-changed` cannot
- * happen; it would mean nothing was sent.
+ * too, and the page clears its own, saying to confirm it in the sidebar (D-134). The page
+ * never attaches a page, so `page-changed` cannot happen; it would mean nothing was sent.
  */
 function newTabOutcome(outcome: ChatSendOutcome): NewTabAskOutcome {
-  if (outcome === 'needs-confirmation') return 'sent'
   if (outcome === 'page-changed') return 'nothing'
   return outcome
 }
+
+/** Whether the chat has the question (sent, or held in the confirmation card). */
+const inChat = (outcome: NewTabAskOutcome) => outcome === 'sent' || outcome === 'needs-confirmation'
 
 /**
  * Ask AI on dainamo://newtab (P2-4, D-125, D-126, D-129). The contract allows these channels
@@ -110,10 +112,10 @@ export function registerNewTabAiHandlers(router: IpcRouter, deps: NewTabAiHandle
     const outcome = newTabOutcome(session.send(text))
     try {
       // Not sent: the question waits in the sidebar's input rather than being lost.
-      await deps.showChat(uiId, outcome === 'sent' ? { isPrivate } : { draft: text, isPrivate })
+      await deps.showChat(uiId, inChat(outcome) ? { isPrivate } : { draft: text, isPrivate })
     } catch (error) {
       // Nothing was sent: the page keeps the question and may try again.
-      if (outcome !== 'sent') throw error
+      if (!inChat(outcome)) throw error
       // It was sent: report that, or the page would offer to send it again (D-125).
       const log = isPrivate ? privateLogger(deps.log) : deps.log
       log.warn('could not show the chat after a new-tab question', { error })

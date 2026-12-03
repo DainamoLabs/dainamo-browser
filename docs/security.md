@@ -1143,6 +1143,74 @@ What a page contributes to a chat, when, and to whom (D-120 to D-124):
   images, no navigation or request without a click). There are no tools for page text to
   call.
 
+### LLM Hub (P2-5)
+
+[LLM Hub](https://github.com/William-Kruta/LLMHub) runs llama.cpp servers; Dainamo is only
+its HTTP client (D-130 to D-134). **Dainamo never starts, stops or spawns a process
+itself**; it asks the hub.
+
+- **The hub has no authentication.** Anyone who can reach its port can start and stop
+  models, read its configs and chat through it. It accepts only the Host names `localhost`,
+  `127.0.0.1` and `[::1]` unless `LLMHUB_ALLOWED_HOSTS` says otherwise (its defence against
+  DNS rebinding). Keep it on loopback. Dainamo's preset is `http://127.0.0.1:8005`; a hub
+  on the LAN goes through P2-1's endpoint policy (the plain-http confirmation and the
+  resolution check before each request) and its card warns that the hub has no sign-in.
+  Dainamo cannot set the Host header: it is the address's host, so a hub on another name
+  must allow that name itself (Dainamo explains the hub's refusal, a plain-text 400
+  "Invalid host header", and nothing else as one).
+- **A config's chats can leave the machine** (D-130): the hub's proxy forwards each config
+  to its `host`, which may be a LAN machine (or a server the hub adopted). Each config has
+  its own location: `local` only when that host is the hub's own machine (loopback, empty,
+  `0.0.0.0` or `::`) and the hub is on this device; otherwise, and for a config the hub has
+  not reported yet, `remote`. The picker, the sidebar's "Sent to …", the new-tab page and
+  Settings ("Remote") show it, and page text to a remote config asks first (D-122), with the
+  config's host part of the destination. A LAN address that is really the hub's own machine
+  counts as remote.
+- **What Dainamo sends:** `GET /api/configs` and `GET /api/configs/{id}` (states),
+  `POST /api/configs/{id}/start|stop|restart`, and chat messages to the hub's per-config
+  proxy `POST /api/configs/{id}/v1/chat/completions` (the conversation, page text framed as
+  in P2-3, `stream_options.include_usage` so the hub counts tokens; no model name, no key,
+  no cookies). It never calls the hub's other endpoints (config editing, model scans,
+  output, logs, benchmarks, settings). Requests come from main through the providers'
+  partition (no redirects, bounded, D-112); web pages cannot reach the hub through Dainamo.
+- **When:** only on the user's action. States are read when the hub's card in Settings → AI
+  is open or the sidebar's model picker is open (again every 4 s while it stays open, its
+  window has the focus and the page is visible, for at most about 5 minutes until it is
+  reopened or Refresh is clicked; reads are shared and reused for 1 s), and during the wait
+  after a start or restart the user confirmed (every 2 s, at most 3 minutes, cancellable,
+  ended when the provider changes or the app quits). There is no other polling. A chat sent to a
+  stopped or loading model fails with a message saying so; nothing is started for it.
+- **Confirmations** (D-133): a start or restart (it loads a model into memory or the GPU),
+  and a stop or restart while an answer streams from the model, first get
+  `needs-confirmation` with a one-time token from main: random, bound to the asking
+  webContents, hub, config and action, good for 60 s and one call. The UI asks ("Start
+  <name>? This loads the model into memory or the GPU.", or that an answer is streaming;
+  Cancel focused, key repeats ignored) and only the call carrying the token reaches the hub.
+  A compromised renderer could answer its own question; the token stops stray and replayed
+  calls, not that. One action per config every 3 s, and one start or restart per hub
+  address every 3 s.
+- **IPC:** `ai:hub-status` (Settings only, any configured hub), `ai:hub-status-all` (the
+  browser UI, enabled hubs), `ai:hub-control` and `ai:hub-cancel-wait` (Settings and the
+  browser UI; the browser UI only for enabled hubs), and the `ai:hub-changed` event to the
+  same two surfaces. Config ids must match `^[A-Za-z0-9._-]{1,128}$` and not be `.`, `..`,
+  `export` or `import` (they go into URL paths, are URL-encoded too, and must not hit the
+  hub's own routes); actions are an enum; the token is 32 hex characters.
+- **The hub's answers are untrusted** (D-131): parsed with zod, at most 200 configs from at
+  most 800 entries looked at, bodies bounded by P2-1's limits. Only the config's id, name
+  and host (never shown), `running`, `health`, the failure summary and the exit code are
+  read. Model paths, commands, environment variables, recent output and the rest are
+  ignored: never shown, logged or sent to a renderer. Names lose control, bidi and
+  zero-width characters and are cut to 120 characters. Reasons (a failure summary, a
+  refused action's `detail`) lose those characters first, line by line; the hub's own
+  "… does not exist: <path>" messages keep only the text before the colon; every other file
+  path is replaced by "…" from its start (`/`, `\`, UNC, `./`, `~`, a drive, `file:`,
+  `%VAR%`, `$VAR`) to a known file extension or the end of the line, so paths with spaces
+  go too; then they are cut to 160 characters (D-131 lists exactly what is and is not
+  caught). A SIGKILL exit is shown as "Stopped unexpectedly, possibly out of memory."
+  unless Dainamo asked for the stop in the last 2 minutes. Logs carry the provider id, the action, the outcome and, on failure, the
+  provider error in P2-1's bounded form (through the redacting logger); never a config's
+  fields.
+
 ### Untrusted strings
 
 Page titles, URLs and favicons are untrusted.

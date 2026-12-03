@@ -6,7 +6,7 @@ import type { InternalBridge } from '../../src/shared/bridge/internal-bridge'
 import { FixtureServer, type FixtureReply } from './support/fixture-server'
 import { browserUi, createProfileDir, launchApp, type LaunchedApp } from './support/launch'
 import { clickMenuItem, tabPage } from './support/pages'
-import { browserUis, newBrowserUi } from './support/windows'
+import { browserUis, newBrowserUi, visitIn } from './support/windows'
 
 // P2-4: Ask AI on the new-tab page sends the question to the window's chat (D-125), with the
 // fake models of D-119 or a fixture server speaking OpenAI's wire format (D-114). No real
@@ -408,5 +408,50 @@ test('with a remote provider, typing reaches no server and Enter sends one reque
     await launched?.close().catch(() => undefined)
     launched = undefined
     await openai.stop()
+  }
+})
+
+test("a question held by the sidebar's page text confirmation says to confirm there (D-134)", async () => {
+  const site = await FixtureServer.start({
+    '/article':
+      '<!doctype html><title>Turbines</title><main><p>Wind turbines turn moving air into electricity, and the nacelle turns to face the wind.</p></main>',
+  })
+  try {
+    const { app, ui } = await launch({ DAINAMO_E2E_FAKE_MODELS: 'local' })
+    // Page text goes to the local model without asking.
+    await visitIn(ui, site.url('/article'))
+    await ui.getByTestId('ai-sidebar-toggle').click()
+    await ui.getByTestId('chat-summarize-page').click()
+    await expect(answers(ui)).toHaveCount(1)
+    await expect(answers(ui).last()).toHaveAttribute('data-status', 'complete')
+    // The window's chat moves to the remote model: the page text has not gone there yet.
+    await ui.getByTestId('chat-model-picker').click()
+    await ui.getByTestId('chat-model-option').filter({ hasText: 'Fake Large' }).click()
+    await expect(ui.getByTestId('chat-destination')).toHaveText(/^Sent to /)
+
+    await ui.evaluate(() => window.dainamo.tabs.create({ url: 'dainamo://newtab/' }))
+    let front: Page | undefined
+    await expect
+      .poll(() => {
+        front = app.windows().find((other) => other.url() === NEW_TAB)
+        return front !== undefined
+      })
+      .toBe(true)
+    if (front === undefined) throw new Error('no new-tab page')
+    await expect(front.getByTestId('newtab')).toBeVisible()
+    await front.getByTestId('newtab-mode-ai').click()
+    await expect(front.getByTestId('newtab-ai-destination')).toContainText('Fake Cloud')
+    await typeQuestion(front, 'And then?')
+    await front.getByTestId('newtab-input').press('Enter')
+    const note = front.getByTestId('newtab-ai-note')
+    await expect(note).toHaveAttribute('data-outcome', 'needs-confirmation')
+    await expect(note).toHaveText(/^Confirm in the AI sidebar/)
+    await expect(front.getByTestId('newtab-input')).toHaveValue('')
+    // The sidebar holds it in its card, not in the input; nothing went to the remote model.
+    await expect(ui.getByTestId('chat-confirmation')).toBeVisible()
+    await expect(ui.getByTestId('chat-input')).toHaveValue('')
+    await expect(answers(ui)).toHaveCount(1)
+  } finally {
+    await site.stop()
   }
 })

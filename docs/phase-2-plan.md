@@ -54,7 +54,7 @@ defined in `src/core/ai/types.ts`.
 | P2-2      | D-115–D-119 | (none)    |
 | P2-3      | D-120–D-124 | 014       |
 | P2-4      | D-125–D-129 | 015       |
-| P2-5      | D-130–D-134 | 016       |
+| P2-5      | D-130–D-134 | (none)    |
 
 Migrations are contiguous: P2-2 needed none, so P2-3 took 014 and the later milestones'
 numbers moved down by one (D-122).
@@ -310,4 +310,101 @@ main only, on a user action, to loopback by default (a hub elsewhere on the netw
 P2-1's plain-http confirmation). Status is refreshed only while the picker or the settings
 section is open, with bounded polling. Builds on P2-1's adapters and P2-2's picker.
 
-**Status: planned.**
+**Status: done.** No migration was needed (the hub is a provider row like the others).
+
+- A provider kind `llmhub` (D-130): preset `http://127.0.0.1:8005`, no key, P2-1's endpoint
+  policy, store, registry and listing unchanged. Configs are models (id and name of the
+  config). Chat goes through `/api/configs/{id}/v1/chat/completions` with P2-1's OpenAI stream
+  code, without a `model` field and with `include_usage`. A chat to a stopped, loading or
+  missing config fails with "<name> isn't running in LLM Hub…", "…is still loading" or "LLM
+  Hub no longer has…"; nothing is started for it. Only a plain-text 400 "Invalid host
+  header" is explained as the hub's Host check.
+- Each config has its own location (D-130): remote when the hub's proxy forwards it to a
+  host that is not the hub's machine (or before the hub reports it), so the picker, the
+  sidebar, the new-tab page and Settings say "Remote", and page text asks first; the
+  config's host is part of the page text destination.
+- The hub's answers (D-131) are parsed with zod, reading only id, name, host, `running`,
+  `health`, the failure summary and the exit code; at most 200 configs; names cleaned of
+  bidi and zero-width characters; reasons cleaned line by line (invisible characters first,
+  the hub's "… does not exist: <path>" cut at the colon, other paths from their start to a
+  known extension or the end of the line), cut to 160 characters. States: Ready, Loading…,
+  Not responding, Stopped, Failed (SIGTERM is Stopped; SIGKILL is "Stopped unexpectedly,
+  possibly out of memory" unless Dainamo stopped it in the last 2 minutes). Config ids
+  `export` and `import` are refused (the hub's own routes).
+- Settings → AI: the hub's card lists every config with its state, a "Remote" mark, Start,
+  Stop, Restart and the default-model radio, and warns when the hub is on the network. The
+  sidebar's picker shows each hub model's state, offers "Start <name>?" when a stopped one is
+  chosen, and has Restart and Stop for the chosen one; a line under the input shows a chosen
+  model that is loading (with "Stop waiting") or not running (with "Start it…").
+- States are read only while the card or the picker is open (every 4 s while its window is
+  focused and the page visible, at most 75 re-reads, about 5 minutes, until reopened or
+  Refresh; shared and reused for 1 s in main) and during the wait after a confirmed start or
+  restart (every 2 s, at most 3 minutes, cancellable, D-132).
+- `ai:hub-status` (Settings), `ai:hub-status-all` (browser UI), `ai:hub-control` and
+  `ai:hub-cancel-wait` (both; the browser UI for enabled hubs only), and `ai:hub-changed`
+  (D-133). A start or restart, and a stop while an answer streams from the model, first get
+  `needs-confirmation` with a one-time token main issued (bound to the sender, hub, config
+  and action; 60 s); only a call carrying it reaches the hub. Both UIs word the question from
+  main's `streaming` flag (Settings' Restart now warns too). One action per config every 3 s,
+  one start or restart per hub address every 3 s.
+- New-tab Ask AI's `needs-confirmation` outcome (D-134): "Confirm in the AI sidebar: this
+  chat holds page text, so it asks before sending."
+- Unit tests: `llm-hub.test.ts` (49: ids and reserved ids, every redaction case, host
+  locations, the refresh rule, confirmation texts, bounds), `hub-api.test.ts` (32: parsing,
+  hostile and huge lists, state mapping and exit codes, hosts), `llmhub-adapter.test.ts`
+  (12: listing, chat through the proxy with the request body checked, the
+  stopped/loading/missing errors, the Host check and what is not one, per-config places,
+  control results, URL-path ids, the provider's lifetime), `hub-service.test.ts` (18:
+  confirmation tokens and their binding, expiry and single use, streaming stop and restart,
+  per-config and per-address limits, SIGKILL after Dainamo's stop, locations, shared reads,
+  the wait reaching ready, timing out, failing, being cancelled, provider changes, dispose),
+  `ipc/handlers/llm-hub.test.ts` (17: valid, invalid and forbidden calls per surface, the
+  sender passed on, enabled-only for the browser UI). `chat-session.test.ts` (a loopback
+  hub's LAN-forwarded config asks before page text, and a re-pointed config asks again) and
+  `model-listing.test.ts` (per-model locations) gained one test each; `new-tab-ai.test.ts`
+  expects `needs-confirmation`. `npm run check` passes with 2970 tests.
+- e2e: `llm-hub.spec.ts` (4 tests) against a fixture hub on 127.0.0.1
+  (`support/llm-hub-fixture.ts`: configs in each state, one forwarded to a LAN host, start →
+  loading → healthy after 3 s, a refused start, a streaming proxy that records requests,
+  the hub's Host check, model paths, commands and tokens in every status):
+  - nothing is contacted before the hub is added; the card shows seven configs with their
+    states, a failed one's reason without its path, a hostile name cleaned and cut, and none
+    of the fixture's paths, commands or tokens (nor in the main log); every request has a
+    loopback Host;
+  - Start asks, Cancel sends nothing, confirming sends one start, then Loading (waiting) and
+    Ready; a refused start shows "Model file does not exist" without its path;
+  - chat streams through the proxy (one request, no `model`, `include_usage`, no
+    `Authorization`); Stop stops it without asking; a chat then says the model isn't running
+    and starts nothing;
+  - after the card closes, and after the picker closes, no status read in 9 s;
+  - the picker shows states, choosing a stopped model asks before starting it, the line
+    under the input shows the wait until ready; Stop while an answer streams asks first;
+  - a hub listing 5001 configs shows 200, with names cleaned and cut;
+  - the LAN-forwarded config is "Remote" in Settings and the picker, the sidebar says "Sent
+    to …", and summarizing a page asks before anything reaches the proxy.
+
+  `newtab-ai.spec.ts` gains the D-134 test (a question held by the page text confirmation).
+  The full suite: 272 passed, 1 skipped, and `windows.spec.ts` › "a menu command without a
+  window…" failed because the OS did not give the window focus (`getFocusedWindow()` was
+  undefined; it failed alone too, as noted in P2-2 and P2-4; it touches no hub code).
+
+- Mutation checks, on the first version (a `confirmed` flag and plain intervals): dropping
+  main's start confirmation failed a unit test; starting without the confirmation in
+  Settings or in the picker failed the e2e tests (the confirmation never appeared); leaving
+  the card's or the picker's refresh interval running after it closed failed the e2e polling
+  assertions (more reads in 9 s). On this version: ignoring per-model places
+  (`modelPlaceOf` returning the provider's location) fails two unit tests and the
+  LAN-forwarded e2e test (the sidebar said local).
+
+Limitations: no real LLM Hub or llama-server was used, only a fixture written from the hub's
+README and server source. A hub at `http://[::1]:…` fails the hub's own Host check (it splits
+the header on `:`), and a hub on another host name or LAN address must list it in
+`LLMHUB_ALLOWED_HOSTS`. A config whose host is another address of the hub's own machine is
+treated as remote. A hub config is remote until Dainamo has read the hub's configs (the
+card, the picker, a start), so after a restart of Dainamo the default hub model may show
+"Remote" and ask before page text until then. The confirmation token stops stray and
+replayed calls, not a compromised renderer answering its own question. Path redaction is
+pattern-based (D-131 lists what it misses, such as a relative path without `./`). States
+change in the UI only through Dainamo's reads, so a model the hub stops by itself shows as
+stopped the next time a status UI reads. Only macOS was tested locally; Windows and Linux
+rely on CI.

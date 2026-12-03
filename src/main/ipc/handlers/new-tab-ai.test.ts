@@ -266,7 +266,10 @@ describe('Ask AI on the new-tab page', () => {
     })
     providerOrigin = 'https://elsewhere.example'
 
-    await expect(ask(SENDERS.newtab, 'And then?')).resolves.toMatchObject(ok({ outcome: 'sent' }))
+    // The page says to confirm in the sidebar (D-134), and keeps nothing.
+    await expect(ask(SENDERS.newtab, 'And then?')).resolves.toMatchObject(
+      ok({ outcome: 'needs-confirmation' }),
+    )
     expect(showChat).toHaveBeenCalledExactlyOnceWith(SENDERS.chrome, { isPrivate: false })
     expect(session.snapshot().confirmation).toMatchObject({ content: 'conversation' })
     // Nothing went to the moved provider; confirming sends the question.

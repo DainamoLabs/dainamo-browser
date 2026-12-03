@@ -2,6 +2,7 @@ import { contextBridge } from 'electron'
 import type { ProviderKind } from '@shared/ai-providers'
 import type { BookmarkPageDropSource, InternalBridge } from '@shared/bridge/internal-bridge'
 import type { HistoryClearRange } from '@shared/history'
+import type { HubAction } from '@shared/llm-hub'
 import type { ImportSource } from '@shared/import'
 import type {
   ClearBrowsingDataRequest,
@@ -263,6 +264,13 @@ if (window.location.protocol === `${INTERNAL_SCHEME}:`) {
         }),
       onChanged: (listener: (state: ProvidersState) => void) =>
         subscribe('ai:providers-changed', listener),
+      hubStatus: (id: string) => invoke('ai:hub-status', { id }),
+      hubControl: (id: string, configId: string, action: HubAction, confirmation: string | null) =>
+        invoke('ai:hub-control', { id, configId, action, confirmation }),
+      hubCancelWait: (id: string, configId: string) =>
+        invoke('ai:hub-cancel-wait', { id, configId }),
+      onHubChanged: (listener: Parameters<InternalBridge['ai']['onHubChanged']>[0]) =>
+        subscribe('ai:hub-changed', listener),
     }),
     downloads: Object.freeze({
       list: () => invoke('downloads:list'),

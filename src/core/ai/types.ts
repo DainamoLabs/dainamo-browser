@@ -138,6 +138,16 @@ export interface ChatOptions {
   readonly signal: AbortSignal
 }
 
+/**
+ * Where one model's requests end up, for a provider that forwards each model elsewhere (an
+ * LLM Hub config, P2-5): its own location, and the host requests are forwarded to (part of
+ * where page text goes, D-122). `upstream` is null when unknown.
+ */
+export interface ModelPlace {
+  readonly location: ProviderLocation
+  readonly upstream: string | null
+}
+
 /** A source of models (one configured endpoint or account). */
 export interface ModelProvider {
   readonly id: ProviderId
@@ -146,4 +156,11 @@ export interface ModelProvider {
   listModels(options: ChatOptions): Promise<readonly ModelInfo[]>
   capabilities(model: ModelId): Promise<ModelCapabilities>
   chat(request: ChatRequest, options: ChatOptions): AsyncIterable<ChatEvent>
+  /**
+   * Where `model`'s requests go, from what the provider last reported (synchronous, no
+   * request). Absent for providers whose models all go where the provider is. A model the
+   * provider has not reported yet is `remote`. A remote provider's models are remote
+   * whatever this says (`modelPlaceOf` in main).
+   */
+  modelPlace?(model: ModelId): ModelPlace
 }

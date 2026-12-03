@@ -44,6 +44,11 @@ export interface AiFeature {
   readonly registry: ModelRegistryService
   /** The browser UI's model listing (shared with the chat's picker, P2-2). */
   readonly listing: ModelListing
+  /**
+   * Calls `listener` when an adapter learns that a model's place changed (an LLM Hub
+   * config's host, D-130), so the chat can re-describe its model. Returns an unsubscribe.
+   */
+  onModelPlacesChanged(listener: () => void): () => void
   dispose(): void
 }
 
@@ -81,6 +86,16 @@ export async function setupAi(deps: AiSetupDeps): Promise<AiFeature> {
   let providerSession: ({ readonly fetch: ProviderFetch } & HostResolver) | undefined
   const sessionOf = () => (providerSession ??= deps.session())
   const providerFetch = guardPlainHttp((url, init) => sessionOf().fetch(url, init), sessionOf)
+  const placeListeners = new Set<() => void>()
+  const placesChanged = () => {
+    for (const listener of [...placeListeners]) {
+      try {
+        listener()
+      } catch (error) {
+        log.error('a model place listener failed', { error })
+      }
+    }
+  }
   const registry = createModelRegistry({
     store,
     createAdapter: (config, lifetime, memory) =>
@@ -97,6 +112,7 @@ export async function setupAi(deps: AiSetupDeps): Promise<AiFeature> {
         log,
         lifetime,
         memory,
+        onPlacesChanged: placesChanged,
       }),
     log,
   })
@@ -135,7 +151,14 @@ export async function setupAi(deps: AiSetupDeps): Promise<AiFeature> {
   return {
     registry,
     listing,
+    onModelPlacesChanged(listener) {
+      placeListeners.add(listener)
+      return () => {
+        placeListeners.delete(listener)
+      }
+    },
     dispose() {
+      placeListeners.clear()
       stopWatchingConsent()
       unsubscribe()
       registry.dispose()

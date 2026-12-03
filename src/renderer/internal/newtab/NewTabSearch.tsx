@@ -30,6 +30,8 @@ function askNote(result: AskResult): string {
   switch (result) {
     case 'sent':
       return 'Asked in the AI sidebar.'
+    case 'needs-confirmation':
+      return 'Confirm in the AI sidebar: this chat holds page text, so it asks before sending.'
     case 'no-model':
       return 'Your question is waiting in the AI sidebar. Set up a model to send it.'
     case 'busy':

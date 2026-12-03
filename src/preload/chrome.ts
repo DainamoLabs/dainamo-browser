@@ -1,5 +1,6 @@
 import { contextBridge } from 'electron'
 import type { ChromeBridge } from '@shared/bridge/chrome-bridge'
+import type { HubAction } from '@shared/llm-hub'
 import { parsePlatform } from '@shared/platform'
 import { invoke, subscribe } from './ipc-client'
 
@@ -192,6 +193,17 @@ const bridge: ChromeBridge = Object.freeze({
       subscribe('ai:models-changed', () => {
         listener()
       }),
+    hubStatus: () => invoke('ai:hub-status-all'),
+    hubControl: (
+      providerId: string,
+      configId: string,
+      action: HubAction,
+      confirmation: string | null,
+    ) => invoke('ai:hub-control', { id: providerId, configId, action, confirmation }),
+    hubCancelWait: (providerId: string, configId: string) =>
+      invoke('ai:hub-cancel-wait', { id: providerId, configId }),
+    onHubChanged: (listener: Parameters<ChromeBridge['ai']['onHubChanged']>[0]) =>
+      subscribe('ai:hub-changed', listener),
   }),
   sidebar: Object.freeze({
     getState: () => invoke('sidebar:get-state'),

@@ -9,6 +9,7 @@ export const PROVIDER_KINDS = [
   'ollama',
   'lmstudio',
   'llamacpp',
+  'llmhub',
   'openai-compatible',
   'openai',
   'anthropic',
@@ -18,7 +19,7 @@ export const PROVIDER_KINDS = [
 export type ProviderKind = (typeof PROVIDER_KINDS)[number]
 
 /** The wire format a kind speaks (one adapter each, D-111). */
-export type ProviderWire = 'ollama' | 'openai' | 'anthropic' | 'gemini'
+export type ProviderWire = 'ollama' | 'openai' | 'anthropic' | 'gemini' | 'llmhub'
 
 export interface ProviderPreset {
   readonly kind: ProviderKind
@@ -65,6 +66,17 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderKind, ProviderPreset>> = 
     baseUrlEditable: true,
     apiKey: 'optional',
     description: 'A llama.cpp server (llama-server).',
+  },
+  llmhub: {
+    kind: 'llmhub',
+    label: 'LLM Hub',
+    // LLM Hub's API (P2-5, D-130): its configs are the models, chat goes through its
+    // per-config OpenAI-compatible proxy. It has no authentication: keep it on loopback.
+    wire: 'llmhub',
+    defaultBaseUrl: 'http://127.0.0.1:8005',
+    baseUrlEditable: true,
+    apiKey: 'none',
+    description: 'llama.cpp servers managed by LLM Hub: start and stop them from Dainamo.',
   },
   'openai-compatible': {
     kind: 'openai-compatible',

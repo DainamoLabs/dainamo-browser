@@ -6,6 +6,7 @@ import type {
   ChatRequest,
   ModelCapabilities,
   ModelInfo,
+  ModelPlace,
   ProviderId,
   ProviderLocation,
   ToolCall,
@@ -39,6 +40,8 @@ export interface AdapterOptions {
   readonly lifetime: AbortSignal
   /** What the adapter learns about models; kept across rebuilds of the same connection. */
   readonly memory: AdapterMemory
+  /** The adapter learned that a model's place changed (`memory.places`, LLM Hub, D-130). */
+  readonly onPlacesChanged?: () => void
 }
 
 export interface ModelLimits {
@@ -53,13 +56,15 @@ export interface ModelLimits {
 export interface AdapterMemory {
   readonly limits: Map<string, ModelLimits>
   readonly capabilities: Map<string, ModelCapabilities>
+  /** Where each model's requests go, for providers that forward per model (LLM Hub, D-130). */
+  readonly places: Map<string, ModelPlace>
 }
 
 /** Models remembered per provider at most (each map). */
 export const MAX_REMEMBERED_MODELS = 1000
 
 export function createAdapterMemory(): AdapterMemory {
-  return { limits: new Map(), capabilities: new Map() }
+  return { limits: new Map(), capabilities: new Map(), places: new Map() }
 }
 
 /** Remembers `value` for `model`, forgetting everything once the bound is reached. */

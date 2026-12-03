@@ -1549,6 +1549,70 @@ page context menu item       →  PageActions.fromMenu(uiId, contentsId, request
 - Settings → AI shows a remote provider's stored choice with "Ask again"
   (`ai:ask-before-page-text`; `ProviderView.pageTextWithoutAsking`).
 
+### LLM Hub (P2-5)
+
+[LLM Hub](https://github.com/William-Kruta/LLMHub) is a local app that runs llama.cpp
+servers. Dainamo talks to its HTTP API only and never starts a process itself (D-130 to
+D-134):
+
+```
+Settings → AI / sidebar picker        main                                   LLM Hub
+  (card open, picker open)
+  ai:hub-status {id}             →  HubService.status: shared, reused 1 s  →  GET /api/configs
+  ai:hub-status-all                   (enabled hubs only for the picker)
+  ai:hub-control {id, configId,  →  start/restart, or stop while streaming:
+    action, confirmation: null}       ← needs-confirmation {token, streaming}
+  (the UI asks the user)              token: this sender, hub, config,
+  ai:hub-control {…, confirmation →    action; 60 s; once · 1 per config  →  POST …/{id}/start
+    : token}                          per 3 s, 1 start per hub address        |stop|restart
+                                    start/restart → wait: every 2 s, ≤ 3 min →  GET /api/configs/{id}
+  ai:hub-changed {providerId,    ←  each step and the end of the wait,
+    config}                         and every control result
+  ai:hub-cancel-wait             →  ends the wait (the hub keeps loading)
+chat:send (a hub model)          →  ChatSession → LlmHubProvider.chat       →  POST …/{id}/v1/chat/
+                                    (P2-1's OpenAI stream, no model field,      completions (the
+                                    include_usage; on 502/503/404 reads the     hub's proxy)
+                                    config to say "isn't running"/"loading")
+```
+
+- **A provider kind** (`llmhub` in `src/shared/ai-providers.ts`, preset
+  `http://127.0.0.1:8005`, no key). It goes through P2-1 unchanged: the store, the endpoint
+  policy (loopback, or the LAN after the plain-http confirmation and the resolution check),
+  the registry, the coalesced 60 s listing and the providers' partition. Its models are the
+  hub's configs (id: the config id, name: the config name). Each config also has its own
+  place (`ModelProvider.modelPlace`, kept in the adapter's memory): where the hub's proxy
+  forwards it (the config's `host`), local or remote. `src/main/ai/model-place.ts`
+  (`modelPlaceOf`) combines it with the provider's location for the listing, the chat's
+  `ModelCatalog.describe` (picker, sidebar, new-tab destination) and the page text
+  destination (`ChatSession`, whose key includes the host); `setupAi`'s
+  `onModelPlacesChanged` makes every chat re-check its model when a place changes.
+- **`src/shared/llm-hub.ts`**: the states Dainamo shows (`ready`, `loading`, `unreachable`,
+  `stopped`, `failed`), the config id pattern (it goes into URL paths), bounds, the cleaning
+  of names and reasons (bidi and zero-width characters removed, file paths replaced by
+  "…", D-131), a config host's location, the wait's interval and limit, the status UIs'
+  refresh rule (`hubRefreshStep`) and the confirmation texts.
+- **`src/main/ai/llmhub/`**:
+  - `hub-api.ts` parses the hub's `ServerStatus` objects with zod, reading only the
+    config's id, name and host, `running`, `health`, the failure summary and the exit code,
+    and maps them to a state (a stop by SIGTERM is `stopped`; SIGKILL, or any other exit with
+    a summary, `failed`). At most 200 configs, from at most 800 entries looked at.
+  - `llmhub-adapter.ts`, the `ModelProvider` (made by `createAdapter` for the `llmhub`
+    wire) plus `hub`: `configs`, `config` and `control`, on P2-1's transport
+    (`provider-http.ts`). Chat reuses `streamOpenAiChat` from the OpenAI-compatible adapter
+    with the hub's dialect.
+  - `hub-service.ts`, the status reads, the controls (confirmation tokens, rate limits, a
+    SIGKILL after Dainamo's own stop shown as `stopped`) and the waits, ended by the provider
+    changing or the app quitting; `setup.ts` registers `ipc/handlers/llm-hub.ts` after the
+    chat (it asks `ChatService.isStreamingFrom` before a stop) and is disposed first.
+- **Renderers:** Settings' provider card shows `HubSection` instead of Test connection for
+  a hub: every config with its state, Start, Stop and Restart with inline confirmations,
+  a "Remote" mark, and the default-model radio. It reads states while mounted, and the
+  browser UI's `state/hub.ts` when the picker opens; both re-read through
+  `ui/hooks/use-hub-refresh.ts` (every 4 s while focused and visible, about 5 minutes at
+  most; events otherwise); `ModelPicker` shows them, offers to
+  start a stopped model when chosen and has Restart and Stop for the chosen one, and
+  `HubModelStatus` under the input shows a chosen model that is loading or not running.
+
 ## Browser automation (seams only in Phase 1)
 
 Agents will reach the browser **only** through a typed tool layer, for example
