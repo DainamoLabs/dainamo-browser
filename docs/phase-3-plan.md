@@ -206,7 +206,57 @@ One question answered across several pages, with each claim linked to its source
 - **Remote confirmation** as in P3-2, once for the whole research request.
 - Results are a normal conversation turn (saved by P3-1), with the sources listed.
 
-**Status: planned.**
+**Status: done (2026-12-03).** Decisions D-145 to D-149; no migration (stored format v3 is
+versioned JSON). Verified results (macOS arm64 locally, plus the `CI` workflow run of the
+commit on `p3-3-research` on macOS, Windows and Linux):
+
+- `npm run check`: 250 unit test files, 3,226 tests pass. New: the shared marker scanner
+  (valid, listed, malformed, unknown numbers, quotes, inside code and links, linear on
+  hostile input); citation resolution and quote checks (found, not found, case, whitespace,
+  quote marks and dashes, failed sources, bounded on huge answers, KMP on adversarial
+  quotes); the planner; the step runner (cut, errors, timeouts, at most 2 in flight, cancel
+  aborting in-flight requests, `mayStart`); 16 session tests (offering and refusing research,
+  the single request with numbered pages and no earlier turns, per-page steps each with only
+  its own page and a final request with framed notes, progress, a failed page, all failed,
+  Stop, step timeouts, a destination change aborting in flight, one card for the whole run
+  for remote, none for local, always and never stored in private windows, citation targets
+  same page / moved on / out of range, record and restore, regenerate); format v3 round trip
+  with v2 and v1 still read; the IPC handlers (valid calls, invalid payloads including an
+  extra `url`, rate limits, another window's conversation, out-of-range numbers, wrong
+  surfaces); the e2e budget override; citation rendering; the copy.
+- e2e `chat-research.spec.ts` (3 tests, fixture pages and model servers scripted per request
+  body): research over 3 tabs sends one request with the pages numbered in chip order and
+  shows citations, the sources list, `[9]` as plain text and a made-up quote marked; a
+  citation and a source switch tabs; a tab that navigated away says so and "Open in new tab"
+  opens the attached address; reopened after a relaunch the answer keeps its citations and
+  quote marks. With the budget override: the plan says 4 requests, progress shows, the model
+  server gets one request per page (each with only its own page's text) plus the final one
+  (no page text), and Stop aborts both requests in flight with no more sent. A remote model's
+  card names 4 requests and is asked once. `security.spec.ts` bridge keys updated. The new-tab page's Research card now says it works in the AI sidebar (`newtab.spec.ts`,
+  `feature-cards.test.ts` updated). Full suite: 289 passed, 1 skipped before the review
+  fixes; after them a run on a stalled machine (1.7 h) had 9 timeouts in untouched areas,
+  which all passed when re-run, except `windows.spec.ts:110`, a known local focus failure
+  that also fails alone here and passes on CI. `npm run dist:dir && npm run
+test:packaged` pass (the packaged app ignores the research budget override).
+- An independent security review found no critical, high or medium issues. Its lows are
+  fixed: quote checks scan at most 5,000,000 normalized characters per answer and skip a
+  source NFKC grew past twice its length (tested with U+FDFA); `[1, 9]` cites nothing; main
+  refuses research with any non-page chip attached; only a run that starts uses the
+  once-a-second slot, which also covers confirming a research card and regenerating a
+  research answer. Nits fixed: stored records check `perPage` against the request count and
+  http(s) addresses, the checked text is dropped after the check, research mode resets on a
+  new or opened chat, "Open in new tab" too soon says so, and the composer's plan covers
+  every chip while a card waits.
+- Mutation checks (each restored and compared byte for byte): an unknown number rendered
+  as a citation fails the rendering test; `chat:open-source` opening a renderer-supplied URL
+  fails the IPC test; cancel not aborting in-flight steps fails three unit tests; another
+  page's text in a step request fails three session tests.
+
+Limitations: open pages only, nothing searched or fetched; the local budget is a fixed
+24,000 characters, not the model's real context; quote checks are exact after normalization
+(paraphrases are not checked, and a right number on a wrong claim is not caught); the tabs a
+citation points at are not remembered after a relaunch (it offers the address); never tried
+with a real model. Windows and Linux are tested by CI only, never by hand.
 
 ### P3-4 — AI tab organization
 

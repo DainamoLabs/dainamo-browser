@@ -4671,3 +4671,119 @@ cleaned again. No migration: the format lives in the JSON `data` column.
 **Why:** a version per row lets old rows stay as they are. An older Dainamo refuses v2 rows
 as `shape` rather than misreading them; under D-136 it skips them and deletes them at its
 next write to that conversation, so opening a chat in an older build loses its v2 messages.
+
+### D-145 — Research: open pages only, numbered in chip order, a request of its own (2026-12-03)
+
+**Decision:** research (P3-3) answers one question across 2 to 8 attached pages. The
+composer offers a "Research with sources" toggle (a button with `aria-pressed`, reachable by
+Tab and Enter or Space) whenever two or more page chips are attached; it is disabled, with a
+reason, while a selection or a tab list is attached too, and it turns itself off after a
+research question goes, a new chat or an opened conversation. Main enforces the same rule: a
+research send must list every attached chip, and they must all be pages (a selection or tab
+list attached refuses it as an invalid request; a page chip it does not list, added
+meanwhile, is `page-changed`). Plain sends are unchanged. The sources are exactly what the
+chips
+show: the pages main read (P3-2), cut to the message's shared budget (D-141), numbered
+[1]…[n] in chip order. Nothing is fetched or opened: a source is a page that was already open.
+The question is stored as a normal message carrying those pages, so follow-up questions
+work as in P3-2. A research request carries only the question and its sources, not the rest
+of the conversation; "Regenerate" on a research answer runs the research again over the
+question's stored pages. `chat:research` takes the conversation id, the question and the
+attachment ids; it is browser-UI only and refused for another window's conversation. A
+window starts at most one research run per second: a research send, a confirmed research
+card or "Regenerate" of a research answer within a second of the last run that started gets
+`too-soon`; refusals (`busy`, `page-changed`, waiting for a card) do not count. The new-tab
+page's Research card now says it works in the AI sidebar (plain text, not a control; D-127).
+
+**Why:** numbering in the order the user arranged the chips makes citations predictable and
+lets the UI show them before the answer exists. Earlier turns would add text the citations
+cannot point at and push pages out of the budget. A toggle instead of a separate input keeps
+one composer and keeps plain sends working by default.
+
+### D-146 — One research request when the pages fit, with a fixed budget per location (2026-12-03)
+
+**Decision:** a run makes one request with every source when their text together fits the
+model's research budget: 24,000 characters of page text for a local model, 100,000 for a
+remote one (the D-141 message budget, so a remote model always gets one request). The plan
+ignores the question's length (at most 8,000 characters). Otherwise it goes per page
+(D-147). The composer shows the plan before anything goes ("Research sends 1 request to
+<model>", or "4 requests … one per page, then one to combine"). For e2e tests only,
+`DAINAMO_E2E_RESEARCH_BUDGET` (100 to 1,000,000; ignored in packaged builds, which the
+packaged smoke test checks) replaces both budgets.
+
+**Why:** local servers such as Ollama often run with a small context and silently cut long
+prompts from the front, which would drop sources without an error; a model's reported
+context window is not reliable across servers and costs an extra request to read. A fixed,
+conservative local budget is predictable and needs no request to decide.
+
+### D-147 — Per-page research: bounded steps, framed notes, one confirmation, cancel (2026-12-03)
+
+**Decision:** when the pages do not fit, each page gets one "step" request with only that
+page's text (cut to the budget) and the question, asking for notes; then one final request
+combines the notes. That is n + 1 requests, at most 9; at most 2 are in flight; a step times
+out after 120 s without a first event, 60 s idle or 300 s in total, and a run after 20
+minutes. Notes are cut to between 500 and 4,000 characters each (the budget shared by the
+pages). In the final request each page's notes are an `untrusted-text` part labelled as
+model output from source [n] that may be wrong; failed pages are named in main's own text
+("Sources [2] could not be read; do not cite them"); nothing from a page or a model is in a
+system message. A page whose step fails is reported in the sources list and the run goes on;
+if every step fails the answer ends with `research-failed`. Progress shows "Reading page 2
+of 5…" then "Writing the answer from 4 of 5 pages…". Stop aborts every request in flight
+and starts no more. A run holds one slot of the app-wide stream gate for its whole length.
+For a remote model the confirmation card (D-122, D-143) is shown once and names how many
+requests go; it covers every request of the run. If the destination changes during a run
+(another endpoint, or off the device), the run stops at once with `destination-changed`.
+
+**Why:** a step that sees only its page cannot mix up sources, and the final request cites
+by main's numbers. Bounds keep a run's cost and duration predictable. Notes are model output
+derived from untrusted pages, so they are framed like page text. One card per run is what
+the user agreed to; a changed destination is not.
+
+### D-148 — Citations: checked in main, opened by number, never by a URL (2026-12-03)
+
+**Decision:** a citation marker is `[n]` or `[n, m, …]` (1 to 8 numbers of 1 to 3 digits)
+not followed by `(`, in the answer's Markdown text, never inside code or a link label. Main
+and the renderer find markers with the same shared code (`src/shared/research.ts`) over the
+same Markdown tree. Main resolves them when the answer ends: a marker is a citation only if
+every number is a source whose text was sent (a failed per-page source was not); any other
+marker is counted as invalid and rendered as the plain text the model wrote. Valid numbers
+render as small buttons; under the answer the sources list shows each source's number,
+title and host. A click sends `chat:open-citation` with the conversation id, the answer's
+message id and the source number only. Main switches to the source's tab only if it is in
+the sender window and still shows the same document that was read (D-121's binding: tab,
+webContents, document and URL); otherwise it answers `moved-on` with the title and host, and
+the UI offers "Open in new tab", which sends `chat:open-source` with the same three values.
+Main opens the address it stored for that source, re-checked as an http(s) link (D-117), at
+most once per second per window (counting only tabs that opened). The bindings live in
+memory only: after a relaunch a
+citation always offers the address.
+
+**Why:** a renderer that can name a URL, or a model that can write one into a link, could
+navigate anywhere; numbers that main resolves against what it sent cannot. Showing unknown
+numbers as text keeps the answer honest without inventing a target. Model output never
+navigates by itself: every switch or new tab is a user click.
+
+### D-149 — Quote checks, and stored message format version 3 (2026-12-03)
+
+**Decision:** text in straight or curly double quotes directly before a valid marker, in
+the same run of text and at most 500 characters, is a quote. Main checks at most 50 quotes
+per answer against the text sent for the cited sources (in the per-page path, the page text
+of its step, not the notes): both sides are NFKC-normalized, lowercased, with quote marks
+and dashes unified, invisible characters removed and whitespace collapsed, and matched by
+Knuth–Morris–Pratt. The work is bounded, not just linear: at most 5,000,000 characters of
+normalized source text are scanned per answer, and a source whose normalized text is more
+than twice as long as what was sent (NFKC can expand one character to 18) is not checked. A
+quote these bounds leave unchecked is shown without a mark; a quote checked and found in
+none of its sources is marked "quote not found in the source". A marker counts as a citation
+only when all of its numbers are sources that were sent: `[1, 9]` cites nothing. The stored
+message format (D-136, D-144) goes to version 3, which adds
+a nullable `research` record on answers: the sources (title, address, failed, cut), the
+valid citation numbers, the invalid count, the quote checks, the request count and whether
+it went per page. Notes and the text checked are not stored. Versions 1 and 2 are still
+read; a question carrying a research record, numbers past its sources, a request count that
+does not match `perPage` (1, or one per source plus one) or a source address that is not
+http(s) is refused as inconsistent. No migration. Private windows store nothing (D-137).
+
+**Why:** a quote check catches the most misleading kind of fabricated citation without a
+second model call, and normalization avoids false alarms from typography. Storing the
+results rather than the text keeps rows small and the check reproducible as shown.

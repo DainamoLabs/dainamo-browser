@@ -5,10 +5,11 @@ import { createPageActions, type WindowTab } from '../../ai/page/page-actions'
 import type { ReadableTab } from '../../ai/page/page-reader'
 import type { PageAttachmentInput } from '../../ai/page/page-text'
 import { createChatService, type ChatService } from '../../ai/chat/chat-service'
+import { RESEARCH_SYSTEM_PROMPT } from '../../ai/research/research-request'
 import { chunked, createFakeProvider } from '../../ai/testing/fake-provider'
 import { createFakeModelListing, createFakeModelRegistry } from '../../ai/testing/fake-registry'
 import { testLogger } from '../../storage/testing'
-import { registerChatHandlers } from './chat'
+import { CHAT_RESEARCH_INTERVAL_MS, registerChatHandlers } from './chat'
 import {
   createTestRouter,
   forbidden,
@@ -23,7 +24,9 @@ let service: ChatService
 const openLink = vi.fn<(uiId: number, url: string) => boolean>(() => true)
 const openSettings = vi.fn()
 const copyText = vi.fn()
+const switchTab = vi.fn<(uiId: number, tabId: number) => boolean>(() => true)
 const states: [number, ChatSnapshot][] = []
+const clock = { value: 1_000_000 }
 /** Pages main "read": attach puts this one on the session, as the real reader would. */
 const PAGE: PageAttachmentInput = {
   kind: 'page',
@@ -161,7 +164,13 @@ beforeEach(() => {
     displayName: 'Prov',
     location: 'local',
     models: [{ id: 'm1', displayName: 'One' }],
-    respond: () => chunked('answer', 50, 0),
+    respond: (request) => {
+      const first = request.messages[0]?.content[0]
+      // A research request (P3-3) is answered with citations of both pages, and one too many.
+      return first?.kind === 'text' && first.text === RESEARCH_SYSTEM_PROMPT
+        ? chunked('Both say so [1] [2], not [3].', 50, 0)
+        : chunked('answer', 50, 0)
+    },
   })
   const registry = createFakeModelRegistry([provider], { providerId: 'prov', modelId: 'dflt' })
   service = createChatService({
@@ -185,6 +194,8 @@ beforeEach(() => {
     openLink,
     openSettings,
     copyText,
+    switchTab,
+    now: () => clock.value,
     pageActions: { attach, summarize, ...tabActions },
   })
 })
@@ -198,6 +209,16 @@ const ok = (value: unknown) => ({ ok: true, value })
 async function stateOf(sender: number): Promise<ChatSnapshot> {
   const result = (await ipc.call('chat:get-state', sender)) as { ok: true; value: ChatSnapshot }
   return result.value
+}
+
+/** Attaches the sender window's two web pages (tabs 1 and 3; 3 loads first, once). */
+async function attachPages(conversationId: string): Promise<void> {
+  await ipc.call('chat:attach-tabs', SENDERS.chrome, { conversationId, tabIds: [1], load: false })
+  await ipc.call('chat:attach-tabs', SENDERS.chrome, {
+    conversationId,
+    tabIds: [3],
+    load: !loaded.has(3),
+  })
 }
 
 const ALL_SENDERS = [...Object.values(SENDERS), OTHER_CHROME]
@@ -485,6 +506,7 @@ describe('chat IPC handlers', () => {
       openLink,
       openSettings,
       copyText,
+      switchTab,
       pageActions: { attach, summarize, ...tabActions },
     })
     const state = async () =>
@@ -644,6 +666,129 @@ describe('chat IPC handlers', () => {
     expect((await stateOf(OTHER_CHROME)).attachments).toEqual([])
   })
 
+  it('researches two or more attached pages, at most once a second per window', async () => {
+    const { conversationId } = await stateOf(SENDERS.chrome)
+    const research = (text: string, attachmentIds: number[]) =>
+      ipc.call('chat:research', SENDERS.chrome, { conversationId, text, attachmentIds })
+    await attachPages(conversationId)
+    const ids = (await stateOf(SENDERS.chrome)).attachments.map((chip) => chip.id)
+    expect(ids).toHaveLength(2)
+    // A refusal does not use up the second: only a run that starts does.
+    await expect(research('Q', [ids[0] ?? 0, 999])).resolves.toEqual(
+      ok({ outcome: 'page-changed' }),
+    )
+    // Bounded by the contract: two to eight attachments, a question.
+    for (const payload of [
+      { conversationId, text: 'Q', attachmentIds: [ids[0]] },
+      { conversationId, text: 'Q', attachmentIds: Array.from({ length: 9 }, (_, i) => i + 1) },
+      { conversationId, text: '', attachmentIds: ids },
+      { conversationId, text: 'Q', attachmentIds: ids, url: 'https://evil.example/' },
+    ]) {
+      await expect(ipc.call('chat:research', SENDERS.chrome, payload)).resolves.toMatchObject(
+        invalid,
+      )
+    }
+    await expect(research(' ', ids)).resolves.toMatchObject(invalid)
+    await expect(research('Q', ids)).resolves.toEqual(ok({ outcome: 'sent' }))
+    await vi.waitFor(async () => {
+      expect((await stateOf(SENDERS.chrome)).streaming).toBe(false)
+    })
+    const answer = (await stateOf(SENDERS.chrome)).messages.at(-1)
+    expect(answer?.research).toMatchObject({ citations: [1, 2], invalid: 1 })
+    // Within a second of the last start: refused, nothing sent.
+    await attachPages(conversationId)
+    const again = (await stateOf(SENDERS.chrome)).attachments.map((chip) => chip.id)
+    await expect(research('Q2', again)).resolves.toEqual(ok({ outcome: 'too-soon' }))
+    // Answering a research question again is research too: the same limit.
+    await expect(ipc.call('chat:regenerate', SENDERS.chrome, { conversationId })).resolves.toEqual(
+      ok({ outcome: 'too-soon' }),
+    )
+    clock.value += CHAT_RESEARCH_INTERVAL_MS
+    await expect(ipc.call('chat:regenerate', SENDERS.chrome, { conversationId })).resolves.toEqual(
+      ok({ outcome: 'sent' }),
+    )
+    await vi.waitFor(async () => {
+      expect((await stateOf(SENDERS.chrome)).streaming).toBe(false)
+    })
+    await expect(ipc.call('chat:regenerate', SENDERS.chrome, { conversationId })).resolves.toEqual(
+      ok({ outcome: 'too-soon' }),
+    )
+    clock.value += CHAT_RESEARCH_INTERVAL_MS
+    // Not pages only: a tab list with them is refused.
+    await ipc.call('chat:attach-tab-list', SENDERS.chrome, { conversationId })
+    const mixed = (await stateOf(SENDERS.chrome)).attachments.map((chip) => chip.id)
+    await expect(research('Q3', mixed)).resolves.toMatchObject(invalid)
+  })
+
+  it('opens a citation by number only: the tab while current, else offers the address', async () => {
+    const { conversationId } = await stateOf(SENDERS.chrome)
+    await attachPages(conversationId)
+    const ids = (await stateOf(SENDERS.chrome)).attachments.map((chip) => chip.id)
+    await ipc.call('chat:research', SENDERS.chrome, {
+      conversationId,
+      text: 'Q',
+      attachmentIds: ids,
+    })
+    await vi.waitFor(async () => {
+      expect((await stateOf(SENDERS.chrome)).streaming).toBe(false)
+    })
+    const messageId = (await stateOf(SENDERS.chrome)).messages.at(-1)?.id ?? 0
+    const cite = (source: number, sender: number = SENDERS.chrome, id = conversationId) =>
+      ipc.call('chat:open-citation', sender, { conversationId: id, messageId, source })
+    await expect(cite(2)).resolves.toEqual(ok({ outcome: 'switched' }))
+    expect(switchTab).toHaveBeenCalledWith(SENDERS.chrome, 3)
+    // Out of range, not a number, or a question's id: refused.
+    await expect(cite(3)).resolves.toMatchObject(invalid)
+    await expect(cite(0)).resolves.toMatchObject(invalid)
+    await expect(cite(9)).resolves.toMatchObject(invalid)
+    await expect(
+      ipc.call('chat:open-citation', SENDERS.chrome, {
+        conversationId,
+        messageId: messageId - 1,
+        source: 1,
+      }),
+    ).resolves.toMatchObject(invalid)
+    // A URL is never taken from the browser UI.
+    await expect(
+      ipc.call('chat:open-citation', SENDERS.chrome, {
+        conversationId,
+        messageId,
+        source: 1,
+        url: 'https://evil.example/',
+      }),
+    ).resolves.toMatchObject(invalid)
+    await expect(
+      ipc.call('chat:open-source', SENDERS.chrome, {
+        conversationId,
+        messageId,
+        source: 1,
+        url: 'https://evil.example/',
+      }),
+    ).resolves.toMatchObject(invalid)
+    // The page moved on: no switch, the attached page's title and host instead.
+    pageCurrent.value = false
+    switchTab.mockClear()
+    await expect(cite(1)).resolves.toEqual(
+      ok({ outcome: 'moved-on', title: 'One', host: 'one.example' }),
+    )
+    expect(switchTab).not.toHaveBeenCalled()
+    const open = (source: number) =>
+      ipc.call('chat:open-source', SENDERS.chrome, { conversationId, messageId, source })
+    await expect(open(1)).resolves.toEqual(ok({ outcome: 'opened' }))
+    // The attached address, from main's record (the chips strip the query, the source keeps it).
+    expect(openLink).toHaveBeenCalledWith(SENDERS.chrome, 'https://one.example/a?q=secret')
+    await expect(open(2)).resolves.toEqual(ok({ outcome: 'too-soon' }))
+    await expect(open(5)).resolves.toMatchObject(invalid)
+    // Another window can do neither with this conversation.
+    const theirs = await stateOf(OTHER_CHROME)
+    await expect(cite(1, OTHER_CHROME)).resolves.toMatchObject(forbidden)
+    await expect(cite(1, SENDERS.chrome, theirs.conversationId)).resolves.toMatchObject(forbidden)
+    await expect(
+      ipc.call('chat:open-source', OTHER_CHROME, { conversationId, messageId, source: 1 }),
+    ).resolves.toMatchObject(forbidden)
+    expect(openLink).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects a blank message', async () => {
     const { conversationId } = await stateOf(SENDERS.chrome)
     await expect(
@@ -673,6 +818,9 @@ describe('chat IPC handlers', () => {
         ['chat:remove-attachment', { conversationId, attachmentId: 1 }],
         ['chat:confirm-send', { conversationId, confirmationId: 1, remember: true }],
         ['chat:cancel-send', { conversationId, confirmationId: 1 }],
+        ['chat:research', { conversationId, text: 'x', attachmentIds: [1, 2] }],
+        ['chat:open-citation', { conversationId, messageId: 1, source: 1 }],
+        ['chat:open-source', { conversationId, messageId: 1, source: 1 }],
       ] as const) {
         const args = payload === undefined ? [] : [payload]
         await expect(ipc.call(channel, sender, ...args)).resolves.toMatchObject(forbidden)

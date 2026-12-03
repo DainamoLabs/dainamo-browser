@@ -460,8 +460,9 @@ Every section renders main's data; the page sends intents.
   default whose URL they changed: `user_chosen`) keep their favicon links when history is
   cleared, like bookmarks; untouched defaults do not (D-023).
 - **Feature cards** (D-127): Ask AI is a button that switches the input to Ask AI and
-  focuses it. Research, Automate and Memory (Phases 3 to 5) are plain list items marked
-  "Coming later": no buttons, nothing focusable, no hover state.
+  focuses it. Research (P3-3) is a plain list item saying it works "In the AI sidebar";
+  Automate and Memory (Phases 4 and 5) are plain list items marked "Coming later": no
+  buttons, nothing focusable, no hover state.
 - **Private windows** (D-050, D-128) show the private-browsing explanation and the input,
   with Ask AI (following `newTab.showAiElements`) going to the private window's own chat and
   opening the sidebar in that window only; no shortcuts, cards, wallpaper or customization.
@@ -1677,6 +1678,48 @@ page-context.ts` holds `MAX_PAGES_PER_MESSAGE`, `MAX_MESSAGE_PAGE_TEXT` and `sha
   `chat/TabListChip.tsx`, the chips list in `ChatComposer.tsx`, the item list in
   `PageConfirmation.tsx`, and `SentTabList` in `ChatMessage.tsx`; the store keeps the
   picker's state (`picker`).
+
+### Research across pages (P3-3)
+
+One question across 2 to 8 attached pages, answered with numbered citations (D-145 to
+D-149). It runs in the window's `ChatSession`, as a variant of a send:
+
+```
+composer (Research toggle)              main (ChatSession of the window)
+  snapshot.research {pages, requests,   ←  planResearch(chip lengths, model location)
+    perPage, blocked}                       (shown as the plan line)
+  chat:research {conv, text, ids}   →  dispatch: pages only, all current · bindings
+                                        (tab, contents, document, url) · card once for
+                                        all requests (remote) · start(run)
+                                        one request:  buildResearchRequest → stream
+                                        per page:     runResearchSteps (≤ 2 in flight)
+                                                        buildStepRequest(one page) → notes
+                                                      buildFinalRequest(notes) → stream
+                                        finish: resolveCitations(answer, text sent) →
+                                          citations, invalid, quotes → snapshot + record
+  click [n] → chat:open-citation    →  citation(messageId, n): binding current in this
+    {conv, messageId, n}                  window? → activate tab : moved-on {title, host}
+  "Open in new tab" → chat:open-source → sourceUrl → safeChatLinkUrl → new tab
+```
+
+- `src/shared/research.ts`: limits, budgets, timeouts, and the marker scanner
+  (`scanCitations`, `citationInlines`, `citationMarkers`) that main and the renderer share,
+  over the same parsed Markdown tree (`src/shared/markdown/parse.ts`).
+- `src/main/ai/research/`: `research-plan.ts` (one request or one per page),
+  `research-request.ts` (prompts and request builders), `research-steps.ts` (`collectAnswer`
+  with its own timeouts and abort, `runResearchSteps` as a bounded worker pool) and
+  `citations.ts` (resolution and quote checks).
+- `ChatSession` keeps a run's research state on its entry (sources with their bindings and
+  the text sent, progress) and stops a run whose destination changes (`modelsChanged`). A
+  research run holds one stream-gate slot. `failureOfThrown` moved to `chat-failures.ts`.
+- Stored messages are format version 3 (`conversation-format.ts`), adding the answer's
+  `research` record and still reading versions 1 and 2 (D-149). Bindings are not stored.
+- `setup.ts` gives the handlers `switchTab` (the window's `TabManager.has`/`activate`);
+  `index.ts` passes the e2e-only `DAINAMO_E2E_RESEARCH_BUDGET` (`testResearchBudget`).
+- Renderer: the toggle and plan line in `ChatComposer.tsx`, the request count in
+  `PageConfirmation.tsx`, progress in `ChatMessage.tsx`, citations through `Markdown`'s
+  `citations` prop, and `ResearchSources.tsx` (sources list, notices, "Open in new tab");
+  the store keeps `researchMode` and the moved-on notice.
 
 ### LLM Hub (P2-5)
 

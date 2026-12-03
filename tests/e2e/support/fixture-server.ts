@@ -36,8 +36,23 @@ export interface FixtureResponse {
 /** A response: an HTML body, or a full response. */
 export type FixtureReply = string | FixtureResponse
 
-/** A route: a fixed response, or one computed from the request (e.g. its headers). */
-export type FixtureRoute = FixtureReply | ((request: IncomingMessage) => FixtureReply)
+/**
+ * A route answered from the whole request body (e.g. a model server scripted per request):
+ * the reply waits until the body has arrived. A promise that never settles leaves the
+ * request hanging until the client gives up.
+ */
+export interface BodyRoute {
+  readonly withBody: (
+    body: string,
+    request: IncomingMessage,
+  ) => FixtureReply | Promise<FixtureReply>
+}
+
+/**
+ * A route: a fixed response, one computed from the request (e.g. its headers), or one
+ * computed from its body.
+ */
+export type FixtureRoute = FixtureReply | ((request: IncomingMessage) => FixtureReply) | BodyRoute
 
 export interface RecordedRequest {
   readonly path: string
@@ -48,6 +63,8 @@ export interface RecordedRequest {
    * the response it led to has arrived.
    */
   readonly body: string
+  /** The connection closed before the whole response was sent: the client gave up on it. */
+  readonly closedEarly: boolean
 }
 
 const MAX_RECORDED_BODY = 8 * 1024 * 1024
@@ -108,70 +125,90 @@ function handler(
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
     const path = new URL(request.url ?? '/', 'http://fixture').pathname
-    const recorded = { path, method: request.method ?? 'GET', headers: request.headers, body: '' }
+    const recorded = {
+      path,
+      method: request.method ?? 'GET',
+      headers: request.headers,
+      body: '',
+      closedEarly: false,
+    }
     requests.push(recorded)
+    response.on('close', () => {
+      if (!response.writableFinished) recorded.closedEarly = true
+    })
     request.setEncoding('utf8')
     request.on('data', (chunk: string) => {
       if (recorded.body.length < MAX_RECORDED_BODY) recorded.body += chunk
     })
     const entry = routes[path]
-    const route = typeof entry === 'function' ? entry(request) : entry
-    if (route === undefined) {
-      response.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found')
-      return
-    }
-    const { body, type, headers, delayMs, truncate, stream, status } =
-      typeof route === 'string'
-        ? {
-            body: route,
-            type: 'text/html; charset=utf-8',
-            headers: {},
-            delayMs: 0,
-            truncate: false,
-            stream: undefined,
-            status: 200,
-          }
-        : route
-    if (stream !== undefined) {
-      response.writeHead(200, {
-        'Content-Type': type,
-        'Content-Length': String(stream.totalBytes),
-        ...headers,
-      })
-      let sent = 0
-      const timer = setInterval(() => {
-        if (response.destroyed) {
-          clearInterval(timer)
-          return
-        }
-        const size = Math.min(stream.chunkBytes, stream.totalBytes - sent)
-        sent += size
-        if (sent >= stream.totalBytes) {
-          clearInterval(timer)
-          response.end(Buffer.alloc(size))
-        } else {
-          response.write(Buffer.alloc(size))
-        }
-      }, stream.intervalMs)
-      response.on('close', () => {
-        clearInterval(timer)
+    if (entry !== undefined && typeof entry === 'object' && 'withBody' in entry) {
+      request.on('end', () => {
+        void Promise.resolve(entry.withBody(recorded.body, request)).then((reply) => {
+          respond(response, reply)
+        })
       })
       return
     }
-    if (truncate === true) {
-      const length = Buffer.byteLength(body) + 4096
-      response.writeHead(200, { 'Content-Type': type, 'Content-Length': String(length) })
-      response.write(body)
-      setTimeout(() => response.socket?.destroy(), 300)
-      return
-    }
-    const send = () => {
-      if (!response.destroyed)
-        response.writeHead(status ?? 200, { 'Content-Type': type, ...headers }).end(body)
-    }
-    if (delayMs === undefined || delayMs === 0) send()
-    else setTimeout(send, delayMs)
+    respond(response, typeof entry === 'function' ? entry(request) : entry)
   }
+}
+
+function respond(response: ServerResponse, route: FixtureReply | undefined): void {
+  if (route === undefined) {
+    response.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found')
+    return
+  }
+  const { body, type, headers, delayMs, truncate, stream, status } =
+    typeof route === 'string'
+      ? {
+          body: route,
+          type: 'text/html; charset=utf-8',
+          headers: {},
+          delayMs: 0,
+          truncate: false,
+          stream: undefined,
+          status: 200,
+        }
+      : route
+  if (stream !== undefined) {
+    response.writeHead(200, {
+      'Content-Type': type,
+      'Content-Length': String(stream.totalBytes),
+      ...headers,
+    })
+    let sent = 0
+    const timer = setInterval(() => {
+      if (response.destroyed) {
+        clearInterval(timer)
+        return
+      }
+      const size = Math.min(stream.chunkBytes, stream.totalBytes - sent)
+      sent += size
+      if (sent >= stream.totalBytes) {
+        clearInterval(timer)
+        response.end(Buffer.alloc(size))
+      } else {
+        response.write(Buffer.alloc(size))
+      }
+    }, stream.intervalMs)
+    response.on('close', () => {
+      clearInterval(timer)
+    })
+    return
+  }
+  if (truncate === true) {
+    const length = Buffer.byteLength(body) + 4096
+    response.writeHead(200, { 'Content-Type': type, 'Content-Length': String(length) })
+    response.write(body)
+    setTimeout(() => response.socket?.destroy(), 300)
+    return
+  }
+  const send = () => {
+    if (!response.destroyed)
+      response.writeHead(status ?? 200, { 'Content-Type': type, ...headers }).end(body)
+  }
+  if (delayMs === undefined || delayMs === 0) send()
+  else setTimeout(send, delayMs)
 }
 
 async function selfSignedCertificate(): Promise<{ key: Buffer; cert: Buffer }> {

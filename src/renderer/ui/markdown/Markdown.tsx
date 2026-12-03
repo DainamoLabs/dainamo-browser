@@ -6,6 +6,7 @@ import {
   type MarkdownInline,
   type TableAlignment,
 } from '@shared/markdown/parse'
+import { citationInlines, quoteKey, type CitationMarker, type CitedInline } from '@shared/research'
 import { cx } from '../cx'
 import { useFlash } from '../hooks/use-flash'
 import { useStreamingSource } from './use-streaming-source'
@@ -21,7 +22,23 @@ export interface MarkdownProps {
   readonly onCopy: (text: string) => Promise<boolean>
   /** The link under the pointer or the focus (null: none), to show its URL. */
   readonly onLinkPreview?: (href: string | null) => void
+  /** A research answer's citations (P3-3), as main resolved them. */
+  readonly citations?: MarkdownCitations
   readonly className?: string
+}
+
+/**
+ * Citations of a research answer (P3-3, D-148), as main resolved them. A marker becomes a
+ * citation only when every number in it is one main lists in `valid`; its number is all a
+ * click sends back. Any other marker stays the text the model wrote.
+ */
+export interface MarkdownCitations {
+  readonly valid: ReadonlySet<number>
+  /** Quotes main checked, by `quoteKey`: whether the source holds them. */
+  readonly quotes: ReadonlyMap<string, boolean>
+  /** The source's label for the citation's accessible name (its title and host). */
+  readonly label: (source: number) => string
+  readonly onOpen: (source: number) => void
 }
 
 const NO_PREVIEW = (): void => undefined
@@ -30,6 +47,7 @@ interface RenderContext {
   readonly onOpenLink: (href: string) => void
   readonly onCopy: (text: string) => Promise<boolean>
   readonly onLinkPreview: (href: string | null) => void
+  readonly citations?: MarkdownCitations
 }
 
 /**
@@ -45,11 +63,17 @@ export const Markdown = memo(function Markdown({
   onOpenLink,
   onCopy,
   onLinkPreview = NO_PREVIEW,
+  citations,
   className,
 }: MarkdownProps) {
   const rendered = useStreamingSource(source, streaming)
   const blocks = useMemo(() => parseMarkdown(rendered), [rendered])
-  const context: RenderContext = { onOpenLink, onCopy, onLinkPreview }
+  const context: RenderContext = {
+    onOpenLink,
+    onCopy,
+    onLinkPreview,
+    ...(citations !== undefined && { citations }),
+  }
   return (
     <div className={cx('flex min-w-0 flex-col gap-2.5 break-words', className)}>
       {renderBlocks(blocks, context)}
@@ -169,7 +193,93 @@ function renderBlock(block: MarkdownBlock, key: number, context: RenderContext):
 }
 
 function renderInlines(nodes: readonly MarkdownInline[], context: RenderContext): ReactNode[] {
+  // Markers are found the way main finds them (`citationMarkers`): same tree, same scan.
+  if (context.citations !== undefined) {
+    return renderCitedInlines(citationInlines(nodes), context, context.citations)
+  }
   return nodes.map((node, index) => renderInline(node, index, context))
+}
+
+function renderCitedInlines(
+  nodes: readonly CitedInline[],
+  context: RenderContext,
+  citations: MarkdownCitations,
+): ReactNode[] {
+  return nodes.map((node, index) => {
+    switch (node.type) {
+      case 'citation':
+        return <Citation key={index} marker={node} citations={citations} />
+      case 'emphasis':
+        return <em key={index}>{renderCitedInlines(node.children, context, citations)}</em>
+      case 'strong':
+        return (
+          <strong key={index} className="font-semibold text-text">
+            {renderCitedInlines(node.children, context, citations)}
+          </strong>
+        )
+      case 'strike':
+        return <s key={index}>{renderCitedInlines(node.children, context, citations)}</s>
+      default: {
+        // A link's label is not searched for markers: a citation is never inside a link.
+        const plain: RenderContext = {
+          onOpenLink: context.onOpenLink,
+          onCopy: context.onCopy,
+          onLinkPreview: context.onLinkPreview,
+        }
+        return renderInline(node, index, plain)
+      }
+    }
+  })
+}
+
+/**
+ * A marker of a research answer: each number main resolved is a button that opens that
+ * source; a marker with any other number stays the text the model wrote (D-148).
+ */
+function Citation({
+  marker,
+  citations,
+}: {
+  readonly marker: CitationMarker
+  readonly citations: MarkdownCitations
+}) {
+  if (!marker.numbers.every((number) => citations.valid.has(number))) {
+    return <span data-testid="chat-citation-invalid">{marker.raw}</span>
+  }
+  const found =
+    marker.quote === null ? undefined : citations.quotes.get(quoteKey(marker.numbers, marker.quote))
+  return (
+    <span className="whitespace-nowrap">
+      {marker.numbers.map((number, index) => (
+        <button
+          key={index}
+          type="button"
+          data-testid="chat-citation"
+          data-source={number}
+          aria-label={`Source ${String(number)}: ${citations.label(number)}`}
+          title={citations.label(number)}
+          className={cx(
+            'mx-px inline-flex h-4 min-w-4 -translate-y-px items-center justify-center rounded-sm px-1',
+            'align-middle text-[10px] font-semibold text-accent tabular-nums',
+            'bg-accent/10 outline-none hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-focus-ring',
+          )}
+          onClick={() => {
+            citations.onOpen(number)
+          }}
+        >
+          {number}
+        </button>
+      ))}
+      {found === false && (
+        <span
+          data-testid="chat-quote-not-found"
+          className="ml-1 text-[11px] font-medium whitespace-normal text-danger"
+        >
+          (quote not found in the source)
+        </span>
+      )}
+    </span>
+  )
 }
 
 function renderInline(node: MarkdownInline, key: number, context: RenderContext): ReactNode {

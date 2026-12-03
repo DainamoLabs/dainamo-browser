@@ -16,18 +16,19 @@ import {
   MAX_PAGE_TEXT_LENGTH,
   MAX_SELECTION_TEXT_LENGTH,
 } from '@shared/page-context'
+import { RESEARCH_LIMITS } from '@shared/research'
 import { TAB_LIST_LIMITS } from '@shared/tab-list'
 import { attachmentTitle } from '../page/page-text'
 import type { AiMessageRow } from '../../storage/ai-conversation-repository'
-import type { AttachmentRecord, MessageRecord } from './conversation-record'
+import type { AttachmentRecord, MessageRecord, ResearchRecord } from './conversation-record'
 
 /**
  * How a message is stored (P3-1, D-136): its own text in a column (searched), the rest as
  * versioned JSON validated with zod when read. Version 1 carries page and selection
- * attachments; version 2 (P3-2, D-144) adds tab lists and is what is written. Both are read;
- * later versions add kinds (P3-3's sources) and keep reading the earlier ones.
+ * attachments; version 2 (P3-2, D-144) adds tab lists; version 3 (P3-3, D-149) adds a research
+ * answer's sources and citations, and is what is written. All three are read.
  */
-export const MESSAGE_FORMAT_VERSION = 2
+export const MESSAGE_FORMAT_VERSION = 3
 
 /** Tabs a stored tab list may say it left out (more is a damaged row). */
 
@@ -91,6 +92,36 @@ const messageFields = {
     .nullable(),
 }
 
+const sourceNumber = z.number().int().min(1).max(RESEARCH_LIMITS.maxSources)
+
+/** A research answer's sources and citations (P3-3, version 3). */
+const researchSchema = z.strictObject({
+  sources: z
+    .array(
+      z.strictObject({
+        title: z.string().max(MAX_ATTACHMENT_TITLE_LENGTH),
+        url: z.string().max(MAX_ATTACHMENT_URL_LENGTH),
+        failed: z.boolean(),
+        cut: z.boolean(),
+      }),
+    )
+    .min(RESEARCH_LIMITS.minSources)
+    .max(RESEARCH_LIMITS.maxSources),
+  citations: z.array(sourceNumber).max(RESEARCH_LIMITS.maxSources),
+  invalid: z.number().int().min(0).max(RESEARCH_LIMITS.maxInvalid),
+  quotes: z
+    .array(
+      z.strictObject({
+        numbers: z.array(sourceNumber).min(1).max(RESEARCH_LIMITS.maxNumbersPerMarker),
+        text: z.string().max(RESEARCH_LIMITS.maxQuoteLength),
+        found: z.boolean(),
+      }),
+    )
+    .max(RESEARCH_LIMITS.maxQuotes),
+  requests: z.number().int().min(1).max(RESEARCH_LIMITS.maxRequests),
+  perPage: z.boolean(),
+})
+
 const messageDataSchema = z.discriminatedUnion('v', [
   z.strictObject({
     v: z.literal(1),
@@ -98,11 +129,78 @@ const messageDataSchema = z.discriminatedUnion('v', [
     attachments: z.array(v1AttachmentSchema).max(CONVERSATION_LIMITS.maxAttachmentsPerMessage),
   }),
   z.strictObject({
-    v: z.literal(MESSAGE_FORMAT_VERSION),
+    v: z.literal(2),
     ...messageFields,
     attachments: z.array(v2AttachmentSchema).max(CONVERSATION_LIMITS.maxAttachmentsPerMessage),
   }),
+  z.strictObject({
+    v: z.literal(MESSAGE_FORMAT_VERSION),
+    ...messageFields,
+    attachments: z.array(v2AttachmentSchema).max(CONVERSATION_LIMITS.maxAttachmentsPerMessage),
+    research: researchSchema.nullable(),
+  }),
 ])
+
+/** A stored research record read back: its titles cleaned again, its numbers in range. */
+/** An http(s) address that parses. */
+function isWebAddress(raw: string): boolean {
+  if (!/^https?:\/\//i.test(raw)) return false
+  try {
+    const { protocol } = new URL(raw)
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function decodeResearch(research: z.output<typeof researchSchema>): ResearchRecord | null {
+  const count = research.sources.length
+  const inRange = (number: number) => number <= count
+  if (!research.citations.every(inRange)) return null
+  if (!research.quotes.every((quote) => quote.numbers.every(inRange))) return null
+  // One request, or one per page and one to combine (D-146, D-147), as `perPage` says.
+  if (research.requests !== (research.perPage ? count + 1 : 1)) return null
+  // Sources are web pages (D-145): an address read back is http(s) or the row is refused.
+  if (!research.sources.every((source) => isWebAddress(source.url))) return null
+  return {
+    sources: research.sources.map((source) => ({
+      title: attachmentTitle(source.title, source.url),
+      url: source.url,
+      failed: source.failed,
+      cut: source.cut,
+    })),
+    citations: [...research.citations],
+    invalid: research.invalid,
+    quotes: research.quotes.map((quote) => ({
+      numbers: [...quote.numbers],
+      text: quote.text,
+      found: quote.found,
+    })),
+    requests: research.requests,
+    perPage: research.perPage,
+  }
+}
+
+/** A research record as stored. */
+function encodeResearch(research: ResearchRecord): z.input<typeof researchSchema> {
+  return {
+    sources: research.sources.map((source) => ({
+      title: source.title,
+      url: source.url,
+      failed: source.failed,
+      cut: source.cut,
+    })),
+    citations: [...research.citations],
+    invalid: research.invalid,
+    quotes: research.quotes.map((quote) => ({
+      numbers: [...quote.numbers],
+      text: quote.text,
+      found: quote.found,
+    })),
+    requests: research.requests,
+    perPage: research.perPage,
+  }
+}
 
 /** An attachment as stored (only the fields of its kind). */
 function encodeAttachment(attachment: AttachmentRecord): z.input<typeof v2AttachmentSchema> {
@@ -153,6 +251,7 @@ export function encodeMessage(message: MessageRecord): AiMessageRow {
     truncated: message.truncated,
     error: message.error,
     attachments: message.attachments.map(encodeAttachment),
+    research: message.research === null ? null : encodeResearch(message.research),
   }
   return {
     seq: message.id,
@@ -197,6 +296,10 @@ export function decodeMessage(
     return { problem: 'inconsistent' }
   }
   if (!user && data.attachments.length > 0) return { problem: 'inconsistent' }
+  const stored = data.v === MESSAGE_FORMAT_VERSION ? data.research : null
+  if (user && stored !== null) return { problem: 'inconsistent' }
+  const research = stored === null ? null : decodeResearch(stored)
+  if (stored !== null && research === null) return { problem: 'inconsistent' }
   const attachments: AttachmentRecord[] = data.attachments.map(decodeAttachment)
   const model =
     data.model === null
@@ -211,6 +314,7 @@ export function decodeMessage(
     role: row.role,
     model,
     attachments,
+    research,
     at: Number.isSafeInteger(row.createdAt) && row.createdAt >= 0 ? row.createdAt : 0,
   } as const
   if (data.status === 'streaming') {

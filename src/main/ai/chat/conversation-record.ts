@@ -36,6 +36,30 @@ export interface TabListRecord {
 /** Anything a message carries for the model to read (untrusted, framed when sent). */
 export type AttachmentRecord = PageRecord | TabListRecord
 
+/**
+ * A research answer's sources and citations as saved (P3-3, D-149): what the answer showed,
+ * without the tabs (a reopened answer's citations offer the addresses) and without the
+ * intermediate notes or the text that was checked.
+ */
+export interface ResearchRecord {
+  readonly sources: readonly {
+    readonly title: string
+    /** The address the user attached (without its fragment). */
+    readonly url: string
+    readonly failed: boolean
+    readonly cut: boolean
+  }[]
+  readonly citations: readonly number[]
+  readonly invalid: number
+  readonly quotes: readonly {
+    readonly numbers: readonly number[]
+    readonly text: string
+    readonly found: boolean
+  }[]
+  readonly requests: number
+  readonly perPage: boolean
+}
+
 export interface MessageRecord {
   /** The message's id in its conversation (its order). */
   readonly id: number
@@ -49,6 +73,8 @@ export interface MessageRecord {
   readonly error: { readonly code: ChatFailure; readonly detail: string } | null
   /** What the message carried: pages, a selection, a tab list (P2-3, P3-2). */
   readonly attachments: readonly AttachmentRecord[]
+  /** A research answer's sources and citations (P3-3); null otherwise (and for questions). */
+  readonly research: ResearchRecord | null
   /** When it was added (ms since epoch). */
   readonly at: number
 }

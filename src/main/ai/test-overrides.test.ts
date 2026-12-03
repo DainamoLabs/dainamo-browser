@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { testProviderEndpoints } from './test-overrides'
+import { testProviderEndpoints, testResearchBudget } from './test-overrides'
 
 describe('e2e provider endpoints (D-114)', () => {
   const env = (value: string) => ({ DAINAMO_E2E_AI_ENDPOINTS: value })
@@ -33,5 +33,19 @@ describe('e2e provider endpoints (D-114)', () => {
     '',
   ])('refuses %s (only cloud kinds, only 127.0.0.1)', (value) => {
     expect(testProviderEndpoints(env(value), false)).toBeUndefined()
+  })
+})
+
+describe('e2e research budget (P3-3)', () => {
+  const env = (value: string) => ({ DAINAMO_E2E_RESEARCH_BUDGET: value })
+
+  it('takes a bounded whole number in unpackaged builds only', () => {
+    expect(testResearchBudget(env('300'), false)).toBe(300)
+    expect(testResearchBudget(env('300'), true)).toBeUndefined()
+    expect(testResearchBudget({}, false)).toBeUndefined()
+  })
+
+  it.each(['99', '1000001', '-5', '3e2', '300 ', '0x100', ''])('refuses %s', (value) => {
+    expect(testResearchBudget(env(value), false)).toBeUndefined()
   })
 })

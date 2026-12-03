@@ -91,6 +91,9 @@ function fingerprint(message: MessageRecord): string {
     message.attachments.length,
     message.model?.providerId ?? null,
     message.model?.modelId ?? null,
+    // A research answer's citations are resolved when it ends (P3-3).
+    message.research?.citations.length ?? null,
+    message.research?.quotes.length ?? null,
   ])
 }
 

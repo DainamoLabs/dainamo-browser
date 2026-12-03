@@ -12,7 +12,8 @@ import {
   regenerateAnswer,
   setLinkPreview,
 } from '../../state/chat'
-import { charactersText, failureCopy, tabsText } from './chat-copy'
+import { charactersText, failureCopy, researchProgressText, tabsText } from './chat-copy'
+import { ResearchLabel, ResearchSources, useResearchCitations } from './ResearchSources'
 
 /**
  * One message. The user's text is shown as typed (plain text); an answer is model output,
@@ -27,6 +28,8 @@ export function ChatMessage({
   readonly isLast: boolean
   readonly canRegenerate: boolean
 }) {
+  // Hooks run before the role branch (the same on every render of this message).
+  const citations = useResearchCitations(message.id, message.research)
   if (message.role === 'user') {
     return (
       <div data-testid="chat-message" data-role="user" className="group flex flex-col items-end">
@@ -49,6 +52,8 @@ export function ChatMessage({
   }
 
   const streaming = message.status === 'streaming'
+  const { research } = message
+  const progress = streaming ? (research?.progress ?? null) : null
   return (
     <div
       data-testid="chat-message"
@@ -63,6 +68,16 @@ export function ChatMessage({
           {message.model.location === 'remote' ? ` · ${message.model.providerName}` : ''}
         </span>
       )}
+      {research !== null && <ResearchLabel research={research} />}
+      {progress !== null && (
+        <span
+          data-testid="chat-research-progress"
+          data-phase={progress.phase}
+          className="mb-1 text-[12px] text-text-muted"
+        >
+          {researchProgressText(progress)}
+        </span>
+      )}
       {message.text !== '' && (
         <Markdown
           source={message.text}
@@ -70,13 +85,17 @@ export function ChatMessage({
           onOpenLink={openChatLink}
           onCopy={copyChatText}
           onLinkPreview={setLinkPreview}
+          {...(citations !== undefined && { citations })}
           className="text-[13px] leading-relaxed text-text"
         />
       )}
-      {streaming && message.text === '' && (
+      {streaming && message.text === '' && progress === null && (
         <span data-testid="chat-thinking" className="text-[13px] text-text-subtle">
           Thinking…
         </span>
+      )}
+      {research !== null && (
+        <ResearchSources messageId={message.id} research={research} ended={!streaming} />
       )}
       {message.status === 'stopped' && (
         <span data-testid="chat-stopped" className="mt-1.5 text-[12px] text-text-subtle">

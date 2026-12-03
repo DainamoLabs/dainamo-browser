@@ -29,6 +29,7 @@ import { originOf } from '@shared/url-origin'
 import { createContentsRegistry } from './app/contents-registry'
 import type { ChatService } from './ai/chat/chat-service'
 import { setupChat } from './ai/chat/setup'
+import { testResearchBudget } from './ai/test-overrides'
 import { createPageConsentStore } from './ai/page/page-consent'
 import { setupTabOrganizer } from './ai/tab-organizer/setup'
 import { currentPageOf, nextLoadEnd, readableTab } from './ai/page/tab-page'
@@ -786,7 +787,12 @@ function start(): void {
       const chatLog = createLogger('chat')
       const fakeModels = testModelRegistry(process.env, app.isPackaged)
       // The packaged smoke test reads this line: a packaged app never uses the fake models.
-      chatLog.info('chat ready', { fakeModels: fakeModels !== undefined })
+      // Research's budget override (D-149): the packaged smoke test checks it is ignored.
+      const researchBudget = testResearchBudget(process.env, app.isPackaged)
+      chatLog.info('chat ready', {
+        fakeModels: fakeModels !== undefined,
+        researchBudget: researchBudget !== undefined,
+      })
       // A tab of window `uiId` by its webContents (only if that window owns it).
       const tabInWindow = (uiId: number, contentsId: number | undefined) => {
         if (contentsId === undefined) return undefined
@@ -888,6 +894,7 @@ function start(): void {
               if (key === 'ai.saveConversations') listener()
             }),
         },
+        ...(researchBudget !== undefined && { researchBudget }),
         log: chatLog,
       })
       chatHolder.service = chat.service

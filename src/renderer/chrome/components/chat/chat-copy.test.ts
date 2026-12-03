@@ -6,6 +6,8 @@ import {
   consentScope,
   earlierText,
   pageActionNotice,
+  researchPlanText,
+  researchProgressText,
   tabAttachNotice,
   tabsText,
   unsupportedPageNotice,
@@ -72,6 +74,43 @@ describe('tab context copy (P3-2)', () => {
     expect(tabAttachNotice({ tabId: 1, outcome: 'limit', reason: null })).toContain('8')
     expect(tabAttachNotice({ tabId: 1, outcome: 'unsupported', reason: 'internal' })).toContain(
       "Dainamo's own pages",
+    )
+  })
+})
+
+describe('research copy (P3-3)', () => {
+  const local = {
+    providerId: 'p',
+    modelId: 'm',
+    providerName: 'Desk',
+    modelName: 'Small',
+    location: 'local' as const,
+  }
+
+  it('says how many requests go, how, and to which model and where', () => {
+    const one = researchPlanText({ requests: 1, perPage: false, pages: 3 }, local)
+    expect(one).toContain('1 request with all 3 pages to Small')
+    const several = researchPlanText({ requests: 4, perPage: true, pages: 3 }, local)
+    expect(several).toContain('4 requests (one per page, then one to combine their notes)')
+    const remote = researchPlanText(
+      { requests: 4, perPage: true, pages: 3 },
+      { ...local, providerName: 'Cloud', location: 'remote' },
+    )
+    expect(remote).toContain('Cloud')
+  })
+
+  it('shows which page is read, then that the answer is written', () => {
+    expect(researchProgressText({ phase: 'reading', done: 0, failed: 0, total: 5 })).toBe(
+      'Reading page 1 of 5…',
+    )
+    expect(researchProgressText({ phase: 'reading', done: 1, failed: 1, total: 5 })).toBe(
+      'Reading page 3 of 5…',
+    )
+    expect(researchProgressText({ phase: 'reading', done: 5, failed: 0, total: 5 })).toBe(
+      'Reading page 5 of 5…',
+    )
+    expect(researchProgressText({ phase: 'answering', done: 4, failed: 1, total: 5 })).toBe(
+      'Writing the answer from 4 of 5 pages…',
     )
   })
 })

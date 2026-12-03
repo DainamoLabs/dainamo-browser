@@ -46,6 +46,24 @@ interface ChatStore {
   /** What the sidebar shows: the chat, or the list of saved chats (P3-1). */
   readonly view: 'chat' | 'history'
   readonly history: HistoryState
+  /**
+   * "Research" is on (P3-3): the next send researches the attached pages with citations.
+   * Main offers it only with two or more pages attached (`snapshot.research`).
+   */
+  readonly researchMode: boolean
+  /**
+   * A citation whose tab moved on from the page that was read (P3-3, D-148): the answer
+   * offers to open what the user attached in a new tab. Main's words, shown as text only.
+   */
+  readonly citationNotice: CitationNotice | null
+}
+
+/** A citation that could not switch to its tab: which answer and source, and what it was. */
+export interface CitationNotice {
+  readonly messageId: number
+  readonly source: number
+  readonly title: string
+  readonly host: string
 }
 
 /** The "Add tabs" picker (P3-2, D-140): this window's tabs as main listed them. */
@@ -96,6 +114,8 @@ export const useChat = create<ChatStore>(() => ({
   picker: null,
   view: 'chat',
   history: EMPTY_HISTORY,
+  researchMode: false,
+  citationNotice: null,
 }))
 
 /**
@@ -204,13 +224,19 @@ const conversationId = () => useChat.getState().snapshot?.conversationId
  * Sends a message, with the attachments shown in the composer (main sends them only if they
  * are all still attached and current); the outcome says why not if it was not sent.
  */
-export async function sendMessage(text: string): Promise<ChatSendOutcome | 'failed'> {
-  const snapshot = useChat.getState().snapshot
+export async function sendMessage(text: string): Promise<ChatSendOutcome | 'too-soon' | 'failed'> {
+  const { snapshot, researchMode } = useChat.getState()
   const id = snapshot?.conversationId
   if (id === undefined) return 'failed'
   try {
     const attached = snapshot?.attachments.map((attachment) => attachment.id) ?? []
-    const { outcome } = await bridge.chat.send(id, text, attached)
+    // Research (P3-3) only when main offers it for exactly these attachments.
+    const plan = snapshot?.research ?? null
+    const research = researchMode && plan !== null && !plan.blocked
+    const { outcome } = research
+      ? await bridge.chat.research(id, text, attached)
+      : await bridge.chat.send(id, text, attached)
+    if (outcome === 'sent') useChat.setState({ researchMode: false })
     // A confirmation holds the message back: the draft stays until it is sent.
     useChat.setState({ heldDraft: outcome === 'needs-confirmation' ? text : null })
     return outcome
@@ -375,6 +401,7 @@ export async function confirmSend(confirmationId: number, remember: boolean): Pr
     const { outcome } = await bridge.chat.confirmSend(id, confirmationId, remember)
     const { heldDraft, draft } = useChat.getState()
     if (outcome === 'sent' && heldDraft !== null && draft === heldDraft) setDraft('')
+    if (outcome === 'sent') useChat.setState({ researchMode: false })
     if (outcome !== 'needs-confirmation') useChat.setState({ heldDraft: null })
     setNotice(sendNotice(outcome))
   } catch (error) {
@@ -407,17 +434,72 @@ export function stopAnswer(): void {
 export function regenerateAnswer(): void {
   const id = conversationId()
   if (id === undefined) return
-  bridge.chat.regenerate(id).catch((error: unknown) => {
-    log('could not regenerate the answer', error)
+  bridge.chat
+    .regenerate(id)
+    .then(({ outcome }) => {
+      if (outcome === 'too-soon') setNotice(sendNotice('too-soon'))
+    })
+    .catch((error: unknown) => {
+      log('could not regenerate the answer', error)
+      void refresh()
+    })
+}
+
+/** Turns "Research" on or off for the next send (P3-3). */
+export function setResearchMode(on: boolean): void {
+  useChat.setState({ researchMode: on })
+}
+
+/**
+ * A citation or a source in an answer's list, clicked (P3-3, D-148): main switches to its tab
+ * if it still shows the page that was read; otherwise the answer offers to open what the user
+ * attached. Only the answer's id and the source's number are sent.
+ */
+export async function openCitation(messageId: number, source: number): Promise<void> {
+  const id = conversationId()
+  if (id === undefined) return
+  try {
+    const result = await bridge.chat.openCitation(id, messageId, source)
+    useChat.setState({
+      citationNotice:
+        result.outcome === 'switched'
+          ? null
+          : { messageId, source, title: result.title, host: result.host },
+    })
+  } catch (error) {
+    log('could not open a citation', error)
     void refresh()
-  })
+  }
+}
+
+/** "Open in a new tab" for a citation whose tab moved on: main opens the attached address. */
+export async function openCitationSource(messageId: number, source: number): Promise<void> {
+  const id = conversationId()
+  if (id === undefined) return
+  try {
+    const { outcome } = await bridge.chat.openSource(id, messageId, source)
+    if (outcome === 'opened') useChat.setState({ citationNotice: null })
+    else setNotice('Wait a moment before opening another source.')
+  } catch (error) {
+    log('could not open a source', error)
+  }
+}
+
+export function dismissCitationNotice(): void {
+  useChat.setState({ citationNotice: null })
 }
 
 export function newChat(): void {
   bridge.chat
     .newChat()
     .then((snapshot) => {
-      useChat.setState({ snapshot, view: 'chat', picker: null })
+      useChat.setState({
+        snapshot,
+        view: 'chat',
+        picker: null,
+        citationNotice: null,
+        researchMode: false,
+      })
       requestInputFocus()
     })
     .catch((error: unknown) => {
@@ -513,7 +595,13 @@ export async function openConversation(id: string): Promise<void> {
       })
       return
     }
-    useChat.setState({ snapshot, view: 'chat', notice: null })
+    useChat.setState({
+      snapshot,
+      view: 'chat',
+      notice: null,
+      citationNotice: null,
+      researchMode: false,
+    })
     requestInputFocus()
   } catch (error) {
     log('could not open a saved chat', error)

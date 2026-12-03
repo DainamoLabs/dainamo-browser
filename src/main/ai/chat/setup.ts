@@ -19,6 +19,10 @@ import { createConversationStore } from './conversation-store'
 export interface ChatWindowTabs {
   readonly isPrivate: boolean
   create(options: { readonly url: string; readonly active?: boolean }): number | null
+  /** Whether tab `id` is in this window. */
+  has(id: number): boolean
+  /** Makes tab `id` the window's active tab (a research citation, P3-3). */
+  activate(id: number): void
 }
 
 export interface ChatSetupDeps {
@@ -42,6 +46,11 @@ export interface ChatSetupDeps {
   readonly onModelPlacesChanged?: (listener: () => void) => () => void
   /** Saved conversations (P3-1, D-135 to D-139). */
   readonly conversations: ChatConversationDeps
+  /**
+   * Research's page text per request, replacing the budgets by location (P3-3): set only by
+   * the e2e override of unpackaged builds (D-149).
+   */
+  readonly researchBudget?: number
   readonly log: Logger
 }
 
@@ -145,6 +154,7 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
     },
     registry: deps.registry,
     listing: deps.listing,
+    ...(deps.researchBudget !== undefined && { researchBudget: deps.researchBudget }),
     isWindow: (uiId) => windows.has(uiId),
     isPrivate: (uiId) => windows.get(uiId)?.isPrivate === true,
     emitState: (uiId, snapshot) => {
@@ -191,6 +201,13 @@ export function setupChat(deps: ChatSetupDeps): ChatFeature {
       windows.get(uiId)?.create({ url: CHAT_SETTINGS_URL })
     },
     copyText: deps.writeClipboard,
+    // A citation switches to its source's tab: only one of the sender window's own (D-148).
+    switchTab: (uiId, tabId) => {
+      const tabs = windows.get(uiId)
+      if (tabs?.has(tabId) !== true) return false
+      tabs.activate(tabId)
+      return true
+    },
   })
   registerConversationHandlers(router, { service })
   const stopSaving = deps.conversations.onSavingChanged(() => {

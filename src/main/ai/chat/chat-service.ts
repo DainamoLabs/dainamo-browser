@@ -38,6 +38,8 @@ export interface ChatServiceDeps {
   readonly limits?: Partial<ChatLimits>
   readonly timeouts?: Partial<ChatTimeouts>
   readonly maxConcurrentStreams?: number
+  /** Research's page text per request (P3-3): the e2e override only (D-149). */
+  readonly researchBudget?: number
   readonly deltaIntervalMs?: number
   /**
    * Subscribes to a model's place changing (an LLM Hub config's host, D-130): sessions then
@@ -224,6 +226,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       }),
       ...(deps.limits !== undefined && { limits: deps.limits }),
       ...(deps.timeouts !== undefined && { timeouts: deps.timeouts }),
+      ...(deps.researchBudget !== undefined && { researchBudget: deps.researchBudget }),
     })
     // Created while saving is off: whatever it gains is not kept.
     if (history !== undefined && !history.saving()) {

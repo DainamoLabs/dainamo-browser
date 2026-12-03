@@ -18,6 +18,7 @@ const snapshot = (text: string): ChatSnapshot => ({
       truncated: false,
       error: null,
       attachments: [],
+      research: null,
     },
     {
       id: 2,
@@ -28,6 +29,7 @@ const snapshot = (text: string): ChatSnapshot => ({
       truncated: false,
       error: null,
       attachments: [],
+      research: null,
     },
   ],
   streaming: true,
@@ -37,6 +39,7 @@ const snapshot = (text: string): ChatSnapshot => ({
   full: false,
   attachments: [],
   confirmation: null,
+  research: null,
 })
 
 describe('applyDelta', () => {

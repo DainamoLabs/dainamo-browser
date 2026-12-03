@@ -458,11 +458,17 @@ failures.push(
 )
 
 // The chat (P2-2) talks to the models the user set up: the e2e tests' fake models (D-119)
-// are ignored by a packaged app.
+// and research budget (D-149) are ignored by a packaged app.
 failures.push(
   ...(await run('ignores the fake chat models of the e2e tests', executable, {
-    env: { DAINAMO_E2E_FAKE_MODELS: 'local' },
-    waitForLogs: [{ scope: 'chat', message: 'chat ready', context: { fakeModels: false } }],
+    env: { DAINAMO_E2E_FAKE_MODELS: 'local', DAINAMO_E2E_RESEARCH_BUDGET: '300' },
+    waitForLogs: [
+      {
+        scope: 'chat',
+        message: 'chat ready',
+        context: { fakeModels: false, researchBudget: false },
+      },
+    ],
   })),
 )
 

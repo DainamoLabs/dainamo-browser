@@ -120,18 +120,15 @@ test('a fresh profile shows the logo, the default shortcuts as letter tiles and 
     'Automate',
     'Memory',
   ])
-  // Ask AI works (P2-4); the later phases say so and are not interactive: nothing in them
-  // can take focus, and no WIP badge is left.
+  // Ask AI works (P2-4); Research says it works in the AI sidebar (P3-3); the later phases
+  // say so. Neither is interactive: nothing in them can take focus, and no WIP badge is left.
   await expect(page.getByTestId('feature-card-ask-ai')).toBeEnabled()
-  await expect(page.getByTestId('feature-card-later')).toHaveText([
-    'Coming later',
-    'Coming later',
-    'Coming later',
-  ])
+  await expect(page.getByTestId('feature-card-where')).toHaveText(['In the AI sidebar'])
+  await expect(page.getByTestId('feature-card-later')).toHaveText(['Coming later', 'Coming later'])
   await expect(page.getByTestId('feature-cards')).not.toContainText('WIP')
   expect(
     await page
-      .locator('[data-testid="feature-card"][data-available="false"]')
+      .locator('[data-testid="feature-card"]:not([data-available="true"])')
       .evaluateAll(
         (later) =>
           later.flatMap((card) => [

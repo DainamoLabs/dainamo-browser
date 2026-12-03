@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react'
 import {
   ArrowUp,
+  BookOpenCheck,
   Cloud,
   CopyPlus,
   FilePlus2,
@@ -21,11 +22,12 @@ import {
   sendMessage,
   setDraft,
   setNotice,
+  setResearchMode,
   stopAnswer,
   summarizePage,
   useChat,
 } from '../../state/chat'
-import { destinationOf, sendNotice } from './chat-copy'
+import { destinationOf, researchPlanText, sendNotice } from './chat-copy'
 import { HubModelStatus } from './HubControls'
 import { ModelPicker } from './ModelPicker'
 import { PageAttachmentChip } from './PageAttachmentChip'
@@ -50,8 +52,12 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
   const notice = useChat((state) => state.notice)
   const readingPage = useChat((state) => state.readingPage)
   const picker = useChat((state) => state.picker)
+  const researchMode = useChat((state) => state.researchMode)
   const input = useRef<HTMLTextAreaElement>(null)
   const { model, streaming, full, hasProviders, attachments, confirmation } = snapshot
+  // Research (P3-3): main offers it with two or more pages attached and nothing else.
+  const researchPlan = snapshot.research
+  const researching = researchMode && researchPlan !== null && !researchPlan.blocked
   const [first] = attachments
   const disabled = model === null || full
   const noModel = model === null
@@ -129,6 +135,47 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
             />
           )}
           <PageActions disabled={readingPage || full} pickerOpen={picker !== null} />
+          {researchPlan !== null && model !== null && (
+            <div className="mb-1.5 flex flex-col gap-1" data-testid="chat-research">
+              <button
+                type="button"
+                data-testid="chat-research-toggle"
+                aria-pressed={researching}
+                disabled={researchPlan.blocked || full || streaming}
+                title="Answer from the attached pages, citing each one by number"
+                className={cx(
+                  'inline-flex h-6 items-center gap-1 self-start rounded-md border px-1.5 text-[11px]',
+                  'transition-colors duration-100 disabled:pointer-events-none disabled:opacity-50',
+                  researching
+                    ? 'border-accent/50 bg-accent/10 text-accent'
+                    : 'border-border text-text-muted hover:bg-surface-3 hover:text-text',
+                )}
+                onClick={() => {
+                  setResearchMode(!researching)
+                }}
+              >
+                <BookOpenCheck size={12} strokeWidth={1.75} aria-hidden="true" />
+                Research with sources
+              </button>
+              {researchPlan.blocked ? (
+                <p className="text-[11px] text-text-subtle">
+                  Research uses attached pages only. Remove the selection or tab list to use it.
+                </p>
+              ) : (
+                researching && (
+                  <p
+                    data-testid="chat-research-plan"
+                    className={cx(
+                      'text-[11px]',
+                      model.location === 'remote' ? 'text-accent' : 'text-text-subtle',
+                    )}
+                  >
+                    {researchPlanText(researchPlan, model)}
+                  </p>
+                )
+              )}
+            </div>
+          )}
         </>
       )}
       {full && (
@@ -162,15 +209,17 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
           // the setup); only sending is off.
           readOnly={full}
           placeholder={
-            first !== undefined && model !== null && !full
-              ? attachments.length > 1
-                ? 'Ask about what is attached…'
-                : first.kind === 'page'
-                  ? 'Ask about this page…'
-                  : first.kind === 'selection'
-                    ? 'Ask about the selection…'
-                    : 'Ask about your open tabs…'
-              : placeholder
+            researching
+              ? 'Ask a question to research across these pages…'
+              : first !== undefined && model !== null && !full
+                ? attachments.length > 1
+                  ? 'Ask about what is attached…'
+                  : first.kind === 'page'
+                    ? 'Ask about this page…'
+                    : first.kind === 'selection'
+                      ? 'Ask about the selection…'
+                      : 'Ask about your open tabs…'
+                : placeholder
           }
           className="max-h-40 min-h-6 flex-1 resize-none bg-transparent py-0.5 text-[13px] leading-relaxed text-text outline-none placeholder:text-text-subtle"
           onChange={(event) => {
@@ -194,8 +243,8 @@ export function ChatComposer({ snapshot }: { readonly snapshot: ChatSnapshot }) 
           <button
             type="button"
             data-testid="chat-send"
-            aria-label="Send (Enter)"
-            title="Send (Enter)"
+            aria-label={researching ? 'Research (Enter)' : 'Send (Enter)'}
+            title={researching ? 'Research (Enter)' : 'Send (Enter)'}
             disabled={disabled || draft.trim() === ''}
             className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-accent text-accent-contrast transition-colors duration-100 hover:bg-accent-hover disabled:bg-surface-3 disabled:text-text-subtle"
             onClick={send}

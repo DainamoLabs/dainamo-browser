@@ -43,7 +43,12 @@ built around these principles:
 > (see the [Phase 3 plan](docs/phase-3-plan.md)): "Organize Tabs with AI…" in a tab's menu
 > asks your default model to group the window's ungrouped tabs, sending only their titles
 > and addresses without queries (a cloud provider only after you confirm), and shows the
-> groups for you to rename, trim and apply. Continuous integration builds and
+> groups for you to rename, trim and apply. With two or more pages attached, "Research with
+> sources" answers one question across them with numbered citations: a citation switches to
+> the tab it came from (or offers to reopen the page if the tab has moved on), unknown
+> numbers stay plain text, quotes that are not in the page are marked, and pages too long for
+> one request are read one by one, with the number of requests shown before it starts
+> (P3-3). Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned.
 

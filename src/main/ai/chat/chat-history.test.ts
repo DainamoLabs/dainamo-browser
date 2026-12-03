@@ -145,6 +145,7 @@ const QUESTION_STUB = {
   truncated: false,
   error: null,
   attachments: [],
+  research: null,
   at: 1,
 } as const
 
@@ -544,6 +545,7 @@ describe('saved conversations', () => {
         model: null,
         truncated: false,
         error: null,
+        research: null,
         attachments: [
           {
             kind: 'page',

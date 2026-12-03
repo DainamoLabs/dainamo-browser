@@ -1,4 +1,4 @@
-import type { ChatErrorCode, ModelProvider } from '@core/ai/types'
+import type { ChatErrorCode, ChatRequest, ModelProvider } from '@core/ai/types'
 import {
   CHAT_LIMITS,
   CHAT_TIMEOUTS,
@@ -19,6 +19,7 @@ import type {
   ChatDelta,
   ChatMessageAttachment,
   ChatModel,
+  ChatResearch,
   ChatSnapshot,
 } from '@shared/ipc/contract'
 import {
@@ -29,17 +30,29 @@ import {
   MAX_PAGES_PER_MESSAGE,
   shareBudget,
 } from '@shared/page-context'
+import { RESEARCH_LIMITS, RESEARCH_TIMEOUTS } from '@shared/research'
 import { TAB_LIST_SOURCE, tabListText, type TabListEntry } from '@shared/tab-list'
 import type { Logger } from '../../logging'
 import type { ModelRegistry, ModelSelection } from '../model-registry-types'
 import { needsPageConfirmation } from '../page/page-consent'
 import type { PageAttachmentInput, PageSource } from '../page/page-text'
+import { resolveCitations, type QuoteCheck } from '../research/citations'
+import { planResearch, type ResearchPlan } from '../research/research-plan'
+import {
+  buildFinalRequest,
+  buildResearchRequest,
+  buildStepRequest,
+  type ResearchNotes,
+} from '../research/research-request'
+import { runResearchSteps, type StepOutcome } from '../research/research-steps'
 import { buildChatRequest, type ChatTurn, type UntrustedTextPart } from './chat-request'
+import { failureOfThrown } from './chat-failures'
 import type {
   AttachmentRecord,
   ConversationRecord,
   MessageRecord,
   PageRecord,
+  ResearchRecord,
   RestoredConversation,
   TabListRecord,
 } from './conversation-record'
@@ -56,6 +69,11 @@ export interface ChatTimeouts {
   readonly idleMs: number
   readonly totalMs: number
 }
+
+export { failureOfThrown }
+
+/** How long research's requests may wait (P3-3, D-147). */
+export type ResearchTimeouts = { readonly [K in keyof typeof RESEARCH_TIMEOUTS]: number }
 
 /**
  * What the session needs to send page content (P2-3, D-121, D-122). Without it, nothing
@@ -132,6 +150,12 @@ export interface ChatSessionDeps {
    */
   readonly onReplace?: (previous: ConversationRecord) => void
   readonly now?: () => number
+  /**
+   * Research (P3-3): page text per request, replacing the budget of the model's location
+   * (`RESEARCH_BUDGETS`). Only the e2e override sets it (D-149).
+   */
+  readonly researchBudget?: number
+  readonly researchTimeouts?: Partial<ResearchTimeouts>
 }
 
 export interface SendOptions {
@@ -154,6 +178,26 @@ export interface ChatSession {
   /** Stops the streaming answer, keeping what arrived. */
   stop(): void
   regenerate(): ChatSendOutcome
+  /**
+   * Research (P3-3, D-145 to D-149): answers `text` over the attachments `attachmentIds`, which
+   * must be two or more pages and nothing else (throws a `RangeError` otherwise), each still
+   * attached and current (`page-changed` otherwise). One request, or one per page and one to
+   * combine; a remote model asks first, once for all of them.
+   */
+  research(text: string, attachmentIds: readonly number[]): ChatSendOutcome
+  /**
+   * Whether the last message is a research answer: `regenerate` would run research again,
+   * and after a send that went, the run it started is research.
+   */
+  lastIsResearch(): boolean
+  /**
+   * Where research answer `messageId`'s source `source` (1-based) is (D-148): its tab, if that
+   * tab still shows the page that was read, else what the user attached. Null if there is no
+   * such research answer or source.
+   */
+  citation(messageId: number, source: number): CitationTarget | null
+  /** The address the user attached for that source (never model output); null if none. */
+  sourceUrl(messageId: number, source: number): string | null
   /**
    * Attaches page text or a selection to the next message (P2-3; several pages, P3-2): a page
    * replaces the chip of the same tab, a selection replaces the selection. Any pending
@@ -201,6 +245,60 @@ export interface ChatSession {
   dispose(): void
 }
 
+/** Where a citation leads (D-148). */
+export interface CitationTarget {
+  /** `tab`: its tab still shows the page that was read; `moved-on`: it does not. */
+  readonly kind: 'tab' | 'moved-on'
+  readonly tabId: number | null
+  /** What the user attached, to say which page moved on. */
+  readonly title: string
+  readonly host: string
+}
+
+/** A research answer's source, as the session keeps it while the conversation is open. */
+interface ResearchSource {
+  /** 1-based, in the order attached. */
+  readonly number: number
+  readonly title: string
+  /** The address the user attached (without its fragment). */
+  readonly url: string
+  /** The tab and document it was read from; null once the conversation was saved and reopened. */
+  readonly binding: PageSource | null
+  /** The text that was sent for it (quote checks); null if it was not sent or not kept. */
+  sent: string | null
+  failed: boolean
+  cut: boolean
+}
+
+/** A research answer's state (P3-3). */
+interface ResearchState {
+  readonly sources: readonly ResearchSource[]
+  citations: readonly number[]
+  invalid: number
+  quotes: readonly QuoteCheck[]
+  readonly requests: number
+  readonly perPage: boolean
+  progress: {
+    readonly phase: 'reading' | 'answering'
+    done: number
+    failed: number
+    readonly total: number
+  } | null
+}
+
+/** What a research run is given: the question, its sources' text and bindings, the plan. */
+interface ResearchInput {
+  readonly question: string
+  readonly sources: readonly {
+    readonly number: number
+    readonly title: string
+    readonly url: string
+    readonly text: string
+    readonly binding: PageSource | null
+  }[]
+  readonly plan: ResearchPlan
+}
+
 interface Entry {
   readonly id: number
   readonly role: 'user' | 'assistant'
@@ -222,6 +320,8 @@ interface Entry {
    * or allowed without asking). Local sends are not recorded: they never vouch for a remote.
    */
   readonly sentTo: Set<string>
+  /** A research answer's sources and citations (P3-3); null otherwise. */
+  readonly research: ResearchState | null
 }
 
 interface PageAttachment extends PageAttachmentInput {
@@ -242,7 +342,11 @@ const isPage = (attachment: Attachment): attachment is PageAttachment =>
 
 /** What waits for the user's confirmation: a message, or answering the last one again. */
 type PendingAction =
-  | { readonly kind: 'send'; readonly text: string; readonly attachmentIds: readonly number[] }
+  | {
+      readonly kind: 'send' | 'research'
+      readonly text: string
+      readonly attachmentIds: readonly number[]
+    }
   | { readonly kind: 'regenerate' }
 
 interface Confirmation {
@@ -355,6 +459,67 @@ function confirmationContent(
   return only.kind
 }
 
+/** A saved research record as the session keeps it: no tabs, no checked text (D-149). */
+function researchStateOf(record: ResearchRecord): ResearchState {
+  return {
+    sources: record.sources.map((source, index) => ({
+      number: index + 1,
+      title: source.title,
+      url: source.url,
+      binding: null,
+      sent: null,
+      failed: source.failed,
+      cut: source.cut,
+    })),
+    citations: [...record.citations],
+    invalid: record.invalid,
+    quotes: record.quotes.map((quote) => ({ ...quote, numbers: [...quote.numbers] })),
+    requests: record.requests,
+    perPage: record.perPage,
+    progress: null,
+  }
+}
+
+/** A research answer as it is saved: what it showed, without tabs, checked text or notes. */
+function researchRecordOf(state: ResearchState): ResearchRecord {
+  return {
+    sources: state.sources.map((source) => ({
+      title: source.title,
+      url: source.url,
+      failed: source.failed,
+      cut: source.cut,
+    })),
+    citations: [...state.citations],
+    invalid: state.invalid,
+    quotes: state.quotes.map((quote) => ({ ...quote, numbers: [...quote.numbers] })),
+    requests: state.requests,
+    perPage: state.perPage,
+  }
+}
+
+/** A research answer as the sidebar shows it. */
+function researchView(state: ResearchState): ChatResearch {
+  return {
+    sources: state.sources.map((source) => ({
+      number: source.number,
+      title: source.title,
+      host: attachmentHost(source.url),
+      failed: source.failed,
+      cut: source.cut,
+    })),
+    citations: [...state.citations],
+    invalid: state.invalid,
+    quotes: state.quotes.map((quote) => ({
+      numbers: [...quote.numbers],
+      text: quote.text,
+      found: quote.found,
+    })),
+    requests: state.requests,
+    perPage: state.perPage,
+    progress: state.progress === null ? null : { ...state.progress },
+  }
+}
+
 /** A saved message as the session keeps it (`sentTo` empty: consents are not saved, D-138). */
 function entryOf(message: MessageRecord): Entry {
   return {
@@ -370,12 +535,16 @@ function entryOf(message: MessageRecord): Entry {
     attachments: message.attachments.map(attachmentInfo),
     at: message.at,
     sentTo: new Set(),
+    research: message.research === null ? null : researchStateOf(message.research),
   }
 }
 
 interface Run {
   readonly entry: Entry
   readonly providerId: string
+  /** The model it answers with, and where that went when it started (D-122). */
+  readonly selection: ModelSelection
+  readonly destinationKey: string
   readonly controller: AbortController
   readonly release: () => void
   ended: boolean
@@ -387,37 +556,6 @@ type Ending =
   | { readonly status: 'complete'; readonly truncated?: boolean }
   | { readonly status: 'stopped' }
   | { readonly status: 'error'; readonly code: ChatFailure; readonly detail?: string }
-
-/** Network failures of `fetch` and Node sockets: the provider could not be reached. */
-const NETWORK_ERROR_CODES = new Set([
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'ETIMEDOUT',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'UND_ERR_CONNECT_TIMEOUT',
-  'UND_ERR_SOCKET',
-])
-
-/** How `fetch` reports a request that never got a response ("fetch failed" in Node). */
-const FETCH_FAILURE = /fetch failed|failed to fetch|network ?error/i
-
-/**
- * What a provider's thrown error means for the user: unreachable (a network error, by its
- * code or `fetch`'s message), or unknown. Any other `TypeError` is a bug, not the network.
- */
-export function failureOfThrown(error: unknown): ChatFailure {
-  if (error instanceof TypeError && FETCH_FAILURE.test(error.message)) return 'unavailable'
-  if (typeof error === 'object' && error !== null) {
-    const code = (error as { code?: unknown }).code
-    const cause = (error as { cause?: { code?: unknown } }).cause?.code
-    if (typeof code === 'string' && NETWORK_ERROR_CODES.has(code)) return 'unavailable'
-    if (typeof cause === 'string' && NETWORK_ERROR_CODES.has(cause)) return 'unavailable'
-  }
-  return 'unknown'
-}
 
 function failureOfCode(code: Exclude<ChatErrorCode, 'cancelled'>): ChatFailure {
   return code
@@ -451,6 +589,7 @@ function cutText(text: string, max: number): string {
 export function createChatSession(deps: ChatSessionDeps): ChatSession {
   const limits: ChatLimits = { ...CHAT_LIMITS, ...deps.limits }
   const timeouts: ChatTimeouts = { ...CHAT_TIMEOUTS, ...deps.timeouts }
+  const researchTimeouts: ResearchTimeouts = { ...RESEARCH_TIMEOUTS, ...deps.researchTimeouts }
   const { log } = deps
   let conversationId = deps.newConversationId()
   let entries: Entry[] = []
@@ -513,6 +652,21 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     if (run === current) run = null
     const { entry } = current
     entry.status = ending.status
+    const { research } = entry
+    if (research !== null) {
+      // The answer's markers, checked against the sources that were sent (D-148): only
+      // numbers resolved here become citations.
+      const resolved = resolveCitations(
+        entry.text,
+        research.sources.map((source) => ({ number: source.number, text: source.sent })),
+      )
+      research.citations = resolved.citations
+      research.invalid = resolved.invalid
+      research.quotes = resolved.quotes
+      research.progress = null
+      // Checked: the sent text is not needed any more (D-149 stores the results only).
+      for (const source of research.sources) source.sent = null
+    }
     if (ending.status === 'complete') {
       entry.truncated = ending.truncated === true
     } else {
@@ -555,11 +709,16 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     }, timeouts.idleMs)
   }
 
-  const stream = async (current: Run, provider: ModelProvider, model: string) => {
+  /** The conversation as a request: every message before `answer` that did not fail. */
+  const conversationRequest = (answer: Entry, model: string): ChatRequest => {
     const turns: ChatTurn[] = entries
-      .filter((entry) => entry !== current.entry && entry.status !== 'error')
+      .filter((entry) => entry !== answer && entry.status !== 'error')
       .map((entry) => ({ role: entry.role, text: entry.text, context: entry.context }))
-    const request = buildChatRequest(model, turns)
+    return buildChatRequest(model, turns)
+  }
+
+  /** Streams `request`'s answer into the run's entry, within the chat's timeouts. */
+  const stream = async (current: Run, provider: ModelProvider, request: ChatRequest) => {
     current.timers.push(
       setTimeout(() => {
         finish(current, { status: 'error', code: 'timeout' })
@@ -607,9 +766,137 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     }
   }
 
+  /** Whether the run's model still goes where it went when the run started (D-122, D-148). */
+  const sameDestination = (current: Run): boolean => {
+    const provider = deps.registry.provider(current.providerId)
+    const model = provider === null ? null : deps.describe(current.selection)
+    if (provider === null || model === null) return false
+    const now = destinationOf({ provider, selection: current.selection, model })
+    return now.key === current.destinationKey
+  }
+
+  /**
+   * A research run (P3-3, D-146 to D-148): one request with every page, or one per page (at
+   * most `maxInFlight` at once, each with only its page) and a last one combining their notes.
+   * The last request streams into the answer like any other. Stop, a timeout or the
+   * destination changing ends the run through `finish`, which aborts every request in flight.
+   */
+  const runResearch = async (
+    current: Run,
+    provider: ModelProvider,
+    modelId: string,
+    input: ResearchInput,
+  ) => {
+    const research = current.entry.research
+    if (research === null) throw new Error('a research run without its state')
+    const { plan, question } = input
+    const sourceOf = (number: number) => research.sources[number - 1]
+    const total = input.sources.length
+    try {
+      if (!plan.perPage) {
+        for (const source of input.sources) {
+          const kept = sourceOf(source.number)
+          if (kept !== undefined) kept.sent = source.text
+        }
+        research.progress = { phase: 'answering', done: 0, failed: 0, total }
+        changed()
+        await stream(current, provider, buildResearchRequest(modelId, question, input.sources))
+        return
+      }
+      const progress = { phase: 'reading' as const, done: 0, failed: 0, total }
+      research.progress = progress
+      changed()
+      const sent = new Map<number, string>()
+      const steps = input.sources.map((source) => {
+        const cut = source.text.length > plan.stepTextCap
+        const text = cut ? cutAt(source.text, plan.stepTextCap).trimEnd() : source.text
+        sent.set(source.number, text)
+        const kept = sourceOf(source.number)
+        if (kept !== undefined) kept.cut = cut
+        return {
+          number: source.number,
+          request: buildStepRequest(modelId, question, { ...source, text }),
+        }
+      })
+      const outcomes = await runResearchSteps({
+        provider,
+        steps,
+        signal: current.controller.signal,
+        maxInFlight: RESEARCH_LIMITS.maxInFlight,
+        timeouts: {
+          firstEventMs: researchTimeouts.stepFirstEventMs,
+          idleMs: researchTimeouts.stepIdleMs,
+          totalMs: researchTimeouts.stepTotalMs,
+        },
+        maxChars: plan.noteCap,
+        // Each request goes only where the user confirmed (D-148).
+        mayStart: () => !hasEnded(current) && sameDestination(current),
+        onStart: (number) => {
+          const kept = sourceOf(number)
+          if (kept !== undefined) kept.sent = sent.get(number) ?? null
+        },
+        onSettled: (number, outcome) => {
+          if (hasEnded(current)) return
+          if (outcome.kind === 'failed') {
+            progress.failed += 1
+            const kept = sourceOf(number)
+            if (kept !== undefined) {
+              kept.failed = true
+              // Not part of the answer's request: no quote can come from it.
+              kept.sent = null
+            }
+          } else {
+            progress.done += 1
+          }
+          changed()
+        },
+        log,
+      })
+      if (hasEnded(current)) return
+      if (outcomes.size < steps.length || !sameDestination(current)) {
+        finish(current, { status: 'error', code: 'destination-changed' })
+        return
+      }
+      const notes: ResearchNotes[] = []
+      const failed: number[] = []
+      let firstFailure: Extract<StepOutcome, { kind: 'failed' }> | null = null
+      for (const source of input.sources) {
+        const outcome = outcomes.get(source.number)
+        if (outcome?.kind === 'ok') {
+          notes.push({
+            number: source.number,
+            title: source.title,
+            url: source.url,
+            notes: outcome.text,
+          })
+        } else {
+          failed.push(source.number)
+          if (outcome !== undefined) firstFailure ??= outcome
+        }
+      }
+      if (notes.length === 0) {
+        finish(current, {
+          status: 'error',
+          code: 'research-failed',
+          detail: firstFailure?.detail ?? '',
+        })
+        return
+      }
+      research.progress = { ...progress, phase: 'answering' }
+      changed()
+      await stream(current, provider, buildFinalRequest(modelId, question, notes, failed))
+    } catch (error) {
+      if (hasEnded(current)) return
+      log.warn('a research run failed', { provider: provider.id, error })
+      finish(current, { status: 'error', code: failureOfThrown(error) })
+    }
+  }
+
   const start = (
     chosen: { provider: ModelProvider; selection: ModelSelection; model: ChatModel },
+    destination: Destination,
     release: () => void,
+    research: ResearchInput | null,
   ) => {
     const entry: Entry = {
       id: nextId++,
@@ -624,11 +911,33 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       attachments: [],
       at: now(),
       sentTo: new Set(),
+      research:
+        research === null
+          ? null
+          : {
+              sources: research.sources.map((source) => ({
+                number: source.number,
+                title: source.title,
+                url: source.url,
+                binding: source.binding,
+                sent: null,
+                failed: false,
+                cut: false,
+              })),
+              citations: [],
+              invalid: 0,
+              quotes: [],
+              requests: research.plan.requests,
+              perPage: research.plan.perPage,
+              progress: null,
+            },
     }
     entries.push(entry)
     const current: Run = {
       entry,
       providerId: chosen.provider.id,
+      selection: chosen.selection,
+      destinationKey: destination.key,
       controller: new AbortController(),
       release,
       ended: false,
@@ -637,7 +946,17 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     }
     run = current
     changed()
-    void stream(current, chosen.provider, chosen.selection.modelId)
+    if (research === null) {
+      void stream(current, chosen.provider, conversationRequest(entry, chosen.selection.modelId))
+      return
+    }
+    // The whole run, every request together (each has its own timeouts too).
+    current.timers.push(
+      setTimeout(() => {
+        finish(current, { status: 'error', code: 'timeout' })
+      }, researchTimeouts.runMs),
+    )
+    void runResearch(current, chosen.provider, chosen.selection.modelId, research)
   }
 
   const destinationOf = (chosen: {
@@ -669,23 +988,72 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       .map((current) => String(current.id))
       .join(',')
 
+  /** The research plan for pages of these lengths sent to `location` (D-146). */
+  const researchPlan = (lengths: readonly number[], location: 'local' | 'remote') =>
+    deps.researchBudget === undefined
+      ? planResearch(lengths, location)
+      : planResearch(lengths, location, deps.researchBudget)
+
   /**
-   * Sends a message or answers the last one again (D-121, D-122; several attachments, P3-2).
-   * The attachments must be the ones the user saw and all still current. If the request
-   * would carry page content or a tab list to a remote provider that has not received it in
-   * this conversation, and the user has not chosen "Don't ask again" for that kind of content
-   * (or the window is private), it waits for a confirmation instead; `confirmedFor` is the
-   * destination (`Destination.key`) the user just confirmed.
+   * What answering the last question again would research (P3-3): its question and pages, with
+   * the tabs the previous answer's sources were bound to (none after a reopen). Null when the
+   * last answer is not a research answer.
+   */
+  const researchAgain = (): Omit<ResearchInput, 'plan'> | null => {
+    const answer = entries.at(-1)
+    const question = entries.at(-2)
+    if (answer === undefined || answer.research === null || question?.role !== 'user') {
+      return null
+    }
+    const pages = question.pages.flatMap((record) => (record.kind === 'page' ? [record] : []))
+    if (pages.length < RESEARCH_LIMITS.minSources || pages.length !== question.pages.length) {
+      return null
+    }
+    const previous = answer.research.sources
+    return {
+      question: question.text,
+      sources: pages.map((record, index) => ({
+        number: index + 1,
+        title: record.title,
+        url: record.url,
+        text: record.text,
+        binding: previous[index]?.binding ?? null,
+      })),
+    }
+  }
+
+  /**
+   * Sends a message, researches one (P3-3), or answers the last one again (D-121, D-122;
+   * several attachments, P3-2). The attachments must be the ones the user saw and all still
+   * current. If the request would carry page content or a tab list to a remote provider that
+   * has not received it in this conversation, and the user has not chosen "Don't ask again"
+   * for that kind of content (or the window is private), it waits for a confirmation instead;
+   * `confirmedFor` is the destination (`Destination.key`) the user just confirmed. A research
+   * run's one confirmation covers all of its requests (D-148).
    */
   const dispatch = (action: PendingAction, confirmedFor: string | null): ChatSendOutcome => {
     if (run !== null) return 'busy'
     let records: AttachmentRecord[] = []
     let sentIds: ReadonlySet<number> = new Set()
-    if (action.kind === 'send') {
+    let attachedPages: PageAttachment[] = []
+    if (action.kind === 'send' || action.kind === 'research') {
       const ids = new Set(action.attachmentIds)
       const attached = attachments.filter((current) => ids.has(current.id))
       // Every attachment the user saw must still be here, and every page still current.
       if (attached.length !== ids.size) return 'page-changed'
+      // Research (D-145): two or more pages and nothing else attached, not even a chip it
+      // leaves out (the composer offers it only then, and sends all of its chips).
+      if (
+        action.kind === 'research' &&
+        (attached.length < RESEARCH_LIMITS.minSources ||
+          attachments.some((current) => current.kind !== 'page'))
+      ) {
+        throw new RangeError('research takes two or more attached pages and nothing else')
+      }
+      // A page chip added since the browser UI sent this: what it saw is not what is here.
+      if (action.kind === 'research' && attached.length !== attachments.length) {
+        return 'page-changed'
+      }
       if (!attached.every(isCurrent)) {
         confirmation = null
         changed()
@@ -694,6 +1062,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       // Cut to each page's share of the budget over exactly what this send carries (D-141).
       const caps = capsOf(attached)
       records = attached.map((current) => recordOf(current, caps.get(current.id) ?? 0))
+      attachedPages = attached.filter(isPage)
       sentIds = ids
       const context = records.reduce(
         (size, record) => size + attachmentContext(record).text.length,
@@ -711,8 +1080,48 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     const chosen = target()
     if (chosen === null) return 'no-model'
     const destination = destinationOf(chosen)
+    // Research: the question and its pages, nothing else of the conversation (D-147).
+    const again = action.kind === 'regenerate' ? researchAgain() : null
+    const researchBase: Omit<ResearchInput, 'plan'> | null =
+      action.kind === 'research'
+        ? {
+            question: action.text,
+            sources: records.flatMap((record, index) => {
+              const attached = attachedPages[index]
+              if (record.kind !== 'page' || attached === undefined) return []
+              return [
+                {
+                  number: index + 1,
+                  title: record.title,
+                  url: record.url,
+                  text: record.text,
+                  binding: {
+                    tabId: attached.tabId,
+                    contentsId: attached.contentsId,
+                    document: attached.document,
+                    url: attached.url,
+                  },
+                },
+              ]
+            }),
+          }
+        : again
+    const research: ResearchInput | null =
+      researchBase === null
+        ? null
+        : {
+            ...researchBase,
+            plan: researchPlan(
+              researchBase.sources.map((source) => source.text.length),
+              chosen.model.location,
+            ),
+          }
+    // The messages whose content this request carries: research takes only its own question
+    // (a new one, or the one answered again); anything else takes the whole conversation.
+    const carried =
+      action.kind === 'research' ? [] : again !== null ? entries.slice(-2, -1) : entries
     // Content earlier messages carry that this destination has not received yet.
-    const unsent = entries
+    const unsent = carried
       .filter((entry) => entry.pages.length > 0 && !entry.sentTo.has(destination.key))
       .flatMap((entry) => entry.pages)
     // Page text and tab lists are separate stored choices (D-143): each kind going asks
@@ -740,6 +1149,10 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
           tabs: tabList === undefined ? null : tabList.tabs.length,
           earlier: kindsOf(unsent),
           asks,
+          research:
+            research === null
+              ? null
+              : { requests: research.plan.requests, perPage: research.plan.perPage },
         },
         action,
       }
@@ -749,7 +1162,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
     const release = deps.gate.acquire()
     if (release === null) return 'busy'
     confirmation = null
-    if (action.kind === 'send') {
+    if (action.kind === 'send' || action.kind === 'research') {
       entries.push({
         id: nextId++,
         role: 'user',
@@ -763,6 +1176,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
         attachments: records.map(attachmentInfo),
         at: now(),
         sentTo: new Set(),
+        research: null,
       })
       // The first question names the conversation (D-137); never a model call.
       title ??= conversationTitleFrom(action.text)
@@ -772,11 +1186,13 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       entries.pop()
     }
     if (destination.location === 'remote') {
-      for (const entry of entries) {
+      // Research sends only its own question's pages; other requests the whole conversation.
+      const went = research === null ? entries : entries.slice(-1)
+      for (const entry of went) {
         if (entry.context.length > 0) entry.sentTo.add(destination.key)
       }
     }
-    start(chosen, release)
+    start(chosen, destination, release, research)
     return 'sent'
   }
 
@@ -811,9 +1227,18 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       truncated: entry.truncated,
       error: entry.error,
       attachments: entry.pages,
+      research: entry.research === null ? null : researchRecordOf(entry.research),
       at: entry.at,
     })),
   })
+
+  /** Research answer `messageId`'s source `number`, or undefined. */
+  const researchSource = (messageId: number, number: number) => {
+    const entry = entries.find((candidate) => candidate.id === messageId)
+    if (entry?.role !== 'assistant' || entry.research === null) return undefined
+    if (!Number.isSafeInteger(number) || number < 1) return undefined
+    return entry.research.sources[number - 1]
+  }
 
   /** Ends the conversation: stops its answer and hands over its final state. */
   const leave = () => {
@@ -832,10 +1257,23 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       shownStale = staleKey()
       // What the composer sends: all of its chips. While a card waits, the send it holds.
       const pending =
-        confirmation?.action.kind === 'send' ? new Set(confirmation.action.attachmentIds) : null
+        confirmation !== null && confirmation.action.kind !== 'regenerate'
+          ? new Set(confirmation.action.attachmentIds)
+          : null
       const caps = capsOf(
         pending === null ? attachments : attachments.filter((current) => pending.has(current.id)),
       )
+      // Research over the chips (P3-3): offered with two or more pages; its requests (D-146).
+      // Over every chip, as the composer would send them, even while a card holds a send.
+      const pages = attachments.filter((current) => current.kind === 'page')
+      const composerCaps = pending === null ? caps : capsOf(attachments)
+      const plan =
+        chosen === null || pages.length < RESEARCH_LIMITS.minSources
+          ? null
+          : researchPlan(
+              pages.map((current) => composerCaps.get(current.id) ?? 0),
+              chosen.model.location,
+            )
       return {
         conversationId,
         isPrivate: deps.isPrivate,
@@ -850,6 +1288,7 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
           truncated: entry.truncated,
           error: entry.error,
           attachments: [...entry.attachments],
+          research: entry.research === null ? null : researchView(entry.research),
         })),
         streaming: run !== null,
         model: chosen?.model ?? null,
@@ -885,6 +1324,15 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
           confirmation === null
             ? null
             : { id: confirmation.id, ...confirmation.card, canRemember: !deps.isPrivate },
+        research:
+          plan === null
+            ? null
+            : {
+                pages: pages.length,
+                requests: plan.requests,
+                perPage: plan.perPage,
+                blocked: pages.length !== attachments.length,
+              },
       }
     },
 
@@ -906,6 +1354,37 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
 
     regenerate() {
       return dispatch({ kind: 'regenerate' }, null)
+    },
+
+    research(text, attachmentIds) {
+      const normalized = text.replace(/\r\n?/g, '\n')
+      if (normalized.trim() === '' || normalized.length > limits.maxInputLength) {
+        throw new RangeError('a chat message must be non-empty and within the input limit')
+      }
+      return dispatch(
+        { kind: 'research', text: normalized, attachmentIds: [...attachmentIds] },
+        null,
+      )
+    },
+
+    lastIsResearch() {
+      const last = entries.at(-1)
+      return last?.role === 'assistant' && last.research !== null
+    },
+
+    citation(messageId, number) {
+      const source = researchSource(messageId, number)
+      if (source === undefined) return null
+      const shown = { title: source.title, host: attachmentHost(source.url) }
+      // Its tab, only while it shows the very page that was read (D-121).
+      if (source.binding !== null && page.isCurrent(source.binding)) {
+        return { kind: 'tab', tabId: source.binding.tabId, ...shown }
+      }
+      return { kind: 'moved-on', tabId: null, ...shown }
+    },
+
+    sourceUrl(messageId, number) {
+      return researchSource(messageId, number)?.url ?? null
     },
 
     attach(input) {
@@ -1055,6 +1534,13 @@ export function createChatSession(deps: ChatSessionDeps): ChatSession {
       // have been deleted, or its endpoint changed).
       if (run !== null && deps.registry.provider(run.providerId) === null) {
         finish(run, { status: 'error', code: 'provider-removed' })
+        return
+      }
+      // A research run sends several requests: once its model goes elsewhere (another
+      // endpoint, off this device), it stops at once, in flight too (D-148).
+      const researching = run?.entry.research
+      if (run !== null && researching !== null && !sameDestination(run)) {
+        finish(run, { status: 'error', code: 'destination-changed' })
         return
       }
       changed()

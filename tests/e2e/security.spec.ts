@@ -75,7 +75,8 @@ test.describe('browser UI renderer', () => {
     // main checks again (http(s) only, D-117). P2-3: page actions carry no page content: main
     // reads the window's own active tab (D-120). P3-1: saved conversations by their ids
     // (regular windows only; main refuses a private one). P3-2: tabs by id, of the sender
-    // window only (main reads them itself); the tab list is built by main.
+    // window only (main reads them itself); the tab list is built by main. P3-3: research
+    // names attachments; a citation names an answer and a source number, never a URL.
     expect(globals.chatKeys).toEqual([
       'attachPage',
       'attachTabList',
@@ -94,12 +95,15 @@ test.describe('browser UI renderer', () => {
       'onFocusInput',
       'onNotice',
       'onStateChanged',
+      'openCitation',
       'openConversation',
       'openLink',
       'openSettings',
+      'openSource',
       'regenerate',
       'removeAttachment',
       'renameConversation',
+      'research',
       'selectModel',
       'send',
       'stop',

@@ -33,6 +33,7 @@ const QUESTION: MessageRecord = {
       truncated: true,
     },
   ],
+  research: null,
   at: 1000,
 }
 
@@ -45,6 +46,7 @@ const ANSWER: MessageRecord = {
   truncated: false,
   error: { code: 'rate-limited', detail: 'slow down' },
   attachments: [],
+  research: null,
   at: 2000,
 }
 
@@ -110,6 +112,8 @@ describe('stored message format', () => {
       [row(VALID, { text: 'x'.repeat(CHAT_LIMITS.maxAnswerLength + 1) }), 'text'],
       [row('x'.repeat(MAX_STORED_DATA_LENGTH + 1)), 'size'],
       [row('{not json'), 'json'],
+      [row({ ...VALID, v: 4 }), 'shape'],
+      // Version 3 has the research field (null or a record).
       [row({ ...VALID, v: 3 }), 'shape'],
       [row({ ...VALID, v: 0 }), 'shape'],
       [row({ ...VALID, extra: true }), 'shape'],
@@ -183,11 +187,16 @@ describe('stored message format, version 2 (P3-2)', () => {
   }
   const V2 = { ...VALID, v: 2 }
 
-  it('writes version 2 and round-trips several pages and a tab list', () => {
-    expect(MESSAGE_FORMAT_VERSION).toBe(2)
+  it('round-trips several pages and a tab list, and still reads version 2 rows', () => {
     const encoded = encodeMessage(TABS)
-    expect(JSON.parse(encoded.data)).toMatchObject({ v: 2 })
+    expect(JSON.parse(encoded.data)).toMatchObject({ v: MESSAGE_FORMAT_VERSION })
     expect(decodeMessage(encoded)).toEqual({ message: TABS })
+    // As P3-2 wrote it: no research field.
+    const { research: _none, ...v2 } = JSON.parse(encoded.data) as Record<string, unknown>
+    expect(_none).toBeNull()
+    expect(decodeMessage({ ...encoded, data: JSON.stringify({ ...v2, v: 2 }) })).toEqual({
+      message: TABS,
+    })
   })
 
   it('still reads version 1 rows (P3-1) as they were written', () => {
@@ -249,5 +258,70 @@ describe('stored message format, version 2 (P3-2)', () => {
       ],
     ]
     for (const [input, problem] of cases) expect(decodeMessage(input)).toEqual({ problem })
+  })
+})
+
+describe('stored message format, version 3 (P3-3)', () => {
+  const RESEARCH = {
+    sources: [
+      { title: 'One', url: 'https://one.example/a', failed: false, cut: false },
+      { title: 'Two', url: 'http://two.example/', failed: true, cut: false },
+      { title: 'Three', url: 'https://three.example/', failed: false, cut: true },
+    ],
+    citations: [1, 3],
+    invalid: 2,
+    quotes: [{ numbers: [1, 3], text: 'exact words', found: false }],
+    requests: 4,
+    perPage: true,
+  }
+  const CITED: MessageRecord = {
+    ...ANSWER,
+    text: 'It says "exact words" [1, 3].',
+    status: 'complete',
+    error: null,
+    research: RESEARCH,
+  }
+
+  it('writes version 3 and round-trips a research answer', () => {
+    expect(MESSAGE_FORMAT_VERSION).toBe(3)
+    const encoded = encodeMessage(CITED)
+    expect(JSON.parse(encoded.data)).toMatchObject({ v: 3, research: { requests: 4 } })
+    expect(decodeMessage(encoded)).toEqual({ message: CITED })
+  })
+
+  it('refuses research records that do not hold together', () => {
+    const stored = (research: unknown) => {
+      const encoded = encodeMessage(CITED)
+      const data = JSON.parse(encoded.data) as Record<string, unknown>
+      return decodeMessage({ ...encoded, data: JSON.stringify({ ...data, research }) })
+    }
+    const first = { title: 'One', url: 'https://one.example/a', failed: false, cut: false }
+    const two = (url: string) => ({
+      ...RESEARCH,
+      sources: [first, { ...first, url }],
+      citations: [1],
+      quotes: [],
+      requests: 3,
+    })
+    for (const research of [
+      { ...RESEARCH, citations: [4] },
+      { ...RESEARCH, quotes: [{ numbers: [4], text: 'x', found: true }] },
+      { ...RESEARCH, requests: 1 },
+      { ...RESEARCH, perPage: false },
+      { ...RESEARCH, requests: 3 },
+      two('javascript:alert(1)'),
+      two('file:///etc/passwd'),
+      two('dainamo://settings/'),
+    ]) {
+      expect(stored(research), JSON.stringify(research)).toEqual({ problem: 'inconsistent' })
+    }
+    expect(stored(two('https://two.example/'))).toMatchObject({ message: { id: CITED.id } })
+    expect(stored({ ...RESEARCH, extra: 1 })).toEqual({ problem: 'shape' })
+    // A question never carries a research record.
+    const question = encodeMessage(QUESTION)
+    const data = JSON.parse(question.data) as Record<string, unknown>
+    expect(
+      decodeMessage({ ...question, data: JSON.stringify({ ...data, research: RESEARCH }) }),
+    ).toEqual({ problem: 'inconsistent' })
   })
 })

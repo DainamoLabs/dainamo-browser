@@ -3,7 +3,13 @@ import { Cloud } from 'lucide-react'
 import type { ChatConfirmation } from '@shared/ipc/contract'
 import { Button } from '../../../ui/components/Button'
 import { cancelSend, confirmSend } from '../../state/chat'
-import { confirmationQuestion, consentScope, earlierText, tabsText } from './chat-copy'
+import {
+  confirmationQuestion,
+  consentScope,
+  earlierText,
+  requestsText,
+  tabsText,
+} from './chat-copy'
 
 /**
  * "Send this page's text to <provider>?" (P2-3, D-122): shown before page text first goes to
@@ -82,6 +88,15 @@ export function PageConfirmation({ confirmation }: { readonly confirmation: Chat
             <li data-testid="chat-confirmation-earlier">{earlierText(confirmation.earlier)}</li>
           )}
         </ul>
+      )}
+      {confirmation.research !== null && (
+        <p data-testid="chat-confirmation-research" className="text-[12px] text-text">
+          Research sends {requestsText(confirmation.research.requests)} to {providerName}
+          {confirmation.research.perPage
+            ? ' (one per page with only that page’s text, then one with the notes)'
+            : ''}
+          . This one confirmation covers all of them.
+        </p>
       )}
       <p className="text-[12px] leading-relaxed text-text-muted">
         {confirmation.content === 'tab-list'

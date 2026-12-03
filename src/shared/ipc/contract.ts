@@ -52,6 +52,7 @@ import {
   PAGE_UNSUPPORTED_REASONS,
 } from '../page-context'
 import { TAB_LIST_LIMITS } from '../tab-list'
+import { RESEARCH_LIMITS } from '../research'
 import {
   MAX_AUTH_PASSWORD_LENGTH,
   MAX_AUTH_REALM_LENGTH,
@@ -945,6 +946,81 @@ export const chatConfirmationSchema = z.object({
   /** What earlier messages carry that this destination has not received (D-143). */
   earlier: z.array(z.enum(CONSENT_KINDS)).max(CONSENT_KINDS.length),
   asks: z.array(z.enum(CONSENT_KINDS)).min(1).max(CONSENT_KINDS.length),
+  /**
+   * Research (P3-3, D-148): the run's requests, all to this provider, which this one
+   * confirmation covers; null for an ordinary message.
+   */
+  research: z
+    .object({
+      requests: z.number().int().min(1).max(RESEARCH_LIMITS.maxRequests),
+      perPage: z.boolean(),
+    })
+    .nullable(),
+})
+
+const sourceNumberSchema = z.number().int().min(1).max(RESEARCH_LIMITS.maxSources)
+
+/**
+ * What clicking a citation did (P3-3, D-148): switched to its tab, or the tab moved on from
+ * the page that was read (with what the user attached, to offer opening it).
+ */
+export const citationOpenResultSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('switched') }),
+  z.object({
+    outcome: z.literal('moved-on'),
+    title: z.string().max(MAX_ATTACHMENT_TITLE_LENGTH),
+    host: z.string().max(MAX_ATTACHMENT_URL_LENGTH),
+  }),
+])
+
+/**
+ * A research answer's sources and citations (P3-3, D-145 to D-148), as main resolved them.
+ * The browser UI renders a marker as a citation only for a number in `citations`, and sends
+ * that number back to open it; it never decides what a citation points to.
+ */
+export const chatResearchSchema = z.object({
+  /** The pages, numbered from 1 in the order they were attached. Shown as text only. */
+  sources: z
+    .array(
+      z.object({
+        number: sourceNumberSchema,
+        /** Untrusted (the page's title), cleaned in main. */
+        title: z.string().max(MAX_ATTACHMENT_TITLE_LENGTH),
+        host: z.string().max(MAX_ATTACHMENT_URL_LENGTH),
+        /** It could not be read, so it was not sent. */
+        failed: z.boolean(),
+        /** Its text was cut to fit the model's request. */
+        cut: z.boolean(),
+      }),
+    )
+    .min(RESEARCH_LIMITS.minSources)
+    .max(RESEARCH_LIMITS.maxSources),
+  /** Source numbers the answer cites that were sent (once it ended). */
+  citations: z.array(sourceNumberSchema).max(RESEARCH_LIMITS.maxSources),
+  /** Markers with a number that is not a sent source: shown as plain text. */
+  invalid: z.number().int().min(0).max(RESEARCH_LIMITS.maxInvalid),
+  /** Quotes the answer puts before a citation, and whether the source holds them. */
+  quotes: z
+    .array(
+      z.object({
+        numbers: z.array(sourceNumberSchema).min(1).max(RESEARCH_LIMITS.maxNumbersPerMarker),
+        /** Model output; shown as text only. */
+        text: z.string().max(RESEARCH_LIMITS.maxQuoteLength),
+        found: z.boolean(),
+      }),
+    )
+    .max(RESEARCH_LIMITS.maxQuotes),
+  requests: z.number().int().min(1).max(RESEARCH_LIMITS.maxRequests),
+  perPage: z.boolean(),
+  /** While it runs: reading the pages (per-page steps), or writing the answer. */
+  progress: z
+    .object({
+      phase: z.enum(['reading', 'answering']),
+      done: z.number().int().min(0).max(RESEARCH_LIMITS.maxSources),
+      failed: z.number().int().min(0).max(RESEARCH_LIMITS.maxSources),
+      total: z.number().int().min(0).max(RESEARCH_LIMITS.maxSources),
+    })
+    .nullable(),
 })
 
 /** One message of the window's conversation. Its text is untrusted (model output). */
@@ -968,6 +1044,8 @@ export const chatMessageSchema = z.object({
       detail: z.string().max(MAX_ERROR_DETAIL_LENGTH),
     })
     .nullable(),
+  /** A research answer's sources and citations (P3-3); null for an ordinary answer. */
+  research: chatResearchSchema.nullable(),
 })
 
 /**
@@ -1005,6 +1083,20 @@ export const chatSnapshotSchema = z.object({
   attachments: z.array(chatAttachmentSchema).max(MAX_COMPOSER_ATTACHMENTS),
   /** A send waiting for the user to confirm page text going to a remote provider. */
   confirmation: chatConfirmationSchema.nullable(),
+  /**
+   * Research over the attached pages (P3-3, D-145): offered when two or more pages are
+   * attached; how many requests it would make to the model (`perPage`: one per page, then one
+   * to combine). `blocked`: a selection or a tab list is attached too, which research does not
+   * take. Null when fewer than two pages are attached or no model is set up.
+   */
+  research: z
+    .object({
+      pages: z.number().int().min(RESEARCH_LIMITS.minSources).max(RESEARCH_LIMITS.maxSources),
+      requests: z.number().int().min(1).max(RESEARCH_LIMITS.maxRequests),
+      perPage: z.boolean(),
+      blocked: z.boolean(),
+    })
+    .nullable(),
 })
 
 /**
@@ -1057,6 +1149,8 @@ export const chatModelListingSchema = z.object({
 })
 
 const chatSendResponse = z.object({ outcome: z.enum(CHAT_SEND_OUTCOMES) })
+/** Research, or answering one again: also `too-soon` (once a second per window, D-145). */
+const chatResearchResponse = z.object({ outcome: z.enum([...CHAT_SEND_OUTCOMES, 'too-soon']) })
 
 /** The model Ask AI on the new-tab page would use (D-126). */
 const newTabAiStatusSchema = z.object({
@@ -1849,6 +1943,53 @@ export const invokeContract = {
     response: z.object({ outcome: z.enum(['attached', 'empty']) }),
     access: { chrome: true },
   },
+  /**
+   * Research (P3-3, D-145 to D-149): answers `text` over the attached pages (two or more, and
+   * nothing else), with numbered citations, in one request or one per page and one to combine.
+   * Like `chat:send`, every attachment must still be attached and current. At most one start
+   * per window per second (`too-soon`).
+   */
+  'chat:research': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      text: z.string().min(1).max(CHAT_LIMITS.maxInputLength),
+      attachmentIds: z
+        .array(attachmentIdSchema)
+        .min(RESEARCH_LIMITS.minSources)
+        .max(RESEARCH_LIMITS.maxSources),
+    }),
+    response: chatResearchResponse,
+    access: { chrome: true },
+  },
+  /**
+   * A citation (or a source in the list) clicked (P3-3, D-148): names the answer and the source
+   * number only, never a URL. Main switches to the source's tab if it still shows the page that
+   * was read (D-121); otherwise it says the tab moved on (`moved-on`, with what the user
+   * attached, to offer opening it).
+   */
+  'chat:open-citation': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      messageId: chatMessageIdSchema,
+      source: sourceNumberSchema,
+    }),
+    response: citationOpenResultSchema,
+    access: { chrome: true },
+  },
+  /**
+   * "Open in a new tab" after a citation's tab moved on (P3-3, D-148): opens the address the
+   * user attached for that source (main's record, never model output or a renderer's URL) in a
+   * new foreground tab. At most one per window per second (`too-soon`).
+   */
+  'chat:open-source': {
+    request: z.strictObject({
+      conversationId: chatConversationIdSchema,
+      messageId: chatMessageIdSchema,
+      source: sourceNumberSchema,
+    }),
+    response: z.object({ outcome: z.enum(['opened', 'too-soon']) }),
+    access: { chrome: true },
+  },
   /** Removes the attachment (the chip's ×). */
   'chat:remove-attachment': {
     request: z.strictObject({
@@ -1894,7 +2035,7 @@ export const invokeContract = {
   /** Answers the last question again (replacing the last answer). */
   'chat:regenerate': {
     request: conversationRequest,
-    response: chatSendResponse,
+    response: chatResearchResponse,
     access: { chrome: true },
   },
   /** A new, empty conversation for the window (stopping any answer). */
@@ -2975,6 +3116,8 @@ export type ChatModelListing = z.output<typeof chatModelListingSchema>
 export type ChatAttachment = z.output<typeof chatAttachmentSchema>
 export type ChatMessageAttachment = z.output<typeof chatMessageAttachmentSchema>
 export type ChatConfirmation = z.output<typeof chatConfirmationSchema>
+export type ChatResearch = z.output<typeof chatResearchSchema>
+export type CitationOpenResult = z.output<typeof citationOpenResultSchema>
 export type ChatTabChoice = z.output<typeof chatTabChoiceSchema>
 export type TabAttachResult = z.output<typeof tabAttachResultSchema>
 export type ConversationSummary = z.output<typeof conversationSummarySchema>

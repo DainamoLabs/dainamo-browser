@@ -1174,6 +1174,44 @@ The same rules, applied per tab, plus (D-140 to D-144):
   and store neither. The tab-list choice is P3-4's (`ai_tab_list_consents`, D-152), shared
   with tab organization and revocable in Settings → AI.
 
+### Research across pages (P3-3)
+
+Research reuses P3-2's pages and consent, and adds several requests per run, citations and
+quote checks (D-145 to D-149):
+
+- **What is sent.** Only pages already attached (2 to 8, open tabs read by main; nothing is
+  fetched or opened), cut as the chips show, and the question. A research request carries no
+  earlier turns. Each page is an `untrusted-text` part whose `Source: [n] <address>` line is
+  main's; instructions are fixed system text.
+- **Several requests.** When the pages do not fit the budget (24,000 characters local,
+  100,000 remote), each page goes alone in its own request (never with another page's text),
+  then one request combines the notes. Notes are model output from untrusted pages: they are
+  framed as untrusted data, labelled as possibly wrong, and never put in a system message.
+  At most 9 requests, 2 in flight, per-step and per-run timeouts, one stream-gate slot; Stop
+  aborts every request in flight. The plan (how many requests, to which model) is shown
+  before anything goes.
+- **To whom.** For a remote model, one confirmation card names the provider and the number
+  of requests and covers the whole run; private windows always ask and store nothing. If the
+  destination changes mid-run (another endpoint, or off the device), the run stops.
+- **IPC.** `chat:research` (conversation id, question, 2–8 attachment ids),
+  `chat:open-citation` and `chat:open-source` (conversation id, message id, source number
+  1–8) are browser-UI only, strict and bounded; another window's conversation is refused.
+  A window starts at most one research run a second (research, a confirmed research card, or
+  regenerating a research answer; only runs that start count) and opens at most one source a
+  second. A research send must list every attached chip, all of them pages. A
+  page cannot start research: only the browser UI can call these channels.
+- **Citations never carry a URL.** Markers are resolved in main against the sources that
+  were sent; unknown numbers stay plain text and never become links. A click names a source
+  number; main switches only to the tab in the sender window that still shows the document
+  that was read, else says the tab moved on. "Open in new tab" opens the address main stored
+  for that source, re-checked as an http(s) link. Model output never navigates by itself.
+- **Quote checks** run in main, bounded: 50 quotes of at most 500 characters, at most
+  5,000,000 characters of normalized source text scanned per answer, and no source whose
+  NFKC form grew past twice its length; quotes past the bounds are left unmarked. They only
+  ever mark a quote as not found; they never change the answer.
+- **Stored** (format v3, no migration): the sources' titles and addresses as attached,
+  citation numbers, quote results and request counts; notes and checked text are not stored.
+
 ### Saved conversations (P3-1)
 
 Regular windows' chats are kept in the profile database (D-135 to D-139):

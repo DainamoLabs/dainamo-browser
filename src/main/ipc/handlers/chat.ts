@@ -12,6 +12,9 @@ export interface ChatHandlerDeps {
   /** Opens Settings → AI from the window. */
   readonly openSettings: (uiId: number) => void
   readonly copyText: (text: string) => Promise<void> | void
+  /** Makes tab `tabId` of the window the active one (a citation, P3-3); false if it is gone. */
+  readonly switchTab: (uiId: number, tabId: number) => boolean
+  readonly now?: () => number
   /** Page awareness (P2-3): reads the sender window's active tab on these intents only. */
   readonly pageActions: Pick<
     PageActions,
@@ -25,8 +28,32 @@ export interface ChatHandlerDeps {
  * conversation id that is not that window's current one (another window's, or one a new chat
  * replaced) is refused.
  */
+/** Least time between two research starts, or two source openings, of one window (P3-3). */
+export const CHAT_RESEARCH_INTERVAL_MS = 1000
+
 export function registerChatHandlers(router: IpcRouter, deps: ChatHandlerDeps): void {
   const { service } = deps
+  const now = deps.now ?? Date.now
+  /**
+   * When each window last started a research run, and last opened a source (pruned as they
+   * expire). Only a run that started, or a tab that opened, counts.
+   */
+  const last = new Map<string, number>()
+  type Limited = 'research' | 'open-source'
+  const keyOf = (uiId: number, intent: Limited) => `${String(uiId)}:${intent}`
+  const tooSoon = (uiId: number, intent: Limited): boolean => {
+    const at = now()
+    for (const [id, time] of last) if (at - time >= CHAT_RESEARCH_INTERVAL_MS) last.delete(id)
+    return last.has(keyOf(uiId, intent))
+  }
+  const happened = (uiId: number, intent: Limited) => {
+    last.set(keyOf(uiId, intent), now())
+  }
+  /** A send, research or regenerate outcome; a research run that started counts (D-145). */
+  const counted = <T extends string>(uiId: number, session: ChatSession, outcome: T): T => {
+    if (outcome === 'sent' && session.lastIsResearch()) happened(uiId, 'research')
+    return outcome
+  }
   const sessionOf = (senderId: number): ChatSession => {
     const session = service.session(senderId)
     if (session === undefined) throw new IpcRejection('forbidden', 'not a browser window')
@@ -49,6 +76,45 @@ export function registerChatHandlers(router: IpcRouter, deps: ChatHandlerDeps): 
         attachmentIds === undefined ? {} : { attachmentIds },
       ),
     }
+  })
+  // Research (P3-3, D-145 to D-149): the attachments must be two or more pages and nothing
+  // else; a remote model asks first, once for all of the run's requests.
+  router.handle('chat:research', ({ conversationId, text, attachmentIds }, { senderId }) => {
+    if (text.trim() === '') throw new IpcRejection('invalid-request', 'the message is empty')
+    const session = owned(senderId, conversationId)
+    if (tooSoon(senderId, 'research')) return { outcome: 'too-soon' as const }
+    try {
+      return { outcome: counted(senderId, session, session.research(text, attachmentIds)) }
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw new IpcRejection('invalid-request', 'research takes two or more attached pages')
+      }
+      throw error
+    }
+  })
+  // A citation names the answer and the source number only (D-148): main finds the tab, and
+  // switches to it only while it shows the page that was read.
+  router.handle('chat:open-citation', ({ conversationId, messageId, source }, { senderId }) => {
+    const target = owned(senderId, conversationId).citation(messageId, source)
+    if (target === null) throw new IpcRejection('invalid-request', 'no such citation')
+    if (target.tabId !== null && deps.switchTab(senderId, target.tabId)) {
+      return { outcome: 'switched' as const }
+    }
+    return { outcome: 'moved-on' as const, title: target.title, host: target.host }
+  })
+  // "Open in a new tab": the address the user attached for the source, from main's record.
+  router.handle('chat:open-source', ({ conversationId, messageId, source }, { senderId }) => {
+    const url = owned(senderId, conversationId).sourceUrl(messageId, source)
+    const href = url === null ? null : safeChatLinkUrl(url)
+    if (href === null || !isOpenableUrl(href)) {
+      throw new IpcRejection('invalid-request', 'no such source')
+    }
+    if (tooSoon(senderId, 'open-source')) return { outcome: 'too-soon' as const }
+    if (!deps.openLink(senderId, href)) {
+      throw new IpcRejection('forbidden', 'not a browser window')
+    }
+    happened(senderId, 'open-source')
+    return { outcome: 'opened' as const }
   })
   // Several tabs (P3-2, D-140): the sender window's own tabs only; main reads each page
   // itself, and a tab id of another window is never found.
@@ -79,9 +145,10 @@ export function registerChatHandlers(router: IpcRouter, deps: ChatHandlerDeps): 
   })
   router.handle(
     'chat:confirm-send',
-    ({ conversationId, confirmationId, remember }, { senderId }) => ({
-      outcome: owned(senderId, conversationId).confirm(confirmationId, remember),
-    }),
+    ({ conversationId, confirmationId, remember }, { senderId }) => {
+      const session = owned(senderId, conversationId)
+      return { outcome: counted(senderId, session, session.confirm(confirmationId, remember)) }
+    },
   )
   router.handle('chat:cancel-send', ({ conversationId, confirmationId }, { senderId }) => {
     owned(senderId, conversationId).cancelConfirmation(confirmationId)
@@ -89,9 +156,14 @@ export function registerChatHandlers(router: IpcRouter, deps: ChatHandlerDeps): 
   router.handle('chat:stop', ({ conversationId }, { senderId }) => {
     owned(senderId, conversationId).stop()
   })
-  router.handle('chat:regenerate', ({ conversationId }, { senderId }) => ({
-    outcome: owned(senderId, conversationId).regenerate(),
-  }))
+  // Regenerating a research answer runs research again: the same once-a-second limit.
+  router.handle('chat:regenerate', ({ conversationId }, { senderId }) => {
+    const session = owned(senderId, conversationId)
+    if (session.lastIsResearch() && tooSoon(senderId, 'research')) {
+      return { outcome: 'too-soon' as const }
+    }
+    return { outcome: counted(senderId, session, session.regenerate()) }
+  })
   router.handle('chat:new', (_request, { senderId }) => {
     const session = sessionOf(senderId)
     session.reset()

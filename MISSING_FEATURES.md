@@ -229,8 +229,15 @@ or smaller.
   - **Tab context (P3-2, D-140 to D-144)**: "Add tabs" offers only the sidebar's own
     window's tabs (not other regular windows'), at most 8 pages per message sharing 100,000
     characters evenly (no relevance-based cutting); the tab list has at most 100 tabs and
-    lists no tab groups. Messages are stored as format version 2, which an older Dainamo
-    skips and deletes (D-144).
+    lists no tab groups. Messages were stored as format version 2 (D-144), now 3 (D-149).
+  - **Research across pages (P3-3, D-145 to D-149)**: open pages only (2 to 8, attached
+    first); nothing is searched or fetched (Phase 4). The local budget is a fixed 24,000
+    characters, not the model's real context; the per-page path's notes are only as good as
+    the model. Citations and quote checks are by number and exact (normalized) text: a
+    paraphrase is not checked, and a correct number on a wrong claim is not caught. After a
+    relaunch a citation can only reopen the page's address (the tabs it read are not
+    remembered). Research answers are stored as format version 3, which an older Dainamo
+    skips and deletes.
   - **Page reading**: top frame only; no PDFs, frames or canvas text; simple heuristics (no
     Readability-style scoring); same-colour and some other visually hidden text is still
     read (D-120). A long page can exceed a small local model's context.

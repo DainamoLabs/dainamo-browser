@@ -221,6 +221,12 @@ const bridge: ChromeBridge = Object.freeze({
           ? { conversationId, text }
           : { conversationId, text, attachmentIds: [...attachmentIds] },
       ),
+    research: (conversationId: string, text: string, attachmentIds: readonly number[]) =>
+      invoke('chat:research', { conversationId, text, attachmentIds: [...attachmentIds] }),
+    openCitation: (conversationId: string, messageId: number, source: number) =>
+      invoke('chat:open-citation', { conversationId, messageId, source }),
+    openSource: (conversationId: string, messageId: number, source: number) =>
+      invoke('chat:open-source', { conversationId, messageId, source }),
     attachPage: (conversationId: string) => invoke('chat:attach-page', { conversationId }),
     listTabs: (conversationId: string) => invoke('chat:list-tabs', { conversationId }),
     attachTabs: (conversationId: string, tabIds: readonly number[], load: boolean) =>

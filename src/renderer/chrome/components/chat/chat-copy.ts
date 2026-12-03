@@ -1,8 +1,9 @@
-import type {
-  ChatFailure,
-  ChatSendOutcome,
-  ConsentKind,
-  PageConfirmationContent,
+import {
+  destinationOf,
+  type ChatFailure,
+  type ChatSendOutcome,
+  type ConsentKind,
+  type PageConfirmationContent,
 } from '@shared/chat'
 import type { ChatModel, PageActionResult, TabAttachResult } from '@shared/ipc/contract'
 import { MAX_PAGES_PER_MESSAGE, type PageUnsupportedReason } from '@shared/page-context'
@@ -75,6 +76,18 @@ export function failureCopy(code: ChatFailure, model: ChatModel | null): Failure
         hint: 'Dainamo closed while it was being written. Try again.',
         settings: false,
       }
+    case 'destination-changed':
+      return {
+        title: `${provider} now sends requests somewhere else, so research stopped.`,
+        hint: 'Nothing more was sent. Ask again to confirm where it goes.',
+        settings: false,
+      }
+    case 'research-failed':
+      return {
+        title: 'None of the pages could be read by the model.',
+        hint: 'Try again, or choose another model.',
+        settings: false,
+      }
     case 'unknown':
       return {
         title: 'Something went wrong while getting the answer.',
@@ -85,8 +98,10 @@ export function failureCopy(code: ChatFailure, model: ChatModel | null): Failure
 }
 
 /** Why a message was not sent, for the composer; null when it was. */
-export function sendNotice(outcome: ChatSendOutcome | 'failed'): string | null {
+export function sendNotice(outcome: ChatSendOutcome | 'too-soon' | 'failed'): string | null {
   switch (outcome) {
+    case 'too-soon':
+      return 'Wait a moment before starting research again.'
     case 'sent':
       return null
     case 'busy':
@@ -107,7 +122,7 @@ export function sendNotice(outcome: ChatSendOutcome | 'failed'): string | null {
 }
 
 // Where messages go (D-118); the new-tab page's Ask AI shows the same words (D-126).
-export { destinationOf } from '@shared/chat'
+export { destinationOf }
 
 /** Why a page could not be attached (P2-3, D-121). */
 export function unsupportedPageNotice(reason: PageUnsupportedReason | null): string {
@@ -204,4 +219,38 @@ export function tabAttachNotice(result: TabAttachResult): string | null {
 /** A character count as the chip shows it. */
 export function charactersText(chars: number): string {
   return `${chars.toLocaleString('en-US')} character${chars === 1 ? '' : 's'}`
+}
+
+/** "1 request", "5 requests". */
+export function requestsText(count: number): string {
+  return `${count.toLocaleString('en-US')} request${count === 1 ? '' : 's'}`
+}
+
+/**
+ * What research would send before it starts (P3-3, D-146): how many requests, how they are
+ * split, and to which model and where (the destination words of D-118).
+ */
+export function researchPlanText(
+  plan: { readonly requests: number; readonly perPage: boolean; readonly pages: number },
+  model: ChatModel,
+): string {
+  const how = plan.perPage
+    ? ' (one per page, then one to combine their notes)'
+    : ` with all ${String(plan.pages)} pages`
+  return `Research: ${requestsText(plan.requests)}${how} to ${model.modelName} · ${destinationOf(model)}`
+}
+
+/** Research's progress line (P3-3): which page it reads, or that it writes the answer. */
+export function researchProgressText(progress: {
+  readonly phase: 'reading' | 'answering'
+  readonly done: number
+  readonly failed: number
+  readonly total: number
+}): string {
+  if (progress.phase === 'answering') {
+    const read = progress.total - progress.failed
+    return `Writing the answer from ${String(read)} of ${String(progress.total)} pages…`
+  }
+  const current = Math.min(progress.done + progress.failed + 1, progress.total)
+  return `Reading page ${String(current)} of ${String(progress.total)}…`
 }

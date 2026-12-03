@@ -28,3 +28,25 @@ export function testProviderEndpoints(
   }
   return endpoints.size > 0 ? endpoints : undefined
 }
+
+/** Smallest and largest research budget the override accepts. */
+const TEST_RESEARCH_BUDGET = { min: 100, max: 1_000_000 } as const
+
+/**
+ * e2e only: `DAINAMO_E2E_RESEARCH_BUDGET=<characters>` replaces research's page text budget
+ * per request (P3-3, D-149), so a test can force the per-page path with small fixture pages.
+ * Only in unpackaged builds, like the other `DAINAMO_E2E_*` overrides; a value that is not a
+ * whole number in range is ignored.
+ */
+export function testResearchBudget(
+  env: Readonly<Record<string, string | undefined>>,
+  isPackaged: boolean,
+): number | undefined {
+  if (isPackaged) return undefined
+  const value = env.DAINAMO_E2E_RESEARCH_BUDGET
+  if (value === undefined || !/^\d{1,7}$/.test(value)) return undefined
+  const budget = Number(value)
+  return budget >= TEST_RESEARCH_BUDGET.min && budget <= TEST_RESEARCH_BUDGET.max
+    ? budget
+    : undefined
+}

@@ -1,7 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { Markdown } from './Markdown'
+import { Markdown, type MarkdownCitations } from './Markdown'
+import { quoteKey } from '@shared/research'
 
 const render = (source: string) =>
   renderToStaticMarkup(
@@ -90,5 +91,50 @@ describe('Markdown rendering of model output', () => {
     expect(html.match(/role="link"/g)).toHaveLength(1)
     expect(html).not.toContain('javascript:')
     expect(html).toContain('bad')
+  })
+})
+
+describe('Markdown rendering of a research answer (P3-3)', () => {
+  const citations: MarkdownCitations = {
+    valid: new Set([1, 2]),
+    quotes: new Map([
+      [quoteKey([1], 'real words'), true],
+      [quoteKey([2], 'made up'), false],
+    ]),
+    label: (source) => `Source title ${String(source)}`,
+    onOpen: () => undefined,
+  }
+  const cited = (source: string) =>
+    renderToStaticMarkup(
+      createElement(Markdown, {
+        source,
+        onOpenLink: () => undefined,
+        onCopy: () => Promise.resolve(true),
+        citations,
+      }),
+    )
+  const count = (html: string, needle: string) => html.split(needle).length - 1
+
+  it('makes only resolved numbers buttons; any other marker stays text', () => {
+    const html = cited('A [1]. B [1, 2]. C [3]. D [2, 7]. E `[1]` F [1](https://x.example/)')
+    expect(count(html, 'data-testid="chat-citation"')).toBe(3)
+    expect(count(html, 'data-testid="chat-citation-invalid"')).toBe(2)
+    expect(html).toContain('>[3]</span>')
+    expect(html).toContain('>[2, 7]</span>')
+    expect(html).toContain('aria-label="Source 1: Source title 1"')
+    // In code it is code, and a link label is never a citation.
+    expect(html).toContain('<code')
+    expect(tags(html).has('a')).toBe(false)
+  })
+
+  it('marks a quote main did not find in its source', () => {
+    const html = cited('"real words" [1] and "made up" [2] and "unchecked" [1]')
+    expect(count(html, 'data-testid="chat-quote-not-found"')).toBe(1)
+    expect(html).toContain('not found in the source')
+  })
+
+  it('finds citations inside emphasis, lists and tables', () => {
+    const html = cited('*see [1]*\n\n- item [2]\n\n| a |\n|---|\n| [1] |')
+    expect(count(html, 'data-testid="chat-citation"')).toBe(3)
   })
 })

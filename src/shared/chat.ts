@@ -76,6 +76,13 @@ export const CHAT_FAILURES = [
    * (a crash): only a marker was saved, not its text (P3-1, D-136).
    */
   'not-finished',
+  /**
+   * Research (P3-3, D-148): where the run's requests go changed while it ran (another
+   * endpoint, or the provider moved off this device), so it stopped sending.
+   */
+  'destination-changed',
+  /** Research: no page could be read, so there was nothing to answer from. */
+  'research-failed',
   'unknown',
 ] as const
 export type ChatFailure = (typeof CHAT_FAILURES)[number]

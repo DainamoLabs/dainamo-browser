@@ -18,6 +18,7 @@ import type {
   ChatModelListing,
   ChatSnapshot,
   ChatTabChoice,
+  CitationOpenResult,
   ConversationCursor,
   ConversationList,
   ConversationOpenOutcome,
@@ -279,6 +280,30 @@ export interface ChromeBridge {
       text: string,
       attachmentIds?: readonly number[],
     ): Promise<{ outcome: ChatSendOutcome }>
+    /**
+     * Research (P3-3): answers `text` over the attached pages `attachmentIds` (two or more
+     * pages, nothing else) with numbered citations.
+     */
+    research(
+      conversationId: string,
+      text: string,
+      attachmentIds: readonly number[],
+    ): Promise<{ outcome: ChatSendOutcome | 'too-soon' }>
+    /**
+     * A citation or source clicked (P3-3): main switches to its tab if it still shows the page,
+     * otherwise says the tab moved on. Names the answer and the source number only.
+     */
+    openCitation(
+      conversationId: string,
+      messageId: number,
+      source: number,
+    ): Promise<CitationOpenResult>
+    /** Opens the address the user attached for that source in a new tab (main's record). */
+    openSource(
+      conversationId: string,
+      messageId: number,
+      source: number,
+    ): Promise<{ outcome: 'opened' | 'too-soon' }>
     /** "Ask about this page": main reads the window's active tab and attaches it (P2-3). */
     attachPage(conversationId: string): Promise<PageActionResult>
     /** The tab picker's list: this window's tabs (P3-2). Reads no page. */
@@ -305,7 +330,8 @@ export interface ChromeBridge {
     ): Promise<{ outcome: ChatSendOutcome }>
     cancelSend(conversationId: string, confirmationId: number): Promise<void>
     stop(conversationId: string): Promise<void>
-    regenerate(conversationId: string): Promise<{ outcome: ChatSendOutcome }>
+    /** `too-soon`: the answer is a research one, and research started under a second ago. */
+    regenerate(conversationId: string): Promise<{ outcome: ChatSendOutcome | 'too-soon' }>
     newChat(): Promise<ChatSnapshot>
     listModels(): Promise<ChatModelListing>
     selectModel(conversationId: string, providerId: string, modelId: string): Promise<ChatSnapshot>

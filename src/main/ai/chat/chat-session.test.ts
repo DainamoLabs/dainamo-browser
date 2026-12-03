@@ -331,6 +331,7 @@ describe('chat session: page attachments (P2-3)', () => {
       tabs: null,
       earlier: [],
       asks: ['page-text'],
+      research: null,
       canRemember: true,
     })
     expect(session.snapshot().messages).toEqual([])
@@ -977,6 +978,7 @@ describe('saved conversations in the session (P3-1)', () => {
           truncated: false,
           error: null,
           attachments: [PAGE_RECORD],
+          research: null,
           at: 1,
         },
         {
@@ -994,6 +996,7 @@ describe('saved conversations in the session (P3-1)', () => {
           truncated: false,
           error: null,
           attachments: [],
+          research: null,
           at: 2,
         },
       ],

@@ -12,8 +12,8 @@ const cards = [...html.matchAll(/<li\b[^>]*>[\s\S]*?<\/li>/g)].map((match) => ma
 const INTERACTIVE = /<(button|a|input|select|textarea)\b|\btabindex=|\brole="(button|link)"/
 
 describe('the new-tab feature cards', () => {
-  it('shows Ask AI first, then the later phases', () => {
-    expect(cards).toHaveLength(1 + LATER_FEATURES.length)
+  it('shows Ask AI first, Research, then the later phases', () => {
+    expect(cards).toHaveLength(2 + LATER_FEATURES.length)
     // Every card's title is an h3 (Ask AI's holds its button).
     const titles = cards.map((card) =>
       /<h3 data-testid="feature-card-title"[^>]*>([\s\S]*?)<\/h3>/
@@ -31,8 +31,18 @@ describe('the new-tab feature cards', () => {
     expect(askAi).not.toContain('WIP')
   })
 
+  it('says where Research works (the AI sidebar), as plain text, nothing clickable', () => {
+    const research = cards[1] ?? ''
+    expect(research).toContain('data-available="sidebar"')
+    expect(research).toContain('>In the AI sidebar<')
+    expect(research).toContain('open tabs')
+    expect(research).not.toContain('Coming later')
+    expect(research).not.toMatch(INTERACTIVE)
+    expect(research).not.toMatch(/cursor-pointer|hover:/)
+  })
+
   it('shows later phases as plain text marked "Coming later", nothing clickable', () => {
-    for (const card of cards.slice(1)) {
+    for (const card of cards.slice(2)) {
       expect(card).toContain('data-available="false"')
       expect(card).toContain('>Coming later<')
       expect(card).not.toMatch(INTERACTIVE)
