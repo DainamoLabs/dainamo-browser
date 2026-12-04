@@ -8,7 +8,7 @@ milestone's status line, record "done" only for work that is implemented and tes
 
 | Package                         | Version    | Notes                                                               |
 | ------------------------------- | ---------- | ------------------------------------------------------------------- |
-| electron                        | 45.5.x     | Chromium 156, Node 24.22                                            |
+| electron                        | 45.6.x     | Chromium 156, Node 24.23                                            |
 | electron-vite                   | 6.x        |                                                                     |
 | vite                            | 8.x        |                                                                     |
 | react / react-dom               | 19.x       |                                                                     |

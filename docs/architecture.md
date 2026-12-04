@@ -1270,7 +1270,7 @@ message } }`, with codes `forbidden`, `invalid-request` and `internal`. Handler
 - **Engine:** Node's built-in `node:sqlite` (`DatabaseSync`), from the Node version that
   ships with Electron. No native addon has to be rebuilt for each platform. Verified on
   Electron 45.5 (Node 24.22.3, SQLite 3.54.1), including loading `sqlite-vec` v0.1.9 and
-  running a KNN query.
+  running a KNN query; Electron 45.6.1 ships Node 24.23.0 with the same SQLite 3.54.1.
 - **Profile directory (`<userData>`):** Electron's default for the product name
   (`~/Library/Application Support/Dainamo Browser` on macOS) in packaged builds;
   unpackaged runs use `Dainamo Browser Dev` next to it (D-034,

@@ -1,0 +1,17 @@
+# Dependabot opens a pull request when Electron publishes a new release, so Chromium
+# security fixes reach Dainamo quickly (MISSING_FEATURES.md, "Blockers for professional
+# use"). Only Electron is watched: other dependencies are updated deliberately, with a
+# stated reason (AGENTS.md). Major versions get a pull request too, as a reminder: each
+# needs its own migration and checks before it is merged, and Electron supports only its
+# latest three majors.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: daily
+    allow:
+      - dependency-name: electron
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: deps
