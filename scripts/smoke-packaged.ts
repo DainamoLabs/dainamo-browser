@@ -472,6 +472,17 @@ failures.push(
   })),
 )
 
+// Screen sharing (D18) offers the real screens and windows: the e2e tests' fake sources
+// (D-159) are ignored by a packaged app.
+failures.push(
+  ...(await run('ignores the fake screen sources of the e2e tests', executable, {
+    env: { DAINAMO_E2E_SCREEN_SOURCES: 'fake' },
+    waitForLogs: [
+      { scope: 'screen-share', message: 'screen sharing ready', context: { testSources: false } },
+    ],
+  })),
+)
+
 // The import sandbox (D-071, D-087) is a hidden renderer running a separate bundle main
 // serves from the archive: it must load from the packaged app, parse a bookmark file and an
 // SQLite database with a write-ahead log, and answer main; and from inside it, fetch, XHR,

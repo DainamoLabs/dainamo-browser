@@ -4787,3 +4787,208 @@ http(s) is refused as inconsistent. No migration. Private windows store nothing 
 **Why:** a quote check catches the most misleading kind of fabricated citation without a
 second model call, and normalization avoids false alarms from typography. Storing the
 results rather than the text keeps rows small and the check reproducible as shown.
+
+### D-155 — Screen sharing: Dainamo's own picker on every platform (2026-12-03)
+
+**Decision:** `getDisplayMedia()` is answered by a picker in the browser UI on macOS,
+Windows and Linux. The display-media handler is installed with `useSystemPicker: false`.
+The macOS 15+ system picker (`useSystemPicker: true`) is not used. Probed on Electron
+45.5.0: when it is on, Electron shows the system picker without calling Dainamo's handler,
+so main cannot check the origin, the user gesture, the window or the frame, and cannot keep
+private windows out of the list. The picker lists screens and windows from
+`desktopCapturer.getSources` plus the tabs main may offer (D-157). Audio: only a shared
+tab's own audio, and only when the page asked for audio and the user leaves "Share tab
+audio" ticked. No system audio: `audio: 'loopback'` exists on Windows only and would send
+every app's sound. Linux Wayland was not tried: Electron lists through the
+xdg-desktop-portal (PipeWire) there, which shows the portal's own dialog when listing, and
+Dainamo's picker then offers what the portal returned. Site permission settings do not list
+screen sharing, because nothing about it is stored.
+
+**Why:** the checks that make a request safe to show (D-156) only work when main sees the
+request. One picker on every platform gives one tested flow and one place to name the
+origin.
+
+### D-156 — Who may ask to share, and the two-phase check (2026-12-03)
+
+**Decision:** Electron sends a `display-capture` permission request, and only a grant runs
+the display-media handler. The request routes to screen sharing; it never reaches the
+permission prompt or stored decisions. The picker is shown only when all of these hold:
+
+- The caller is a tab's webContents.
+- Its top-level page is a secure web origin (https, or http on loopback). Internal pages,
+  `file:` and plain http are refused.
+- The request comes from the top frame or a same-origin frame: both the frame's URL and
+  its origin (Electron's `securityOrigin`) must be the top-level origin. Cross-origin
+  iframes are refused even with `allow="display-capture"`. So is a sandboxed frame at a
+  same-origin URL: its origin is opaque. Chromium in Electron 45 already refuses such a
+  frame itself (`SecurityError`, e2e-checked), so this check is a second line. A request
+  without an origin is refused.
+- The tab is shown in its window, with no "Leave site?" dialog open.
+- That window is focused.
+- No other picker is open in that window.
+- The page did not cancel in the last 3 s.
+- The page holds transient user activation, read in isolated world 1118 within 1 s.
+
+Refusals answer `false` (`NotAllowedError`). When the user shares, main arms that one request
+and grants it. The display-media handler then checks:
+
+- The frame's webContents is the armed one.
+- The frame's URL, its origin (`frame.origin`, `"null"` when sandboxed) and the request's
+  `securityOrigin` all match the origin the picker named.
+- Video was requested.
+- Electron reports a user gesture.
+
+Otherwise it answers nothing (`AbortError`). The permission check handler keeps answering
+`false` for `display-capture`.
+
+**Legacy requests.** A grant during which Electron never called the handler is a legacy
+`getUserMedia({ chromeMediaSource: 'desktop' })`. That would capture without the handler,
+so main stops the renderer at once and logs a warning.
+
+- **Detection** relies on Electron 45 calling the display-media handler synchronously
+  inside `callback(true)` (probed). Were a later Electron to call it asynchronously, every
+  grant would look legacy and its page would be stopped. That fails safe, and the e2e tests
+  would show it.
+- **What the user sees:** the tab shows "This page was stopped", saying the page tried to
+  capture the screen in an unsupported way, instead of the generic crash panel, until it
+  shows a new page.
+- **How the renderer is stopped:**
+  - `forcefullyCrashRenderer` ends it. On Linux that call only asks the renderer, over IPC,
+    to crash itself, which a compromised renderer could ignore, so main also sends its OS
+    process `SIGKILL` (by `getOSProcessId()`).
+  - Other tabs of the same site that share that renderer process stop too.
+
+**Why:** the gesture is only visible in the second phase, but the picker belongs before it,
+so the gesture is checked on both sides. A legacy request cannot be refused after its grant.
+Stopping its renderer is the only way to keep a page from capturing a screen the user did not
+pick.
+
+### D-157 — Picker contents, bounds and no remembered grants (2026-12-03)
+
+**Decision:** each picker request lists:
+
+- **Screens:** up to 16.
+- **Windows:** up to 40. Private windows are left out, matched by native window id. The
+  exclusion is read after each listing, so a private window opened meanwhile is left out
+  too. If a private window's id cannot be read (as Wayland's portal ids might be), no
+  window at all is offered. The real `getSources` ids were never checked against
+  `getMediaSourceId` on any OS in tests. Regular Dainamo windows can be shared.
+- **Tabs:** up to 40, same session only, the asking window's first. A tab row stands for
+  the document the tab showed when listed: if the tab shows another page by the time the
+  user shares, the request is refused (`gone`). A tab qualifies if it:
+  - is http(s), loaded, not crashed and not the asking tab;
+  - can render. A view never attached to a window gives no frames (probed:
+    `getDisplayMedia` timed out with "Timeout starting video source").
+    - On macOS, a view shown once keeps rendering after it is detached (probed: 40 frames
+      in 2 s, `visibilityState` `visible`). So a background tab that was shown once
+      qualifies.
+    - On Windows and Linux (Aura), a detached view stops, as the first CI run showed:
+      `getDisplayMedia` stayed pending for a background tab. There only a tab its window
+      shows now qualifies, typically the front tab of another window.
+    - If that tab is later hidden, the shared picture stops updating until it is shown
+      again (not verified).
+    - An offscreen attach was probed too: macOS reports it hidden, so it does not help.
+
+The renderer sees opaque row ids (`screen-1`, `window-2`, `tab-3`) and never a desktop or
+webContents id. Choosing an id main did not offer for that request is rejected. A shown row
+has:
+
+- a name: control, bidi, zero-width and line-separator characters removed, whitespace
+  collapsed, at most 160 code points, with a fallback;
+- a detail line: a tab's host;
+- for a window, a name that is also what the page receives as the video track's label: it
+  can read the cleaned title of the window it was given;
+- for screens and windows, a 320×180 JPEG thumbnail of at most 80,000 data-URL characters.
+
+The picker names the origin, focuses Cancel, closes on Esc, moves through rows with the arrow
+keys, and enables Share only after a row is picked and the activation delay has passed.
+
+A request gets exactly one answer:
+
+- Share.
+- Cancel.
+- A 2-minute timeout.
+- The window closing.
+- The page navigating, crashing or closing.
+- The tab being hidden or moved to another window.
+
+Cancel and timeout start the 3 s cooldown. No grant is remembered: every call asks again,
+and there is no "Always allow".
+
+On macOS, `getMediaAccessStatus('screen')` decides how the picker lists:
+
+- `granted`: lists screens and windows.
+- `not-determined`: lists once, so macOS asks. Nothing listed is offered, and the picker
+  shows the notice.
+- Anything else: lists nothing.
+
+The notice points to System Settings → Privacy & Security → Screen & System Audio Recording,
+and has a button that opens that pane by its fixed `x-apple.systempreferences:` address.
+Tabs are still offered, because tab capture needs no OS permission. No Info.plist key is
+added: macOS has no usage-description string for screen recording.
+
+**Why:** offering only ids main minted keeps a compromised UI from naming a window the user
+never saw. Asking every time matches Chrome.
+
+### D-158 — While sharing: the indicator, Stop, and when a share ends (2026-12-03)
+
+**Decision:** a share is counted per tab. It shows in two places:
+
+- A bar above the page: "Sharing your screen / a window / a tab with `<origin>` · `<name>`",
+  "Stopping reloads the page", and "Stop sharing".
+- A badge on the tab.
+
+A shared tab is marked too:
+
+- a badge on it;
+- when it is shown, a bar: "This tab is shared with `<origin>`", "Stopping reloads the
+  sharing page", and Stop sharing, which stops the page that shares it.
+
+A granted share calls `noteCaptureGranted` (the tab counts as in a call, D-066). A share
+ends when:
+
+- its page navigates (main-frame, cross-document), reloads or crashes;
+- the tab closes;
+- the user presses Stop sharing;
+- the shared tab commits a main-frame navigation to another origin than it showed when
+  shared.
+
+**The shared tab's navigations.** Electron captures the whole webContents, across
+navigations. The sharing site could open a popup, have it shared, then send it to the
+user's mail or bank. So the share ends there, the same way Stop ends it. Navigations within
+the same origin go on, as when presenting a multi-page slide deck. Ending on every
+navigation was weighed against that and rejected.
+
+**How a share ends.** Electron 45 has no API to stop a capture or to learn that one stopped.
+Stop therefore reloads the sharing page, which ends every capture it holds; the share ends
+when that navigation commits. The reload counts as the user's Leave: D-081's one-shot bypass
+is set first, so the page's `beforeunload` cannot keep it with "Leave site?". The bar always
+says that Stop reloads the page, at every width.
+
+**Things that were tried or follow from this.**
+Polling `webContents.isBeingCaptured()` on a shared tab was tried and dropped: it stayed
+`true` after the page stopped its tracks. A page that stops its own tracks keeps the
+indicator until it leaves or the user presses Stop. A sharing tab moved to another window
+takes its bar with it.
+
+**Why:** an indicator that may stay too long is safe. One that may disappear while capture
+continues is not.
+
+### D-159 — Testing screen sharing (2026-12-03)
+
+**Decision:** `DAINAMO_E2E_SCREEN_SOURCES` exists for e2e tests only:
+
+- `fake`: lists a fake screen and a fake window, and Dainamo's own windows. The fake
+  window's title holds a bidi override. The fake ids (`screen:dainamo-fake:0`,
+  `window:dainamo-fake:0`) belong to no OS source, so a dev run that shares one captures
+  nothing real.
+- `needed`: behaves as if macOS Screen Recording were off. Its System Settings button only
+  logs.
+
+It is honoured by unpackaged builds only. The packaged smoke test checks that a packaged app
+logs `testSources: false` while it is set. The e2e tests share tabs for real and check that
+the page gets a live track; a fake screen is only listed and never captured. No CI runner
+captures a real screen or window.
+
+**Why:** CI runners cannot capture screens, and a macOS runner would trigger the TCC prompt.
+Tab capture runs in Chromium alone, so it exercises the full grant path on every OS.

@@ -23,6 +23,7 @@ function fakeSession() {
     setPermissionRequestHandler: record('permission-request'),
     setPermissionCheckHandler: record('permission-check'),
     setDevicePermissionHandler: record('device-permission'),
+    setDisplayMediaRequestHandler: record('display-media'),
     setUserAgent: record('user-agent'),
     setSpellCheckerEnabled: (enabled: boolean) => {
       installed.set('spellcheck', enabled ? 'on' : 'off')
@@ -109,6 +110,7 @@ describe('setupBrowsingSession', () => {
     expect(protections(regular.installed)).toEqual([
       'device-permission',
       'dictionary-url',
+      'display-media',
       'permission-check',
       'permission-request',
       'protocol:dainamo',
@@ -275,5 +277,7 @@ describe('setupBrowsingSession', () => {
     const callback = vi.fn()
     request(null, 'notifications', callback)
     expect(callback).toHaveBeenCalledWith(false)
+    // No display-media handler is left: a page's getDisplayMedia() fails (D-156).
+    expect(installed.get('display-media')).toBeNull()
   })
 })

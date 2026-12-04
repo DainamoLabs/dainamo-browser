@@ -2410,6 +2410,189 @@ direct import from other browsers' stores. While the machine was idle (display a
 repeated local e2e runs stalled the app for minutes (App Nap or timer throttling); the same
 spec passed when the user was active.
 
+### D18 — Screen sharing
+
+- **Requests (D-156).** `getDisplayMedia()` reaches screen sharing through the
+  `display-capture` permission request and the display-media handler. Both are installed on
+  the regular and private sessions with the permission handlers and removed on dispose. A
+  request is asked only if all of these hold:
+  - it comes from a tab;
+  - the top-level page is a secure web origin;
+  - it comes from the top frame or a same-origin frame;
+  - the tab is shown and its window is focused;
+  - the page has fresh user activation, read in isolated world 1118 and checked again on
+    Electron's display-media request;
+  - the window has no other picker open;
+  - the page did not cancel in the last 3 s.
+
+  Anything else is refused with `NotAllowedError`. A legacy
+  `chromeMediaSource: 'desktop'` request (granted without calling the handler) has its
+  renderer stopped.
+
+- **Picker (D-155, D-157).** Dainamo's own picker runs on every platform. The macOS 15+
+  system picker skips the handler, so it is not used. The picker:
+  - lists screens (16), windows (40, private windows left out) and shareable tabs (40,
+    same session; on macOS any tab shown once, on Windows and Linux only a tab its window
+    shows now, D-157);
+  - has thumbnails, cleaned and bounded names, and opaque ids main minted;
+  - names the origin;
+  - has Cancel focused, Esc and arrow keys;
+  - enables Share only after a row is chosen and the activation delay has passed;
+  - offers a tab's audio only when the page asked for it.
+
+  A request has one answer and times out after 2 minutes. No grant is remembered, and site
+  settings do not list screen sharing. On macOS, a missing Screen Recording permission
+  shows an explanation and an "Open System Settings" button, and tabs are still offered.
+  No Info.plist key is needed.
+
+- **While sharing (D-158).** A bar above the page reads "Sharing your screen / a window / a
+  tab with `<origin>` · `<name>`", with Stop sharing (it reloads the page and says so).
+  The tab shows a badge and counts as in a call (`noteCaptureGranted`).
+  - A shared tab shows a badge and, when shown, "This tab is shared with `<origin>`", whose
+    Stop stops the sharing page.
+  - Stop reloads as the user's Leave, so `beforeunload` cannot keep the page.
+  - These end the share: navigation, reload, a crash, closing the tab, or the shared tab
+    committing a navigation to another origin.
+  - A page stopped for a legacy request says so instead of showing the crash panel. On
+    Linux its renderer process is also killed.
+- **IPC.** Five browser-UI-only channels plus a state event, all zod-bounded and per sender
+  window:
+  - `screen-share:get-state`, `choose`, `cancel`, `stop` and `open-system-settings`;
+  - Share and Open System Settings need a focused window.
+- **Tests (D-159).** `DAINAMO_E2E_SCREEN_SOURCES=fake|needed` works in unpackaged builds
+  only. The packaged smoke test checks that it is ignored.
+
+**Status: done (2026-12-03).** Verified results on macOS arm64. The CI run of the commit
+passes on macOS, Windows and Linux.
+
+- `npm run check` passes: 3,304 unit tests in 256 files. 78 tests are new:
+  - **The request policy:** every refusal reason, and the grant-time check.
+  - **Rows:** names cleaned of bidi, control and zero-width characters; bounds per kind and
+    per name; thumbnails bounded or dropped; private windows and malformed ids left out;
+    no desktop id reaching the UI.
+  - **Desktop capture:** TCC states, the System Settings address on macOS only, and the
+    e2e fakes ignored when packaged.
+  - **The service:**
+    - the picker's contents and focus;
+    - one grant per request;
+    - tab audio only when asked and kept;
+    - no audio with screens or windows;
+    - a non-offered id rejected with the request kept open;
+    - other window and stale request ids;
+    - Cancel with its cooldown, and the timeout;
+    - window closed, navigation, crash, tab hidden or moved;
+    - a changed document;
+    - no gesture, background tab, unfocused window, busy window, cross-origin frame;
+    - grant-time refusals;
+    - a display-media request nobody chose;
+    - a legacy request stopped;
+    - a chosen tab that closed;
+    - the TCC notice, and listing to make macOS ask;
+    - the private logger;
+    - shares ending on navigation, close and a new document;
+    - Stop reloading only the sender window's tab;
+    - a share following its tab to another window;
+    - dispose.
+  - **The IPC:** valid calls, invalid payloads, every other surface refused, and unfocused
+    windows.
+  - **Permission routing:** never prompted or stored; the check stays `false`.
+- `npm run test:e2e` (Electron 45.6.1, rebased on main): 298 of 300 tests pass (1 skipped as
+  before). The one failure, `windows.spec.ts` 110 ("a menu command without a window"), is the
+  known local focus failure: it fails alone too, passes on CI and touches no D18 code.
+  A Linux CI run showed the refusal test flaky. Its result polls ran with a user gesture,
+  so the page could hold activation when main checked, and main rightly showed the picker.
+  Results are now read without a gesture. After that, `screen-share.spec.ts` passed 17 of
+  18 with `--repeat-each=2`. The other was an app launch that stalled while the Mac was
+  idle; it passed alone twice. Earlier, before the fix, the spec passed 8 of 9 with the
+  Windows/Linux tab rule forced on macOS. The one failure was the macOS-only
+  background-tab branch, which got the Windows/Linux answer it checks for. New:
+  `screen-share.spec.ts` (9; the slides are the front tab of a second window, so tab
+  capture is real on every OS):
+  - The picker names the origin and lists the fake screen, the fake window (its bidi
+    override removed), the regular window and the slides tab, but never the asking tab.
+    Cancel gives `NotAllowedError`, a quick retry is refused, and Esc cancels.
+  - Sharing a tab gives the page a live video track (and tab audio when asked).
+    - The bar and badge name the origin and the tab.
+    - Stopping the tracks in the page keeps the bar.
+    - Stop sharing reloads the page and clears the bar.
+  - The picker works from the keyboard alone.
+  - These are refused without a picker: no user gesture, a background tab, an unfocused
+    window, an internal page.
+  - Navigating away cancels a picker, and closing a sharing tab ends its share.
+  - A legacy desktop request gets no capture, and its page is stopped.
+  - The missing-permission notice still offers tabs.
+  - A private window: the same flow. It offers the private slides, not the regular ones,
+    and lists the regular windows but never a private window.
+  - A background tab of the same window:
+    - On macOS it is offered and shared, with a live track.
+    - On Windows and Linux it is not offered.
+    - A tab never shown is offered nowhere.
+
+  Updated: the bridge key list.
+
+- `npm run dist:dir && npm run test:packaged` passes: 21 archived files. A smoke run logs
+  "screen sharing ready" with `testSources: false` while `DAINAMO_E2E_SCREEN_SOURCES=fake`
+  is set.
+- Mutation checks, each restored byte for byte:
+  - Granting a request that should be refused (a grant without the picker): 3 unit tests
+    fail, and the e2e refusal test fails (`AbortError` instead of `NotAllowedError`).
+  - Accepting a source id the picker did not offer: 1 unit test fails.
+  - The sharing bar never shown: the e2e tab-share test fails.
+  - A shared tab leaving its site no longer ending the share: 1 unit test and the e2e test
+    fail.
+  - Stop without the Leave bypass: the e2e tab-share test fails. The page has
+    `beforeunload`, the user clicked in it, and the stubbed "Leave site?" answers Stay.
+
+  **After the security review (no critical or high findings).** Fixed:
+  - M1: the shared tab is marked, and leaving its origin ends the share.
+  - M2: Stop is the user's Leave, and its "reloads the page" note is always visible.
+  - L1: a specific "This page was stopped" panel; SIGKILL on Linux.
+  - L2: the synchronous-handler dependency is documented.
+  - L3: the frame's real origin and `securityOrigin` are checked in both phases.
+  - L4: a tab row whose page changed is refused.
+  - L5: the private-window exclusion is read after listing and fails closed.
+  - Nits: cooldowns pruned; the track label documented; fake ids that capture nothing.
+
+  New tests: 12 unit tests (3,316 in all) and 3 e2e tests:
+  - the shared tab's badge and bar, with a same-site navigation kept and a cross-origin
+    one ending the share;
+  - Stop from the shared tab;
+  - a sandboxed frame refused (Chromium refuses it first, with `SecurityError`).
+
+  Existing tests now also cover Stop past `beforeunload` and the stopped-page panel.
+
+  Results after these fixes:
+  - `npm run check` passes.
+  - `screen-share.spec.ts` (12 tests) passed 34 of 36 with `--repeat-each=3`. The other
+    two, a new-window poll and a 30 s click timeout during a slow stretch, passed alone
+    twice each.
+  - The full `npm run test:e2e` took an hour on the idle Mac: 290 of 303 passed and 1 was
+    skipped.
+    - 11 tests in areas D18 does not touch (adblock, downloads, passwords, sessions and
+      others) timed out at 5 minutes; all 11 passed when re-run.
+    - The 12th failure is the known focus failure, `windows.spec.ts` 110.
+
+Limitations:
+
+- **Windows and Linux were never run locally** (CI only).
+- **No real screen or window was captured by any test**, on any OS. The e2e tests capture
+  tabs, and only list fake screens and windows.
+- **Not tried:**
+  - Google Meet, Teams, Zoom and other real services;
+  - Linux Wayland, where Electron lists through the xdg-desktop-portal and its PipeWire
+    dialog;
+  - the macOS TCC prompt and the System Settings button by hand.
+- **Electron 45 gaps:**
+  - It cannot stop a capture, so Stop reloads the page.
+  - It does not report a page stopping its own share, so the bar stays until the page
+    leaves.
+  - A tab that was never shown cannot be captured, so it is not offered.
+  - On Windows and Linux, a detached (background) view stops rendering, so only a tab its
+    window shows now is offered. The first CI run failed on exactly this. Sharing another
+    tab of the same window needs that tab moved to its own window first, and a shared tab
+    that is later hidden presumably freezes (not verified).
+- **Audio:** no system audio; only a tab's own sound.
+
 ## Out of scope for Phase 1 (tracked)
 
 - Multiple windows. The architecture supports them; the UI only opens one. (Shipped in D4.)

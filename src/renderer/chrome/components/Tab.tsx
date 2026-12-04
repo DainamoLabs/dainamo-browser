@@ -1,7 +1,8 @@
 import type { CSSProperties, KeyboardEvent, PointerEvent, Ref } from 'react'
-import { Volume2, VolumeX, X } from 'lucide-react'
+import { ScreenShare, Volume2, VolumeX, X } from 'lucide-react'
 import type { TabGroupState, TabState } from '@shared/ipc/contract'
 import { cx } from '../../ui/cx'
+import { useScreenShare } from '../state/screen-share'
 import { closeTab, setTabMuted, showTabContextMenu } from '../state/tab-actions'
 import { TabIcon } from './TabIcon'
 import { tabDisplayTitle } from './tab-title'
@@ -11,6 +12,36 @@ export const TAB_MAX_WIDTH = 240
 export const TAB_MIN_WIDTH = 44
 /** A pinned tab's fixed width: its icon only (D-055). */
 export const PINNED_TAB_WIDTH = 40
+
+/** Marks a tab whose page shares the screen, a window or a tab (D-158). */
+function SharingBadge() {
+  return (
+    <span
+      data-testid="tab-sharing-badge"
+      className="absolute -top-1 -right-1.5 flex size-3 items-center justify-center rounded-full bg-accent text-accent-contrast"
+    >
+      <ScreenShare size={8} strokeWidth={2.5} aria-label="Sharing your screen" role="img" />
+    </span>
+  )
+}
+
+/** Marks a tab that another tab's page captures (D-158). */
+function CapturedBadge() {
+  return (
+    <span
+      data-testid="tab-captured-badge"
+      className="absolute -top-1 -right-1.5 flex size-3 items-center justify-center rounded-full bg-surface-1 text-accent ring-1 ring-accent"
+    >
+      <ScreenShare size={8} strokeWidth={2.5} aria-label="Shared with a site" role="img" />
+    </span>
+  )
+}
+
+/** The badge a tab shows: sharing outranks being shared. */
+function ShareBadge({ sharing, captured }: { sharing: boolean; captured: boolean }) {
+  if (sharing) return <SharingBadge />
+  return captured ? <CapturedBadge /> : null
+}
 
 /** Fades long titles out at the right edge instead of cutting them with an ellipsis. */
 const titleFade: CSSProperties = {
@@ -49,6 +80,12 @@ export function Tab({
   onKeyDown,
 }: TabProps) {
   const title = tabDisplayTitle(tab)
+  const isSharing = useScreenShare((store) =>
+    store.state.shares.some((share) => share.tabId === tab.id),
+  )
+  const isCaptured = useScreenShare((store) =>
+    store.state.captured.some((captured) => captured.tabId === tab.id),
+  )
   const isDragging = dragOffset !== null
   const pinned = tab.isPinned
   const width = pinned
@@ -71,6 +108,8 @@ export function Tab({
       data-muted={tab.isMuted ? 'true' : 'false'}
       data-group-id={group?.id}
       data-discarded={tab.isDiscarded ? 'true' : 'false'}
+      data-sharing={isSharing ? 'true' : 'false'}
+      data-captured={isCaptured ? 'true' : 'false'}
       className={cx(
         'group/tab app-no-drag @container relative flex h-[30px] items-center',
         pinned ? 'flex-none justify-center' : 'flex-[1_1_0]',
@@ -119,6 +158,7 @@ export function Tab({
       {pinned ? (
         <span className={cx('relative flex shrink-0', !isWindowFocused && 'opacity-70')}>
           <TabIcon tab={tab} />
+          <ShareBadge sharing={isSharing} captured={isCaptured} />
           {(tab.isAudible || tab.isMuted) && (
             // A small badge: the pinned tab has no room for the audio button.
             <span
@@ -137,13 +177,14 @@ export function Tab({
         <div className="flex w-full min-w-0 items-center gap-1.5 @max-[56px]:justify-center">
           <span
             className={cx(
-              'flex shrink-0',
+              'relative flex shrink-0',
               (!isWindowFocused || tab.isDiscarded) && 'opacity-70',
               // Very narrow active tab: only the close button fits.
               isActive && '@max-[42px]:hidden',
             )}
           >
             <TabIcon tab={tab} />
+            <ShareBadge sharing={isSharing} captured={isCaptured} />
           </span>
           <span
             data-testid="tab-title"

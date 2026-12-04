@@ -233,7 +233,8 @@ default-src 'none'; sandbox`, `nosniff` and the internal
 Deny by default (D-032; details in architecture.md, "Permissions").
 
 - **Promptable:** geolocation, notifications, camera and microphone, and local network
-  access (D-060, its own section below). Fullscreen and
+  access (D-060, its own section below). Screen capture goes through its own picker and is
+  never remembered (D18, its own section below). Fullscreen and
   sanitized clipboard writes are granted; everything else (MIDI, devices, idle detection,
   …) is denied without a prompt, and `setDevicePermissionHandler` refuses all devices.
 - **Only secure top-level origins** may ask: https, or http on localhost, `*.localhost`,
@@ -267,6 +268,69 @@ Deny by default (D-032; details in architecture.md, "Permissions").
 - **macOS:** the packaged app's `Info.plist` has camera, microphone and location usage
   descriptions (M10); without them macOS would refuse devices the user allowed here.
   Whether macOS then prompts and grants was not exercised (no e2e media device).
+
+### Screen sharing (D18)
+
+`getDisplayMedia()` gets a screen, a window or a tab only through Dainamo's picker, one
+explicit choice per call (D-155–D-159).
+
+- **Who can ask:** a tab whose top-level page is a secure web origin. The request must come
+  from the top frame or a same-origin frame (its URL and its real origin, so a sandboxed
+  frame's opaque origin is refused in both phases), while the tab is shown in its focused window,
+  with fresh user activation (read in isolated world 1118, then checked again on Electron's
+  display-media request). Internal pages, the browser UI, overlays, hidden renderers,
+  cross-origin iframes, background tabs, unfocused windows and a page that cancelled less
+  than 3 s ago are refused without a picker. A second request while a window's picker is
+  open is refused.
+- **What the user sees:** a panel in the browser UI, never over the page, naming the
+  requesting origin as text (`OriginText`, cut from the left). It lists screens and windows
+  (thumbnails; names cleaned of control, bidi and zero-width characters and bounded) and
+  shareable tabs. Cancel has focus; Share is off until a row is chosen and the activation
+  delay has passed. While sharing:
+  - a bar names the kind, the origin and the source, with "Stop sharing" and the
+    always-visible note that Stop reloads the page;
+  - the tab shows a badge;
+  - a shared tab shows a badge and, when shown, "This tab is shared with `<origin>`" with
+    Stop.
+- **Never offered:** private windows' own windows (to any page; no window at all if one
+  cannot be matched), tabs of another session
+  (a regular page never sees a private tab, nor the reverse), the asking tab itself,
+  internal pages. Tab audio only if the page asked and the box stays ticked; system audio
+  never.
+- **No remembered grants:** nothing is stored. The `display-capture` permission request goes
+  to screen sharing, never to the site permission prompt or `site_permissions`, and the
+  check handler always answers `false`. Each call asks again; there is no "Always allow".
+- **One answer, only for what was offered:** the IPC (`screen-share:*`) is browser UI only,
+  zod-bounded and per sender window. Share and Open System Settings need a focused
+  window. The UI names an opaque row id main minted for that request, and any other id is
+  rejected. A request ends after one answer, after 2 minutes, or when its window closes,
+  its page leaves or crashes, or its tab is hidden or moves to another window. A tab row
+  that shows another page by the time of the choice is refused.
+- **Legacy capture:** a `getUserMedia({ chromeMediaSource: 'desktop' })` request would
+  capture without the display-media handler. It is only granted after the user picked a
+  source. When Electron's grant does not call the handler synchronously, the page's
+  renderer is stopped at once. On Linux its process is also killed, because
+  `forcefullyCrashRenderer` is only an IPC there. The tab then says the page was stopped
+  for trying to capture the screen. Same-site tabs in that process stop too.
+- **Ending:** a share ends when the page navigates, reloads or crashes, when the tab closes,
+  when the user presses Stop, or when a shared tab leaves the origin it showed (Electron
+  captures a webContents across navigations; same-origin navigations go on).
+  - Stop reloads the page, because Electron 45 cannot stop a capture.
+  - That reload is the user's Leave: a `beforeunload` cannot keep the page.
+  - The indicator can outlive a share the page stopped itself, but never the reverse
+    (D-158).
+- **macOS:** without Screen Recording permission nothing is listed. The picker explains
+  where to allow it and opens that System Settings pane by a fixed address. It never tries
+  to work around TCC.
+- **Private windows:** same flow; nothing is stored; logs go through the private logger.
+- **Tests:** `DAINAMO_E2E_SCREEN_SOURCES` (fake sources, or the missing permission) works in
+  unpackaged builds only; the packaged smoke test checks it is ignored. These are
+  mutation-checked:
+  - granting a refused request;
+  - accepting an id that was not offered;
+  - hiding the bar;
+  - not ending a share when the shared tab leaves its origin;
+  - Stop without the Leave bypass.
 
 ### Local network access (D6)
 
@@ -1463,8 +1527,9 @@ environment and its command line cannot change them.
   (`DAINAMO_SIGN=1`) and not yet exercised.
 - `Info.plist` carries camera, microphone and location usage descriptions, and replaces
   Electron's generic Bluetooth and audio-capture texts with ones saying websites get no
-  access (no Web Bluetooth chooser exists, so Electron cancels every request; screen and
-  audio capture are not promptable); the hardened runtime entitlements
+  access (no Web Bluetooth chooser exists, so Electron cancels every request; system audio
+  is never captured, D-155). Screen sharing needs no usage text: macOS has none for screen
+  recording, which is granted in System Settings (D-157). The hardened runtime entitlements
   (`build/entitlements.mac.plist`) allow JIT and those three devices only.
 - Development runs use a separate profile directory (D-034), so a packaged build's
   encrypted cookies never meet an unpackaged Electron.

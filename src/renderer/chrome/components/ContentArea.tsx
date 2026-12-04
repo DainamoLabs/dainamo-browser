@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { useContentInsets } from '../layout/use-content-insets'
+import { useScreenShare } from '../state/screen-share'
 import { selectActiveTab, useTabs } from '../state/tabs'
 import { CrashedPanel } from './CrashedPanel'
 import { ErrorPanel } from './ErrorPanel'
@@ -27,8 +28,11 @@ export function ContentArea() {
 /** The panel shown instead of the page, if any. A crash outranks a load error. */
 function ReplacementPanel() {
   const tab = useTabs(selectActiveTab)
+  const stoppedForCapture = useScreenShare(
+    (store) => tab !== null && store.state.stopped.includes(tab.id),
+  )
   if (tab === null) return null
-  if (tab.isCrashed) return <CrashedPanel tabId={tab.id} />
+  if (tab.isCrashed) return <CrashedPanel tabId={tab.id} stoppedForCapture={stoppedForCapture} />
   if (tab.error !== null) {
     return <ErrorPanel tabId={tab.id} error={tab.error} canGoBack={tab.canGoBack} />
   }

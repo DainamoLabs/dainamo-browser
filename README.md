@@ -18,7 +18,9 @@ built around these principles:
 > page, address-bar suggestions, printing and PDF viewing, multiple and private windows,
 > tab groups, browser import, local network protection, built-in ad and tracker
 > blocking (EasyList and EasyPrivacy, no extension needed) and a built-in password
-> manager (encrypted with the system keychain, filled only when you click the key). Phase 2
+> manager (encrypted with the system keychain, filled only when you click the key), and
+> screen sharing for video calls (D18: Dainamo's own picker for a screen, a window or a tab,
+> asked every time, with a bar naming the site and a Stop button). Phase 2
 > (AI) is complete. Settings → AI connects Ollama, LM Studio, llama.cpp, any
 > OpenAI-compatible server, OpenAI, Anthropic and Gemini, with API keys encrypted by the
 > system keychain and nothing contacted until you ask. The sidebar is a streaming chat with
@@ -52,7 +54,8 @@ built around these principles:
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
 > are unsigned. It is not ready for professional work yet: there are no automatic security
 > updates, no phishing protection, and no extensions, passkeys or client-certificate
-> sign-in, and screen sharing on video calls likely fails. See
+> sign-in, and screen sharing is untested with real Meet, Teams and Zoom calls and on
+> Wayland. See
 > [MISSING_FEATURES.md](MISSING_FEATURES.md) ("Blockers for professional use").
 
 ## Documentation

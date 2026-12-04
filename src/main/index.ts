@@ -110,6 +110,7 @@ import { DatabaseTooNewError } from './storage/migrate'
 import type { DownloadRepository } from './storage/download-repository'
 import { createMemoryDownloadRepository } from './storage/memory-download-repository'
 import { openProfileStorage, type ProfileStorage } from './storage/profile'
+import { setupScreenSharing } from './screen-share/setup'
 import { createSuggestionProvider } from './suggestions/suggestion-provider'
 import type { SuggestionSession } from './suggestions/suggestion-session'
 import { createClosedTabStack } from './tabs/closed-tabs'
@@ -946,6 +947,23 @@ function start(): void {
         llmHub.dispose()
       })
 
+      // Screen sharing (D18, D-155 to D-159): a page's getDisplayMedia() opens the window's
+      // picker; nothing is remembered. e2e tests may replace the OS's screens and windows
+      // (unpackaged builds only, D-159).
+      const screenShare = setupScreenSharing({
+        router,
+        windows: tabManagers,
+        windowUiOf,
+        isFocused: (uiId) => windowOfUi(uiId)?.isFocused() === true,
+        uiContents: (uiId) => webContents.fromId(uiId),
+        env: process.env,
+        isPackaged: app.isPackaged,
+        log: createLogger('screen-share'),
+      })
+      onShutdown('screen-share', () => {
+        screenShare.dispose()
+      })
+
       // The tabs' sessions (docs/architecture.md, "Sessions and storage partitioning"): the
       // regular one and each private one get the same protections from one function (D-049).
       const permissionsLog = createLogger('permissions')
@@ -974,6 +992,7 @@ function start(): void {
           permissions: {
             decisions: storage.sitePermissions,
             tabOf: tabForContents,
+            displayCapture: screenShare.sharing,
             log: permissionsLog,
           },
           downloads,
@@ -993,6 +1012,7 @@ function start(): void {
             permissions: {
               decisions: parts.permissions,
               tabOf: tabForContents,
+              displayCapture: screenShare.sharing,
               log: privateLogger(permissionsLog),
             },
             downloads: parts.downloads,
@@ -1285,6 +1305,8 @@ function start(): void {
           },
           onTabsPublished: (uiId: number) => {
             chat.service.pagesChanged(uiId)
+            // A picker's tab was switched away from, moved or navigated; a sharing tab closed.
+            screenShare.sharing.tabsChanged()
           },
           organizeTabs: (uiId: number) => {
             tabOrganizer.organizer.organize(uiId)
@@ -1324,6 +1346,7 @@ function start(): void {
               tabDrags.windowClosed(uiId)
               chat.service.windowClosed(uiId)
               tabOrganizer.windowClosed(uiId)
+              screenShare.sharing.windowClosed(uiId)
               void privateBrowsing.close(key).finally(() => {
                 // The session ended with its last window: so do its muted sites.
                 if (privateBrowsing.current?.generation === generation) return
@@ -1362,6 +1385,7 @@ function start(): void {
             tabDrags.windowClosed(uiId)
             chat.service.windowClosed(uiId)
             tabOrganizer.windowClosed(uiId)
+            screenShare.sharing.windowClosed(uiId)
           },
         })
         // Moving or resizing the window saves the session too (D-063).

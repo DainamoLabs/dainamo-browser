@@ -10,6 +10,8 @@ import { FindBar } from './components/FindBar'
 import { LoginChooserPanel } from './components/LoginChooser'
 import { LoginOfferBar } from './components/LoginOfferBar'
 import { PermissionPromptBar } from './components/PermissionPromptBar'
+import { ScreenShareBar } from './components/ScreenShareBar'
+import { ScreenSharePicker } from './components/ScreenSharePicker'
 import { ShieldPanel } from './components/ShieldPanel'
 import { TabOrganizerPanel } from './components/organizer/TabOrganizerPanel'
 import { TitleBar } from './components/TitleBar'
@@ -19,6 +21,7 @@ import { syncChat } from './state/chat'
 import { syncDownloads } from './state/downloads'
 import { syncFindFocus } from './state/find-focus'
 import { syncPasswords } from './state/passwords'
+import { syncScreenShare } from './state/screen-share'
 import { syncShield } from './state/shield'
 import { syncSidebar } from './state/sidebar'
 import { syncTabOrganizer } from './state/tab-organizer'
@@ -28,8 +31,8 @@ import { syncWindowState } from './state/window-state'
 /**
  * Browser UI shell: title bar (with the tab strip), the navigation toolbar and the bookmarks
  * bar; below them the window's tab organizer panel (P3-4) and the tab's bars (the shield's
- * panel, the login chooser, bookmark editors, external-app, permission and sign-in prompts,
- * the offer to save a login, find) above the web content area, and the AI sidebar to the
+ * panel, the login chooser, bookmark editors, external-app and permission prompts, the
+ * screen-sharing picker and indicator, sign-in prompts, the offer to save a login, find) above the web content area, and the AI sidebar to the
  * right. The content area measures itself, so its
  * reported insets follow whatever sits above or beside it.
  */
@@ -44,6 +47,7 @@ export function App() {
   useEffect(() => syncShield(), [])
   useEffect(() => syncPasswords(), [])
   useEffect(() => syncTabOrganizer(), [])
+  useEffect(() => syncScreenShare(), [])
 
   return (
     <div className="flex h-full flex-col">
@@ -59,6 +63,8 @@ export function App() {
           <BarItemEditorBar />
           <ExternalRequestBar />
           <PermissionPromptBar />
+          <ScreenSharePicker />
+          <ScreenShareBar />
           <AuthPromptBar />
           <LoginOfferBar />
           <FindBar />

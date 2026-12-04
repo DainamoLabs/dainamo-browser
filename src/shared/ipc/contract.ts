@@ -80,6 +80,12 @@ import {
   MAX_HUB_CONFIGS,
   MAX_HUB_REASON_LENGTH,
 } from '../llm-hub'
+import {
+  SCREEN_ACCESS_STATES,
+  SCREEN_SHARE_LIMITS,
+  SHARE_SOURCE_ID_PATTERN,
+  SHARE_SOURCE_KINDS,
+} from '../screen-share'
 import { MAX_SHORTCUT_TITLE_LENGTH, MAX_SHORTCUT_URL_LENGTH, MAX_SHORTCUTS } from '../shortcuts'
 import { MAX_TAB_GROUP_NAME_LENGTH, TAB_GROUP_COLORS } from '../tab-groups'
 import {
@@ -1297,6 +1303,66 @@ export const tabOrganizerStateSchema = z.discriminatedUnion('status', [
   }),
 ])
 
+/** A screen-sharing request's id (D18): unique for the app's run; intents name the one they answer. */
+const shareRequestIdSchema = z.number().int().positive()
+const shareSourceIdSchema = z.string().max(16).regex(SHARE_SOURCE_ID_PATTERN)
+const MAX_SHARE_SOURCES =
+  SCREEN_SHARE_LIMITS.maxScreens + SCREEN_SHARE_LIMITS.maxWindows + SCREEN_SHARE_LIMITS.maxTabs
+/**
+ * A picker row (D-157): main's opaque id for it, what it is, its cleaned name (a window or tab
+ * title is untrusted text, shown as text only), a tab's host, and a small JPEG thumbnail of a
+ * screen or window.
+ */
+const shareSourceSchema = z.object({
+  id: shareSourceIdSchema,
+  kind: z.enum(SHARE_SOURCE_KINDS),
+  name: z.string().max(SCREEN_SHARE_LIMITS.maxNameLength * 2),
+  detail: z.string().max(SCREEN_SHARE_LIMITS.maxDetailLength),
+  thumbnail: z
+    .string()
+    .max(SCREEN_SHARE_LIMITS.maxThumbnailLength)
+    .regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/)
+    .nullable(),
+})
+/**
+ * The window's screen-sharing picker (D-156, D-157): which site asks (its tab and origin),
+ * whether the page asked for audio, the rows offered so far (`loading` while screens and
+ * windows are being listed) and whether the OS lets Dainamo capture screens and windows.
+ */
+export const screenSharePickerSchema = z.object({
+  requestId: shareRequestIdSchema,
+  tabId: tabIdSchema,
+  origin: z.string().max(MAX_PERMISSION_ORIGIN_LENGTH),
+  audioRequested: z.boolean(),
+  loading: z.boolean(),
+  screenAccess: z.enum(SCREEN_ACCESS_STATES),
+  /** macOS: a button opens System Settings at Screen & System Audio Recording. */
+  canOpenSystemSettings: z.boolean(),
+  sources: z.array(shareSourceSchema).max(MAX_SHARE_SOURCES),
+})
+/** A tab of the window sharing something (D-158): the indicator names what and with whom. */
+const activeShareSchema = z.object({
+  tabId: tabIdSchema,
+  origin: z.string().max(MAX_PERMISSION_ORIGIN_LENGTH),
+  kind: z.enum(SHARE_SOURCE_KINDS),
+  name: z.string().max(SCREEN_SHARE_LIMITS.maxNameLength * 2),
+})
+/** A tab of the window that another tab's page captures (D-158): who sees it. */
+const capturedTabSchema = z.object({
+  tabId: tabIdSchema,
+  origin: z.string().max(MAX_PERMISSION_ORIGIN_LENGTH),
+})
+/**
+ * A window's screen sharing: its picker, if one is open, its tabs that share, its tabs that
+ * are being shared, and its tabs whose page was stopped for a legacy capture request (D-156).
+ */
+export const screenShareStateSchema = z.object({
+  picker: screenSharePickerSchema.nullable(),
+  shares: z.array(activeShareSchema).max(1000),
+  captured: z.array(capturedTabSchema).max(1000),
+  stopped: z.array(tabIdSchema).max(1000),
+})
+
 const noRequest = z.undefined()
 const noResponse = z.void()
 const tabRequest = z.strictObject({ tabId: tabIdSchema })
@@ -2189,6 +2255,43 @@ export const invokeContract = {
     response: z.object({ outcome: z.enum(TAB_ORGANIZER_APPLY_OUTCOMES) }),
     access: { chrome: true },
   },
+  /**
+   * Screen sharing (D18, D-155 to D-159): the browser UI only, and always the sender's own
+   * window's picker and tabs. `choose` takes one of the rows main offered for that request
+   * (never a desktop source id) and is taken only from the focused window while the asking
+   * tab is still shown; `cancel` refuses the request (the page gets NotAllowedError). `stop`
+   * ends a tab's shares by reloading its page (Electron cannot stop a capture otherwise).
+   */
+  'screen-share:get-state': {
+    request: noRequest,
+    response: screenShareStateSchema,
+    access: { chrome: true },
+  },
+  'screen-share:choose': {
+    request: z.strictObject({
+      requestId: shareRequestIdSchema,
+      sourceId: shareSourceIdSchema,
+      audio: z.boolean(),
+    }),
+    response: z.object({ outcome: z.enum(['shared', 'gone']) }),
+    access: { chrome: true },
+  },
+  'screen-share:cancel': {
+    request: z.strictObject({ requestId: shareRequestIdSchema }),
+    response: noResponse,
+    access: { chrome: true },
+  },
+  'screen-share:stop': {
+    request: tabRequest,
+    response: noResponse,
+    access: { chrome: true },
+  },
+  /** macOS: opens System Settings → Privacy & Security → Screen & System Audio Recording. */
+  'screen-share:open-system-settings': {
+    request: z.strictObject({ requestId: shareRequestIdSchema }),
+    response: noResponse,
+    access: { chrome: true },
+  },
   'search:get-engine': {
     request: noRequest,
     response: searchEngineInfoSchema,
@@ -3023,6 +3126,11 @@ export const eventContract = {
     payload: tabOrganizerStateSchema,
     access: { chrome: true },
   },
+  /** The window's screen-sharing picker or sharing tabs changed (D18). */
+  'screen-share:state-changed': {
+    payload: screenShareStateSchema,
+    access: { chrome: true },
+  },
   /** The user clicked a dropdown row (relayed from the overlay). */
   'suggestions:pointer': {
     payload: suggestionPointerSchema,
@@ -3126,6 +3234,11 @@ export type ConversationCursor = z.output<typeof conversationCursorSchema>
 export type ConversationOpenOutcome = (typeof CONVERSATION_OPEN_OUTCOMES)[number]
 export type PageActionResult = z.output<typeof pageActionResultSchema>
 export type TabOrganizerState = z.output<typeof tabOrganizerStateSchema>
+export type ScreenShareState = z.output<typeof screenShareStateSchema>
+export type ScreenSharePicker = z.output<typeof screenSharePickerSchema>
+export type ScreenShareSource = z.output<typeof shareSourceSchema>
+export type ActiveShare = z.output<typeof activeShareSchema>
+export type CapturedTab = z.output<typeof capturedTabSchema>
 export type TabOrganizerModel = z.output<typeof organizerModelSchema>
 export type TabOrganizerGroup = z.output<typeof organizerGroupSchema>
 export type TabOrganizerEdits = InvokeRequest<'tab-organizer:apply'>['groups']

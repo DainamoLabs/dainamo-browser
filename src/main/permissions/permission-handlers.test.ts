@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import type { PermissionDecision, SitePermission } from '@shared/permissions'
 import { testLogger } from '../storage/testing'
 import type { PermissionAnswer } from '../tabs/tab'
-import { createPermissionHandlers, type PromptingTab } from './permission-handlers'
+import {
+  createPermissionHandlers,
+  type DisplayCapture,
+  type PromptingTab,
+} from './permission-handlers'
 
 const SITE = 'https://maps.example'
 const TAB_ID = 5
@@ -113,5 +117,59 @@ describe('permission handlers', () => {
   it('denies when the prompt fails', async () => {
     const { request } = setup(Promise.reject(new Error('gone')))
     await expect(request('geolocation')).resolves.toBe(false)
+  })
+
+  it('sends screen capture requests to screen sharing, never to the prompt or memory (D-157)', async () => {
+    const { requestPermission, decisions, check } = setup('allow')
+    const displayCapture = {
+      request: vi.fn<DisplayCapture['request']>((_id, _details, _top, callback) => {
+        callback(true)
+      }),
+      handleDisplayMedia: vi.fn<DisplayCapture['handleDisplayMedia']>(),
+    }
+    const handlers = createPermissionHandlers({
+      decisions,
+      tabOf: () => undefined,
+      displayCapture,
+      log: testLogger(),
+    })
+    const details = { requestingUrl: `${SITE}/page`, mediaTypes: ['video'] }
+    const granted = await new Promise<boolean>((resolve) => {
+      handlers.request(
+        { id: TAB_ID, getURL: () => `${SITE}/page` },
+        'display-capture',
+        resolve,
+        details,
+      )
+    })
+    expect(granted).toBe(true)
+    expect(displayCapture.request).toHaveBeenCalledWith(
+      TAB_ID,
+      details,
+      `${SITE}/page`,
+      expect.any(Function),
+    )
+    expect(requestPermission).not.toHaveBeenCalled()
+    expect(decisions.remember).not.toHaveBeenCalled()
+    // A check never reports screen capture as granted: each call asks again.
+    expect(check('display-capture')).toBe(false)
+  })
+
+  it('refuses screen capture without screen sharing or a webContents', async () => {
+    const { request, requestPermission } = setup('allow')
+    await expect(request('display-capture')).resolves.toBe(false)
+    expect(requestPermission).not.toHaveBeenCalled()
+    const displayCapture = { request: vi.fn(), handleDisplayMedia: vi.fn() }
+    const handlers = createPermissionHandlers({
+      decisions: { decision: () => undefined, remember: () => Promise.resolve() },
+      tabOf: () => undefined,
+      displayCapture,
+      log: testLogger(),
+    })
+    const granted = await new Promise<boolean>((resolve) => {
+      handlers.request(null, 'display-capture', resolve, {})
+    })
+    expect(granted).toBe(false)
+    expect(displayCapture.request).not.toHaveBeenCalled()
   })
 })

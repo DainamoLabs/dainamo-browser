@@ -132,6 +132,7 @@ test.describe('browser UI renderer', () => {
         'passwords',
         'permissions',
         'platform',
+        'screenShare',
         'search',
         'sidebar',
         'suggestions',

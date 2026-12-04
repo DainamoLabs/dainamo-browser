@@ -758,6 +758,7 @@ session denies everything (`security/permissions.ts`). See D-032.
 | Granted without a prompt | fullscreen, clipboard-sanitized-write                     | always allowed                                             |
 | Prompted                 | geolocation, notifications, media (camera and microphone) | prompt bar; Allow / Block remembered per origin+permission |
 | Prompted by the gate     | local network (`local-network`, D-060)                    | same prompt bar, raised by the request gate (below)        |
+| Own picker (D18)         | screen capture (`display-capture`)                        | screen sharing picker every time; never stored             |
 | Denied                   | everything else (MIDI, HID/serial/USB devices, idle, …)   | rejected without a prompt                                  |
 
 - **Who may ask:** only tabs whose top-level page is https, or http on localhost,
@@ -815,6 +816,71 @@ session denies everything (`security/permissions.ts`). See D-032.
   sticky in them. Local is lost on a response from a public address, through a proxy or
   without one, and on a `did-frame-navigate` commit that the document's own local response
   did not verify.
+
+### Screen sharing (D18)
+
+`src/main/screen-share/` answers `getDisplayMedia()` (D-155–D-159):
+
+- `share-policy.ts` holds the pure rules: who may ask, and the grant-time check.
+- `capture-sources.ts` turns sources into bounded rows and opaque ids.
+- `desktop-capture.ts` wraps `desktopCapturer`, macOS TCC and the e2e fakes.
+- `screen-sharing.ts` is the Electron-free service: pending requests per window, active
+  shares per tab, and the state per window.
+- `setup.ts` is the Electron glue: tab lookups, the user-activation probe in isolated world
+  1118, and navigation watchers.
+
+The handlers are in `ipc/handlers/screen-share.ts`. `installWebPermissions` (permissions
+above) installs the display-media handler with `useSystemPicker: false` on the regular and
+private sessions and resets it on dispose. It routes `display-capture` requests to the
+service.
+
+1. **Request.** The permission request handler calls `request()`. The policy check runs
+   (tab, secure origin, same-origin frame, shown, focused window, no open picker, no
+   cooldown), then the activation probe. A pending request is registered for the window and
+   the window is focused. The renderer gets `screen-share:state-changed` with `picker`,
+   whose fields are listed below. Desktop sources are listed asynchronously
+   (`loading: true` until then).
+2. **Answer.** The browser UI sends one of:
+   - `screen-share:choose` (`requestId`, `sourceId`, `audio`);
+   - `screen-share:cancel`;
+   - `screen-share:open-system-settings`.
+
+   Each is checked against the sender's window. `choose` arms the request and calls the
+   permission callback with `true`. Electron then calls the display-media handler
+   synchronously, which re-checks with `checkGrant` and answers the chosen stream. If the
+   grant did not reach the handler (a legacy request), the renderer is stopped with
+   `forcefullyCrashRenderer`.
+
+3. **Sharing.** The tab's `noteCaptureGranted()` runs and a share is recorded for the tab,
+   tied to its document. `state.shares` drives `ScreenShareBar` and the tab's badge in
+   every window. These end it:
+   - navigation (`did-start-navigation` for a request, `did-navigate` for a share);
+   - `render-process-gone` or `destroyed`;
+   - a new document;
+   - `screen-share:stop`, which reloads the sharing tab as the user's Leave
+     (`allowNextUnload()` first). From a shared tab it reloads the tabs that share it.
+   - The shared tab committing a navigation to another origin (D-158).
+
+   A tab share also follows the captured tab (its own watcher). `state.captured` drives
+   that tab's badge and "This tab is shared with" bar in its window. `state.stopped` names
+   tabs whose page was stopped for a legacy request, for the crash panel's wording.
+
+   A request also ends when its tab is hidden or moved (`onTabsPublished` →
+   `tabsChanged()`) or its window closes (`windowClosed()`).
+
+The picker's fields are:
+
+- `requestId`, `tabId`, `origin`;
+- `audioRequested`, `loading`, `screenAccess`, `canOpenSystemSettings`;
+- `sources`: rows of id, kind, name, detail and thumbnail.
+
+Which tabs are shareable depends on the platform, because Chromium cannot capture a view that
+does not render:
+
+- **macOS:** a tab whose view was attached at least once (`Tab.wasShown`).
+- **Windows and Linux:** only a tab its window shows now (`Tab.isShownNow`), because a
+  detached Aura view stops rendering. Nothing is stored: no table, setting
+  or session field.
 
 ### Commands and keyboard shortcuts (M9)
 

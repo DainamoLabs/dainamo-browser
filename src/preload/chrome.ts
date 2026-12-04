@@ -296,6 +296,17 @@ const bridge: ChromeBridge = Object.freeze({
     onStateChanged: (listener: Parameters<ChromeBridge['tabOrganizer']['onStateChanged']>[0]) =>
       subscribe('tab-organizer:state-changed', listener),
   }),
+  screenShare: Object.freeze({
+    getState: () => invoke('screen-share:get-state'),
+    choose: (requestId: number, sourceId: string, audio: boolean) =>
+      invoke('screen-share:choose', { requestId, sourceId, audio }),
+    cancel: (requestId: number) => invoke('screen-share:cancel', { requestId }),
+    stop: (tabId: number) => invoke('screen-share:stop', { tabId }),
+    openSystemSettings: (requestId: number) =>
+      invoke('screen-share:open-system-settings', { requestId }),
+    onStateChanged: (listener: Parameters<ChromeBridge['screenShare']['onStateChanged']>[0]) =>
+      subscribe('screen-share:state-changed', listener),
+  }),
   layout: Object.freeze({
     setContentInsets: (insets: Parameters<ChromeBridge['layout']['setContentInsets']>[0]) =>
       invoke('layout:set-content-insets', { ...insets }),

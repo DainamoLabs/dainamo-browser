@@ -27,7 +27,8 @@ const MAC_USAGE_DESCRIPTIONS = {
   // No select-bluetooth-device handler: Electron cancels every Web Bluetooth request.
   NSBluetoothAlwaysUsageDescription: 'Dainamo Browser does not give websites Bluetooth access.',
   NSBluetoothPeripheralUsageDescription: 'Dainamo Browser does not give websites Bluetooth access.',
-  // Screen and audio capture (getDisplayMedia) is not promptable and has no handler (D-032).
+  // Screen sharing (D18) uses Dainamo's own picker and needs no usage text (macOS has none
+  // for screen recording); system audio is never captured (D-155), so this text stays.
   NSAudioCaptureUsageDescription:
     'Dainamo Browser does not let websites record audio from other apps.',
   // macOS 15+ asks before a web page reaches the local network (MISSING_FEATURES.md, "Local

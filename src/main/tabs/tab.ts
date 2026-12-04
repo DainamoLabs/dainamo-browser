@@ -228,6 +228,11 @@ export class Tab {
    * now" signal (D-083), so the grant counts until the next document.
    */
   private grantedCapture = false
+  /**
+   * The tab's view has been in a window (it was shown at least once). On macOS only such a
+   * tab can be shared: Chromium never starts capturing a view that was never attached (D-157).
+   */
+  private viewWasAttached = false
   /** The user typed or pasted into the page since its document loaded (D-066). */
   private typedInto = false
   /**
@@ -604,6 +609,21 @@ export class Tab {
    */
   get holdsUserState(): { readonly capture: boolean; readonly typed: boolean } {
     return { capture: this.grantedCapture, typed: this.typedInto }
+  }
+
+  /** Whether the tab's view has been shown in a window (it can be shared on macOS, D-157). */
+  get wasShown(): boolean {
+    return this.viewWasAttached
+  }
+
+  /** Whether its window shows the tab now (it can be shared on Windows and Linux, D-157). */
+  get isShownNow(): boolean {
+    return this.hooks.isShown?.(this) ?? false
+  }
+
+  /** Its window attached the tab's view (it is shown). */
+  noteViewAttached(): void {
+    this.viewWasAttached = true
   }
 
   /** The page was granted the camera, microphone or screen capture (D-066). */

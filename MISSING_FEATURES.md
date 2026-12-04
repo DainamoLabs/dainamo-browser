@@ -280,12 +280,40 @@ reasoned from the code and Electron's documented behaviour, not tried on real si
   servers and pages. Sign-in flows (Google, Microsoft 365, Okta), and web apps such as
   Google Docs, Office, Figma and Slack, are unknowns, and so is every AI feature against a
   real model. See "Real-world use and other platforms" below.
-- **Screen sharing on video calls (unverified, likely broken).** The `display-capture`
-  permission is handled (`permission-handlers.ts`), but Electron also needs a display-media
-  request handler (`session.setDisplayMediaRequestHandler`) and a screen or window picker
-  for `getDisplayMedia()` to work; none is registered. Expect screen sharing in Google
-  Meet, Teams and Zoom on the web to fail. Camera and microphone go through the normal
-  permission prompt.
+- **Screen sharing on real video calls (built in D18, unverified with real services).**
+  `getDisplayMedia()` now opens Dainamo's own picker on every platform (D-155–D-159). The
+  picker offers:
+  - your screens;
+  - your windows, except private windows;
+  - the tabs of the same kind of window (regular or private), with the tab's sound if the
+    page asks.
+
+  Each call asks again, and nothing is remembered. While sharing, a bar and a tab badge name
+  the site, with "Stop sharing", which reloads the page. On macOS, a missing Screen
+  Recording permission is explained, with a button to System Settings.
+
+  Tested automatically:
+  - sharing a tab for real (a live track);
+  - every refusal;
+  - the picker, with fake screens and windows.
+
+  Not verified:
+  - **Real services:** Google Meet, Teams, Zoom and other services in the browser.
+  - **Real screens and windows:** never captured by a test, on any OS.
+  - **Linux Wayland:** Electron goes through the desktop portal (PipeWire) there; never
+    tried.
+  - **Windows and Linux X11:** run in CI only.
+  - **Audio:** no system audio, only a tab's own sound.
+  - **Electron gaps:**
+    - The Electron in use cannot stop a capture, so Stop reloads the page (past any
+      "Leave site?"). A shared tab that leaves its site ends the share the same way.
+    - The Electron in use does not report a page stopping its own share, so the bar stays
+      until the page leaves.
+    - A tab that has never been shown cannot be shared.
+    - On Windows and Linux, only a tab shown in a window can be shared (for example, the
+      front tab of another window). A background tab stops rendering there. If the shared
+      tab is later hidden, the picture presumably freezes (not verified).
+
 - **Passkeys and security keys (unverified).** No passkey support (also listed under the
   password manager). Electron apps generally cannot use the macOS platform authenticator
   (Touch ID / iCloud Keychain passkeys); USB and NFC security keys through WebAuthn are

@@ -38,6 +38,7 @@ import type {
   TabId,
   TabOrganizerEdits,
   TabOrganizerState,
+  ScreenShareState,
   TabsSnapshot,
   TabStripLayout,
   WindowState,
@@ -385,6 +386,27 @@ export interface ChromeBridge {
     ): Promise<{ readonly outcome: TabOrganizerApplyOutcome }>
     /** Main's panel state changed. Returns an unsubscribe function. */
     onStateChanged(listener: (state: TabOrganizerState) => void): () => void
+  }
+  /**
+   * Screen sharing (D18): the window's picker and its sharing tabs. Each intent names the
+   * request it answers; `choose` takes one of the rows main offered for it.
+   */
+  readonly screenShare: {
+    getState(): Promise<ScreenShareState>
+    /** Share row `sourceId`; `audio`: also the tab's sound (tabs only, when the page asked). */
+    choose(
+      requestId: number,
+      sourceId: string,
+      audio: boolean,
+    ): Promise<{ readonly outcome: 'shared' | 'gone' }>
+    /** Refuses the request: the page is told the user said no. */
+    cancel(requestId: number): Promise<void>
+    /** Ends the tab's shares by reloading its page. */
+    stop(tabId: TabId): Promise<void>
+    /** macOS: opens the Screen Recording settings. */
+    openSystemSettings(requestId: number): Promise<void>
+    /** Main's state changed. Returns an unsubscribe function. */
+    onStateChanged(listener: (state: ScreenShareState) => void): () => void
   }
   readonly layout: {
     /** Reports where the web content area is, so the main process can position tab views. */

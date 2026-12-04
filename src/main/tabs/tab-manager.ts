@@ -1671,6 +1671,7 @@ export class TabManager {
       this.detach()
       if (wanted !== null) {
         this.options.window.contentView.addChildView(wanted.view)
+        wanted.noteViewAttached()
         this.options.onViewAttached?.()
         this.attachedId = wanted.id
       }
