@@ -1,7 +1,8 @@
 # Missing features
 
 What Dainamo Browser still needs before it can replace a mainstream browser as a daily
-driver. This list was written on 2026-11-30, after Phase 1 (M0–M10, commit `1eb091c`).
+driver. This list was written on 2026-11-30, after Phase 1 (M0–M10, commit `1eb091c`), and
+updated after Phase 3 (2026-12-03), when "Blockers for professional use" was added.
 
 Each entry was checked against the code at that commit, except where marked
 **unverified**. Before starting one, check that it is still missing. When one ships, remove
@@ -260,6 +261,55 @@ or smaller.
   when `details.frame.url` is not a `dainamo://` URL). A re-run passed. The gate is right to
   fail closed, but a user could see a blank internal page until a reload; the fix needs a
   safe way to identify an internal frame that has not committed its URL yet (needs review).
+
+## Blockers for professional use
+
+Added 2026-12-03, after Phase 3. What stands between Dainamo and a browser someone could
+use for professional work, most important first. Items marked **unverified** were
+reasoned from the code and Electron's documented behaviour, not tried on real sites.
+
+- **Security fixes reach users slowly or not at all.** A browser is only as safe as its
+  Chromium. Dainamo pins Electron 45 (`package.json`), has no updater, and has no routine
+  for moving to new Electron releases (which carry Chromium security fixes) within days of
+  their release. Builds are unsigned, so macOS Gatekeeper and Windows SmartScreen warn on
+  install. Needs: an Electron upgrade routine, code signing (Apple Developer ID with
+  notarization; a Windows certificate) and signed automatic updates. See "Automatic
+  updates and code signing" below.
+- **No phishing or malware warnings.** See "Phishing and malware protection" below.
+- **Never used on real sites or with a real model.** Every test runs against local fixture
+  servers and pages. Sign-in flows (Google, Microsoft 365, Okta), and web apps such as
+  Google Docs, Office, Figma and Slack, are unknowns, and so is every AI feature against a
+  real model. See "Real-world use and other platforms" below.
+- **Screen sharing on video calls (unverified, likely broken).** The `display-capture`
+  permission is handled (`permission-handlers.ts`), but Electron also needs a display-media
+  request handler (`session.setDisplayMediaRequestHandler`) and a screen or window picker
+  for `getDisplayMedia()` to work; none is registered. Expect screen sharing in Google
+  Meet, Teams and Zoom on the web to fail. Camera and microphone go through the normal
+  permission prompt.
+- **Passkeys and security keys (unverified).** No passkey support (also listed under the
+  password manager). Electron apps generally cannot use the macOS platform authenticator
+  (Touch ID / iCloud Keychain passkeys); USB and NFC security keys through WebAuthn are
+  untested. Google, Microsoft, GitHub and many identity providers increasingly expect
+  passkeys.
+- **Corporate sign-in.**
+  - TLS client certificates are always declined (`src/main/security/hardening.ts`,
+    `select-client-certificate`): sites that sign in with a certificate or smart card
+    fail. Needs a certificate picker and a per-site choice.
+  - NTLM and Negotiate (Kerberos) single sign-on is not configured or tested (D-046);
+    intranet sites that rely on Windows sign-in will prompt or fail.
+  - No managed settings (enterprise policies) for IT to configure the browser.
+- **No extensions.** No password manager extensions (1Password, Bitwarden), writing tools,
+  reference managers or developer extensions. See "Chrome extensions" below.
+- **One profile, no sync.** There is one profile per install (private windows aside): no
+  separate work and personal profiles. Nothing syncs between devices: bookmarks, history,
+  passwords and AI conversations stay on one machine.
+- **Smaller gaps that professionals notice:**
+  - No address or payment card autofill (password manager leftovers above).
+  - No page translation: only the AI sidebar's "Translate" for selected text, to the UI
+    language only.
+  - Spell check is off on Windows and Linux; no print preview (both listed above).
+  - No DRM video, which also affects some training and webinar platforms (below).
+- **Windows and Linux have never been used by a person** (CI only), see below.
 
 ## Bigger gaps
 

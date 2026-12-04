@@ -54,5 +54,10 @@
 - Performance work and tab discarding.
 - External security review.
 - Testing on Windows, macOS and Linux (X11 and Wayland).
-- Signed installers and secure auto-updates.
+- Signed installers and secure auto-updates, with a routine for shipping Electron (Chromium)
+  security releases promptly.
+- The blockers for professional use listed in
+  [MISSING_FEATURES.md](../MISSING_FEATURES.md) (screen sharing, passkeys, client
+  certificates and corporate sign-in, extensions, profiles and sync), each either solved
+  or documented as out of scope.
 - User documentation and public distribution.

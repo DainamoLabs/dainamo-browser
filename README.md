@@ -50,7 +50,10 @@ built around these principles:
 > one request are read one by one, with the number of requests shown before it starts
 > (P3-3). Continuous integration builds and
 > tests it on macOS, Windows and Linux; daily use has only happened on macOS, and builds
-> are unsigned.
+> are unsigned. It is not ready for professional work yet: there are no automatic security
+> updates, no phishing protection, and no extensions, passkeys or client-certificate
+> sign-in, and screen sharing on video calls likely fails. See
+> [MISSING_FEATURES.md](MISSING_FEATURES.md) ("Blockers for professional use").
 
 ## Documentation
 
